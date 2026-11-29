@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.7",
+  "previousTag": "v1.2.6",
+  "summary": "Find providers in the redesigned Cloud services directory, review connector updates in one place, and use CloudInlet’s own Microsoft sign-in for OneDrive.",
+  "categories": [
+    {
+      "title": "Cloud services",
+      "items": [
+        {
+          "text": "Search and filter installed and available services in a paged directory. Each row shows the account or installation action you can take. Publisher, permissions and compatibility details are available when you need them.",
+          "commits": ["2c27dba29f71bee4621454b76c2fb050d822f945"]
+        },
+        {
+          "text": "Cloud services, transfer pickers and installation reviews can display artwork supplied by a connector’s signed metadata. The separate Backblaze B2 and OneDrive 1.0.1 packs include their provider logos. Older and custom packs can still use the default icon.",
+          "commits": ["4b4f226136a446574509f58fb63b72ff34c68682", "2c27dba29f71bee4621454b76c2fb050d822f945"]
+        }
+      ]
+    },
+    {
+      "title": "Connector updates",
+      "items": [
+        {
+          "text": "Settings shows how many connector updates are available. Select Review updates to see the installed and available versions, then update one connector or review them all together. Automatic connector updates have their own switch.",
+          "commits": ["2c27dba29f71bee4621454b76c2fb050d822f945"]
+        }
+      ]
+    },
+    {
+      "title": "OneDrive sign-in",
+      "items": [
+        {
+          "text": "New OneDrive connections use the CloudInlet Microsoft application for personal, work and school accounts. Existing connections can keep refreshing their credentials. Reconnecting with CloudInlet verifies the original drive before updating the saved account.",
+          "commits": ["696b20b6880b0ea15b7e58a27a19f6af94b16205"]
+        }
+      ]
+    },
+    {
+      "title": "Microsoft Store delivery",
+      "items": [
+        {
+          "text": "GitHub now starts the protected Microsoft Store submission workflow separately and tracks its outcome. The Store workflow verifies the published MSIX before submitting it for certification.",
+          "commits": ["9c32805af99a0c5e86e87a7624416cf158283297"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet in place. To get provider artwork for an existing installation, open Settings → Updates and about, check for connector updates and install the 1.0.1 packs for the services you use."
+  ],
+  "validation": {
+    "items": [
+      "All 1,289 non-live tests and 142 release-script assertions passed locally. An isolated Windows desktop session exercised a 16-connector directory, searched across pages, and reviewed and installed two connector updates together.",
+      "Microsoft accepted a sign-in request from the production CloudInlet registration with the delegated permissions used by the connector. Account matching and compatibility passed without accessing a customer’s OneDrive files."
+    ],
+    "links": [
+      { "label": "Windows build and test results", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/actions/runs/46205685076" },
+      { "label": "Connector installation guide", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/2c27dba29f71bee4621454b76c2fb050d822f945/docs/CONNECTORS.md" }
+    ]
+  },
+  "storeStatus": "The GitHub MSIX is the unsigned package prepared for Microsoft Store. Microsoft manages certification and rollout of version 1.2.7."
+}

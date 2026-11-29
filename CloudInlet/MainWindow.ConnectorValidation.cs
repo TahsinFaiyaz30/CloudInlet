@@ -16,7 +16,8 @@ public sealed partial class MainWindow
             Manager.Snapshot.Installed.Count != 0 || Manager.Sources.Length == 0 || Manager.Sources.Any(s => !new Uri(s.Location).IsFile))
             throw new InvalidOperationException("Connector UI validation requires fresh isolated storage and a local signed fixture catalog.");
         await InitialNavigationReady.WaitAsync(TimeSpan.FromSeconds(30));
-        RootGrid.RequestedTheme = Environment.GetCommandLineArgs().Contains("--ui-smoke-theme=Light") ? ElementTheme.Light : ElementTheme.Dark;
+        var theme = Environment.GetCommandLineArgs().Contains("--ui-smoke-theme=Light") ? ElementTheme.Light : ElementTheme.Dark;
+        await _controller.UpdatePreferencesAsync(new() { Theme = theme.ToString() });
         async Task Until(Func<bool> condition, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string? stage = null)
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -35,7 +36,9 @@ public sealed partial class MainWindow
             var more = FindDescendant<Button>(AvailableServiceRows, b => AutomationProperties.GetName(b) == "More options for " + service)
                 ?? throw new InvalidOperationException($"Missing options for {service}.");
             var menu = (MenuFlyout)more.Flyout;
-            Invoke(more);
+            more.StartBringIntoView();
+            await Until(() => more.IsLoaded && more.ActualWidth > 0);
+            menu.ShowAt(more);
             await Until(() => menu.IsOpen);
             Invoke(menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == option));
         }
@@ -58,6 +61,7 @@ public sealed partial class MainWindow
             finally { dialog.Hide(); await open; }
         }
         RequestNavigationRoute("overview");
+        await Until(() => RootGrid.ActualTheme == theme);
         if (WelcomePanel.Visibility != Visibility.Visible || Action(WelcomePanel, "Open Cloud services") is null)
             throw new InvalidOperationException("Home must offer one provider-neutral way to get started.");
         Invoke(Action(WelcomePanel, "Open Cloud services")!);
@@ -122,6 +126,7 @@ public sealed partial class MainWindow
             await Until(() => ReviewConnectorUpdates.Visibility == Visibility.Visible && ReviewConnectorUpdates.ActualWidth > 40 && CheckConnectorUpdates.ActualWidth > 40);
             ConnectorUpdatesPanel.StartBringIntoView();
             await Task.Delay(250);
+            await Until(() => ConnectorUpdatesPanel.ActualTheme == theme);
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "available-connector-updates.png"));
             Invoke(ReviewConnectorUpdates);
             await Until(() => ActiveServiceFilter == ServiceFilter.Updates && AvailableServiceRows.Children.Count == previous.Length && Action(AvailableServiceRows, "Update") is not null);
