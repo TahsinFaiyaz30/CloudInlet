@@ -4,9 +4,9 @@
   "name": "OneDrive",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "sdk": {
-    "min": "1.0.0",
+    "min": "1.1.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -17,11 +17,11 @@
   ],
   "assembly": "CloudInlet.Connectors.OneDrive.dll",
   "entryPoint": "CloudInlet.Core.OneDrive.OneDriveConnector",
-  "capabilities": "Browse, Read, Write, DeleteExactVersion, Verify, ResumableUpload, HierarchicalFolders, Checksums",
+  "capabilities": "Browse, Read, Write, DeleteExactVersion, Verify, ResumableUpload, HierarchicalFolders, Checksums, Purge",
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Adds the Microsoft OneDrive logo to the connector catalog, installation review and service picker.",
+  "releaseNotes": "Supports previewing and purging matching OneDrive files, with a version check before each deletion.",
   "files": {
     "CloudInlet.Connectors.OneDrive.dll": "",
     "LICENSE.txt": "",

@@ -71,9 +71,11 @@ public sealed partial class ClientController : IAsyncDisposable
     public event EventHandler? Changed;
 
     public ClientController(ClientStorage? storage = null, Action<string>? unregisterSyncRoot = null, bool manageStartup = true,
-        Func<AppSettings, string?>? cloudPauseReason = null, ConnectorManager? connectors = null)
+        Func<AppSettings, string?>? cloudPauseReason = null, ConnectorManager? connectors = null,
+        Func<HttpMessageHandler>? connectorTransport = null)
     {
         _storage = storage ?? new();
+        _connectorTransport = connectorTransport;
         Connectors = connectors ?? OpenConnectors(_storage.DirectoryPath);
         _unregisterSyncRoot = unregisterSyncRoot ?? global::Windows.Storage.Provider.StorageProviderSyncRootManager.Unregister;
         _manageStartup = manageStartup;
@@ -399,6 +401,8 @@ public sealed partial class ClientController : IAsyncDisposable
         {
             var limits = TransferLimits.For(settings);
             _cloudTransferEngine?.ConfigureWorkers(Math.Max(limits.Uploads, limits.Downloads));
+            _transferBandwidth.ConfigureRequestLimits(limits.Uploads, limits.Downloads);
+            _transferBandwidth.Configure(settings.UploadBytesPerSecond, settings.DownloadBytesPerSecond);
             if (_cloud is { } cloud) ConfigureTransport(cloud, settings);
             if (_cloudTransferB2 is { } transferCloud) ConfigureTransport(transferCloud, settings);
             foreach (var client in _oneDriveClients.Values) ConfigureOneDriveTransport(client, settings);

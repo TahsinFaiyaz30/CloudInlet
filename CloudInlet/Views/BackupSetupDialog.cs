@@ -72,7 +72,7 @@ internal sealed class BackupSetupDialog : ContentDialog
             Content = SourceImportDialog.Text(stopping ? "Turn off without restoring files" : "Turn on without importing files"),
             MinHeight = 36, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         _cloud = new RadioButton { GroupName = _group + "action",
-            Content = SourceImportDialog.Text(stopping ? "Transfer backup files to OneDrive" : "Bring files directly from a cloud service"),
+            Content = SourceImportDialog.Text(stopping ? "Transfer backup files to cloud storage" : "Bring files directly from a cloud service"),
             MinHeight = 36, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         _bring.Checked += (_, _) => UpdateEffect(); _none.Checked += (_, _) => UpdateEffect();
         _cloud.Checked += (_, _) => UpdateEffect();
@@ -81,7 +81,7 @@ internal sealed class BackupSetupDialog : ContentDialog
         choices.Children.Add(_bring);
         var capabilities = stopping ? CloudInlet.Connectors.ConnectorCapabilities.Write | CloudInlet.Connectors.ConnectorCapabilities.Verify
             : CloudInlet.Connectors.ConnectorCapabilities.Read;
-        if (_controller.Connectors.AvailableProviders(capabilities).Any(p => stopping ? p.Id == "onedrive" : p.Id != "b2"))
+        if (_controller.Connectors.AvailableProviders(capabilities).Length > 0)
             choices.Children.Add(_cloud);
         choices.Children.Add(_none);
         _body.Children.Add(SourceImportDialog.Surface(choices));
@@ -234,7 +234,7 @@ internal sealed class BackupSetupDialog : ContentDialog
             if (DirectCloudTransferRequested)
             {
                 _freeSpace.IsEnabled = false; _freeSpace.IsChecked = false;
-                _effect.Text = "Next, choose the OneDrive destination and transfer options. Windows first uses the local location selected above; no files are restored there. CloudInlet stops syncing the old folder, then transfers its B2 contents directly to OneDrive.";
+                _effect.Text = "Choose a cloud destination and transfer options. Windows switches to the local location selected above. CloudInlet stops syncing the old folder, then transfers its contents to the selected cloud folder.";
             }
         }
     }

@@ -119,7 +119,8 @@ public sealed partial class MainWindow
         (ConnectorCapabilities.Verify, "Verify transfers"), (ConnectorCapabilities.ResumableUpload, "Resume uploads"),
         (ConnectorCapabilities.ServerCopy, "Server-side copy"), (ConnectorCapabilities.FolderBackup, "Folder backup"),
         (ConnectorCapabilities.ObjectKeys, "Object keys"), (ConnectorCapabilities.HierarchicalFolders, "Folder hierarchy"),
-        (ConnectorCapabilities.Checksums, "Checksums"), (ConnectorCapabilities.AccountSetup, "Connect accounts")
+        (ConnectorCapabilities.Checksums, "Checksums"), (ConnectorCapabilities.AccountSetup, "Connect accounts"),
+        (ConnectorCapabilities.Purge, "Purge reviewed cloud files")
     ];
 
     private async void RefreshCatalog_Click(object sender, RoutedEventArgs args) =>
@@ -259,13 +260,16 @@ public sealed partial class MainWindow
                 {
                     var accounts = _controller.ServiceAccounts(provider);
                     row.SetStatus(accounts.Count == 0 ? "No account connected" : string.Join(" · ", accounts.Select(a => a.Name)));
-                    var label = accounts.Count == 0 ? "Connect" : id is "b2" or "onedrive" ? "Manage connection" : "Connect another account";
+                    var accountSetup = provider.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup);
+                    var label = accounts.Count == 0 ? "Connect" : accountSetup ? "Connect another account" : "Manage connection";
                     row.SetPrimary(ConnectorButton(label, async () =>
                     {
-                        if (id == "b2") ShowAccount();
+                        if (accountSetup) await ConnectCustomAsync(id);
+                        else if (id == "b2") ShowAccount();
                         else if (id == "onedrive") RequestNavigationRoute("settings/onedrive");
-                        else await ConnectCustomAsync(id);
                     }));
+                    if (id == "b2" && accountSetup)
+                        row.AddOption("Folder backup connection", () => { ShowAccount(); return Task.CompletedTask; });
                 }
                 else
                 {

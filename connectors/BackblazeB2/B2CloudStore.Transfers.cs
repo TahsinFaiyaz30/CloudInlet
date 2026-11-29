@@ -94,21 +94,22 @@ public sealed partial class B2CloudStore
         return files.EnumerateArray().Select(ParseObject).FirstOrDefault(f => f.Key == key && f.Action == "upload");
     }
 
-    internal async Task ValidateTransferSourceAsync(string bucketId, CloudObject expected, CancellationToken token)
+    internal async Task ValidateTransferSourceAsync(string bucketId, CloudObject expected, CancellationToken token, bool deletingVerifiedVersion = false)
     {
         ValidateAccess(bucketId, expected.Key, "readFiles");
         using var json = await ApiAsync("b2_get_file_info", new { fileId = expected.FileId }, token).ConfigureAwait(false);
         var actual = ParseObject(json.RootElement);
         if (RequiredString(json.RootElement, "bucketId") != bucketId || actual.FileId != expected.FileId ||
             actual.Key != expected.Key || actual.Action != "upload" || actual.Size != expected.Size ||
-            actual.ModifiedUtc != expected.ModifiedUtc || !string.Equals(actual.Sha1, expected.Sha1, StringComparison.OrdinalIgnoreCase))
+            actual.ModifiedUtc != expected.ModifiedUtc || !(deletingVerifiedVersion && actual.Sha1 is null) &&
+            !string.Equals(actual.Sha1, expected.Sha1, StringComparison.OrdinalIgnoreCase))
             throw new TransferSourceChangedException("The selected B2 source version changed or is no longer available.");
     }
 
     internal async Task DeleteTransferSourceAsync(string bucketId, CloudObject expected, CancellationToken token)
     {
         ValidateAccess(bucketId, expected.Key, "deleteFiles");
-        await ValidateTransferSourceAsync(bucketId, expected, token).ConfigureAwait(false);
+        await ValidateTransferSourceAsync(bucketId, expected, token, deletingVerifiedVersion: true).ConfigureAwait(false);
         var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
         if (current?.FileId != expected.FileId)
             throw new TransferSourceChangedException("A newer B2 source version exists. The copied version was retained.");
@@ -233,7 +234,7 @@ public sealed partial class B2CloudStore
 
     internal async Task<TransferReceipt> UploadTransferAsync(string bucketId, string key, TransferUploadRequest upload,
         ITransferSourceFile source, TransferCheckpoint? saved, Func<TransferCheckpoint, CancellationToken, Task> save,
-        IProgress<TransferProgress>? progress, CancellationToken token)
+        IProgress<TransferProgress>? progress, CancellationToken token, CloudObject? nativeFile = null, string? sourceBucket = null)
     {
         ValidateAccess(bucketId, key, "writeFiles"); ValidateAccess(bucketId, key, "listFiles"); ValidateKey(key);
         if (source.Entry.Size is < 0 or > MaxLargeFileSize) throw new ArgumentOutOfRangeException(nameof(source));
@@ -249,6 +250,19 @@ public sealed partial class B2CloudStore
         await _uploads.EnterAsync(token).ConfigureAwait(false);
         try
         {
+            var savedKind = saved?.Data?.GetValueOrDefault("kind");
+            var savedCopyParts = saved?.Data?.GetValueOrDefault("copy_parts") == "true";
+            if ((savedKind == "copy" || savedCopyParts) && nativeFile is null)
+                throw new InvalidDataException("Reconnect the original B2 account before resuming its server-side copy.");
+            if (nativeFile is not null && (savedKind is null or "copy" || savedCopyParts))
+            {
+                var native = await GetNativeCopySourceAsync(sourceBucket!, nativeFile, token).ConfigureAwait(false);
+                if (nativeFile.Size < MaxPartSize && savedKind != "large")
+                    return await CopyTransferFileAsync(bucketId, key, upload.OperationId, sourceId, source, native,
+                        saved, save, progress, token).ConfigureAwait(false);
+                return await UploadTransferLargeAsync(bucketId, key, upload.OperationId, sourceId, source, saved, save,
+                    progress, upload.ConflictPolicy, token, native).ConfigureAwait(false);
+            }
             return source.Entry.Size < MultipartThreshold
                 ? await UploadTransferSmallAsync(bucketId, key, upload.OperationId, sourceId, source, saved, save, progress, token).ConfigureAwait(false)
                 : await UploadTransferLargeAsync(bucketId, key, upload.OperationId, sourceId, source, saved, save, progress, upload.ConflictPolicy, token).ConfigureAwait(false);
@@ -442,9 +456,10 @@ public sealed partial class B2CloudStore
     private async Task<TransferReceipt> UploadTransferLargeAsync(string bucketId, string key, string operationId,
         string sourceId, ITransferSourceFile source, TransferCheckpoint? saved,
         Func<TransferCheckpoint, CancellationToken, Task> save, IProgress<TransferProgress>? progress,
-        TransferConflictPolicy conflictPolicy, CancellationToken token)
+        TransferConflictPolicy conflictPolicy, CancellationToken token, NativeCopySource? native = null)
     {
         var data = TransferData(key, operationId, sourceId, "large");
+        if (native is not null) data["copy_parts"] = "true";
         var partSize = saved?.Data is { } old && long.TryParse(old.GetValueOrDefault("part_size"), CultureInfo.InvariantCulture, out var size)
             ? size : MultipartPartSize(Current, source.Entry.Size);
         if (partSize < Current.MinimumPartSize || partSize > MaxPartSize || (source.Entry.Size + partSize - 1) / partSize is < 2 or > 10_000)
@@ -467,16 +482,11 @@ public sealed partial class B2CloudStore
             if (saved?.Data?.GetValueOrDefault("pending") == "true") throw UnknownOutcome("multipart start");
             data["pending"] = "true";
             await save(new("b2", "", 0, new Dictionary<string, string>(data)), token).ConfigureAwait(false);
-            var metadata = new Dictionary<string, string>
-            {
-                ["cloudbay_upload_id"] = operationId, ["cloudbay_source_id"] = sourceId,
-                ["src_last_modified_millis"] = source.Entry.ModifiedUtc.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)
-            };
-            if (IsSha1(source.Entry.Sha1)) metadata["large_file_sha1"] = source.Entry.Sha1!.ToLowerInvariant();
+            var metadata = TransferMetadata(source.Entry, operationId, sourceId, native);
             try
             {
                 using var started = await ApiAsync("b2_start_large_file", new
-                { bucketId, fileName = key, contentType = "b2/x-auto", fileInfo = metadata }, token,
+                { bucketId, fileName = key, contentType = native?.ContentType ?? "b2/x-auto", fileInfo = metadata }, token,
                     retryNetwork: false, retryTransient: false).ConfigureAwait(false);
                 fileId = RequiredString(started.RootElement, "fileId");
             }
@@ -505,7 +515,7 @@ public sealed partial class B2CloudStore
                 {
                     var recoveredReceipt = await FindTransferReceiptAsync(bucketId, key, operationId, source, token).ConfigureAwait(false);
                     if (recoveredReceipt is not null) return recoveredReceipt;
-                    return await UploadTransferLargeAsync(bucketId, key, operationId, sourceId, source, null, save, progress, conflictPolicy, token).ConfigureAwait(false);
+                    return await UploadTransferLargeAsync(bucketId, key, operationId, sourceId, source, null, save, progress, conflictPolicy, token, native).ConfigureAwait(false);
                 }
             }
             foreach (var part in parts)
@@ -517,6 +527,8 @@ public sealed partial class B2CloudStore
                 }
                 else
                 {
+                    // Reissue an unacknowledged copy part by its immutable source ID and offset. The same part number is replaceable until finish.
+                    if (native is not null) continue;
                     // Only an acknowledgment lost at interruption needs a source range reread.
                     await using var input = await source.OpenReadAsync((part.Key - 1) * partSize,
                         Math.Min(partSize, source.Entry.Size - (part.Key - 1) * partSize), token).ConfigureAwait(false);
@@ -551,6 +563,13 @@ public sealed partial class B2CloudStore
                     if (hashes[index] is not null) continue;
                     var offset = index * partSize;
                     var length = Math.Min(partSize, source.Entry.Size - offset);
+                    if (native is not null)
+                    {
+                        var hash = await CopyTransferPartAsync(native, fileId, index + 1, offset, length, workers.Token).ConfigureAwait(false);
+                        await SavePartAsync(index, hash, length).ConfigureAwait(false);
+                        lock (gate) { displayed += length; progress?.Report(new(displayed, source.Entry.Size)); }
+                        continue;
+                    }
                     for (var attempt = 0; attempt < Attempts; attempt++)
                     {
                         long sent = 0;
@@ -578,16 +597,7 @@ public sealed partial class B2CloudStore
                                 !hash!.Equals(RequiredString(json.RootElement, "contentSha1"), StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Backblaze acknowledged a multipart range with different content.");
                             response.Dispose(); // Durable checkpoint commits do not occupy a completed HTTP request slot.
-                            await saveGate.WaitAsync(workers.Token).ConfigureAwait(false);
-                            try
-                            {
-                                hashes[index] = hash;
-                                acknowledged[index + 1] = hash;
-                                confirmed += length;
-                                data["parts"] = JsonSerializer.Serialize(acknowledged);
-                                await save(new("b2", fileId, confirmed, new Dictionary<string, string>(data)), workers.Token).ConfigureAwait(false);
-                            }
-                            finally { saveGate.Release(); }
+                            await SavePartAsync(index, hash!, length).ConfigureAwait(false);
                             break;
                         }
                         catch (Exception error) when ((error is HttpRequestException || error is IOException and not B2RequestException and not TransferSourceChangedException) && attempt < Attempts - 1)
@@ -614,7 +624,21 @@ public sealed partial class B2CloudStore
         if (completed.Key != key || completed.Size != source.Entry.Size || completed.FileId != fileId || completed.Action != "upload")
             throw new InvalidDataException("Backblaze returned an invalid completed multipart receipt.");
         progress?.Report(new(source.Entry.Size, source.Entry.Size));
-        return TransferReceiptFor(completed, operationId, sourceId);
+        return native is null ? TransferReceiptFor(completed, operationId, sourceId) : NativeCopyReceipt(completed, operationId, sourceId, native.FileId);
+
+        async Task SavePartAsync(int index, string hash, long length)
+        {
+            await saveGate.WaitAsync(workers.Token).ConfigureAwait(false);
+            try
+            {
+                hashes[index] = hash;
+                acknowledged[index + 1] = hash;
+                confirmed += length;
+                data["parts"] = JsonSerializer.Serialize(acknowledged);
+                await save(new("b2", fileId, confirmed, new Dictionary<string, string>(data)), workers.Token).ConfigureAwait(false);
+            }
+            finally { saveGate.Release(); }
+        }
     }
 
     private async Task<string?> FindTransferStartAsync(string bucketId, string key, string operationId, string sourceId, CancellationToken token)
@@ -663,7 +687,7 @@ public sealed partial class B2CloudStore
         } while (true);
     }
 
-    internal async Task<string> VerifyTransferReceiptAsync(string bucketId, TransferReceipt receipt, ITransferSourceFile source, CancellationToken token)
+    internal async Task<string?> VerifyTransferReceiptAsync(string bucketId, TransferReceipt receipt, ITransferSourceFile source, CancellationToken token)
     {
         var key = receipt.Data?.GetValueOrDefault("key") ?? receipt.RelativePath;
         ValidateAccess(bucketId, key, "readFiles");
@@ -674,7 +698,18 @@ public sealed partial class B2CloudStore
             OptionalString(info, "cloudbay_upload_id") != receipt.OperationId || OptionalString(info, "cloudbay_source_id") != TransferSourceId(source))
             throw new InvalidDataException("The B2 destination receipt no longer matches this operation.");
         await source.ValidateAsync(token).ConfigureAwait(false);
-        if (source.Entry.Size < MultipartThreshold && IsSha1(actual.Sha1) && IsSha1(receipt.Sha1))
+        // Only an acknowledged direct copy (or finish with the checked SHA1 of every copied range) has this local proof.
+        // A receipt recovered solely from a listing takes the ordinary content verification path.
+        if (receipt.Data?.GetValueOrDefault(CopySourceVersion) is { } nativeVersion)
+        {
+            if (nativeVersion != source.Entry.Version || nativeVersion == actual.FileId ||
+                RequiredString(json.RootElement, "accountId") != TransferAccountId || OptionalString(info, CopySourceVersion) != nativeVersion ||
+                actual.ModifiedUtc != source.Entry.ModifiedUtc || !string.Equals(receipt.Sha1, actual.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                source.Entry.Sha1 is { } expected && !expected.Equals(actual.Sha1, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The B2 server-side copy receipt differs from the selected source version.");
+            return actual.Sha1;
+        }
+        if (IsSha1(OptionalString(json.RootElement, "contentSha1")) && IsSha1(receipt.Sha1))
         {
             if (!actual.Sha1!.Equals(receipt.Sha1, StringComparison.OrdinalIgnoreCase) ||
                 source.Entry.Sha1 is { } expected && !actual.Sha1.Equals(expected, StringComparison.OrdinalIgnoreCase))

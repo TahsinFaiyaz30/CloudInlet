@@ -11,6 +11,7 @@ namespace CloudInlet.Application;
 
 public sealed partial class ClientController
 {
+    private readonly Func<HttpMessageHandler>? _connectorTransport;
     public ConnectorManager Connectors { get; }
 
     internal static string ProfileConnectorDirectory => UpdateInstallation.IsPackaged
@@ -179,7 +180,9 @@ public sealed partial class ClientController
     }
     internal IReadOnlyList<(string Id, string Name)> ServiceAccounts(ConnectorManifest manifest) => manifest.Id switch
     {
-        "b2" => Settings.IsConfigured ? [(Settings.AccountId, Settings.BucketName)] : [],
+        "b2" => (Settings.IsConfigured ? new[] { (Id: Settings.AccountId, Name: Settings.BucketName) } : [])
+            .Concat(manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup) ? CustomAccounts(manifest.Id) : [])
+            .DistinctBy(a => a.Id).ToArray(),
         "onedrive" => OneDriveAccounts.Select(a => (a.Id, a.Name)).ToArray(),
         _ when manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup) => CustomAccounts(manifest.Id),
         _ => [("default", manifest.Name)]
@@ -187,28 +190,34 @@ public sealed partial class ClientController
     public async Task ConnectCustomAccountAsync(string id, IReadOnlyDictionary<string, string> values, CancellationToken token)
     {
         var setup = (IConnectorAccountSetup)Connectors.Provider(id);
-        var account = await setup.ConnectAsync(values, token);
+        var account = await setup.ConnectAsync(values, new("", _transferBandwidth) { CreateHttpHandler = _connectorTransport }, token);
         token.ThrowIfCancellationRequested();
         SaveAccount(id, account);
         NotifyChanged();
     }
-    private IConnectorSession OpenCustomSession(string id, string account)
+    private Task<IConnectorSession> OpenConnectorAccountAsync(string id, string account, CancellationToken token)
     {
         var connector = Connectors.Provider(id);
         ConnectorAccount? saved;
         lock (_connectorVaultGate) saved = ReadAccounts(id).SingleOrDefault(a => a.Id == account);
         if (saved is null && (connector.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup) || account != "default"))
             throw new IOException("Reconnect the original account before resuming this transfer.");
-        return connector.Open(new(account, _transferBandwidth, saved?.Credential, (value, ct) =>
+        return connector.OpenAsync(new(account, _transferBandwidth, saved?.Credential, (value, ct) =>
         {
             ct.ThrowIfCancellationRequested();
-            SaveAccount(id, new(account, saved?.Name ?? account, value));
+            SaveAccount(id, new(account, saved?.Name ?? account, value) { PhysicalAccountId = saved?.PhysicalAccountId });
             return Task.CompletedTask;
-        }));
+        }) { CreateHttpHandler = _connectorTransport }, token);
     }
-    public async Task<IReadOnlyList<TransferLocation>> CustomRootsAsync(string id, string account, CancellationToken ct)
+    public Task<IReadOnlyList<TransferLocation>> CustomRootsAsync(string id, string account, CancellationToken ct) =>
+        GetTransferRootsAsync(id, account, ct);
+
+    public async Task<IReadOnlyList<TransferLocation>> GetTransferRootsAsync(string id, string account, CancellationToken ct)
     {
-        var roots = await OpenCustomSession(id, account).GetRootsAsync(account, ct);
+        var (session, owner) = await OpenTransferSessionAsync(id, account, ct);
+        using var lifetime = owner;
+        if (session is null) throw new ArgumentException("Choose a cloud service to list its roots.", nameof(id));
+        var roots = await session.GetRootsAsync(account, ct);
         foreach (var root in roots)
         {
             TransferValidation.ValidateLocation(root);

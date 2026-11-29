@@ -10,6 +10,7 @@ using CloudInlet.Core;
 using CloudInlet.Core.B2;
 using CloudInlet.Core.Connectors;
 using CloudInlet.Core.OneDrive;
+using CloudInlet.Core.Sync;
 using CloudInlet.Core.Transfers;
 using ExampleConnector;
 using Fixture.Storage;
@@ -425,6 +426,148 @@ public sealed class ConnectorSystemTests
         Assert.IsTrue(graph.Ranges > 0); Assert.AreEqual(0, server.DeleteCalls);
         Assert.AreEqual(graph.Hash, JsonSerializer.SerializeToElement(server.Files.Values.Single()).GetProperty("contentSha1").GetString());
     }
+    [DataTestMethod]
+    [DataRow("account", "bucket", "drafts/", "Drafts/", TransferOperation.Copy)]
+    [DataRow("account", "archive", "", "", TransferOperation.Copy)]
+    [DataRow("account", "archive", "drafts/", "", TransferOperation.Move)]
+    [DataRow("account", "archive", "", "photos/", TransferOperation.Move)]
+    [DataRow("other", "bucket", "", "", TransferOperation.Move)]
+    public async Task B2PairsUseTheInstalledPackAndSharedJobEngine(string targetAccount, string targetBucket,
+        string sourcePrefix, string destinationPrefix, TransferOperation operation)
+    {
+        var manager = Manager();
+        var pack = Pack<B2Connector>("b2", "1.0.2", sdk: new("1.1.0", "2.0.0"));
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [pack]));
+        using var original = new B2TransferEndpointTests.Server("account", "bucket", "archive");
+        using var other = new B2TransferEndpointTests.Server("other", "bucket");
+        var target = targetAccount == "account" ? original : other;
+        var accounts = new Dictionary<string, B2TransferEndpointTests.Server> { ["account"] = original, ["other"] = other };
+        const string relative = "nested/file.bin";
+        var hash = B2TransferEndpointTests.Server.Digest(65536);
+        original.Seed("source-version", "bucket", sourcePrefix + relative, 65536, hash);
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        await using var controller = new ClientController(storage, _ => Assert.Fail("Unexpected Windows backup change"), false,
+            _ => null, manager, () => new B2AccountTransport(accounts));
+        foreach (var account in new[] { "account", targetAccount }.Distinct())
+            await controller.ConnectCustomAccountAsync("b2", new Dictionary<string,string> { ["name"] = account, ["keyId"] = account, ["applicationKey"] = "fixture" }, default);
+        var connected = controller.CustomAccounts("b2").ToDictionary(account => account.Name, account => account.Id);
+        var origin = (await controller.GetTransferRootsAsync("b2", connected["account"], default)).Single(r => r.ContainerId == "bucket");
+        var to = (await controller.GetTransferRootsAsync("b2", connected[targetAccount], default)).Single(r => r.ContainerId == targetBucket);
+        if (sourcePrefix.Length > 0)
+        {
+            var folder = (await controller.BrowseTransferFoldersAsync(origin)).Folders.Single(f => f.Path == sourcePrefix);
+            origin = origin with { FolderId = folder.Id, Path = folder.Path };
+        }
+        to = to with { FolderId = destinationPrefix, Path = destinationPrefix };
+        if (target == original && origin.ContainerId == to.ContainerId)
+        {
+            foreach (var overlap in new[] { origin, origin with { Path = "", FolderId = "" }, origin with { Path = sourcePrefix + "nested/", FolderId = "" } })
+                await Assert.ThrowsExceptionAsync<InvalidDataException>(() => controller.StartCloudTransferAsync(origin, overlap, operation, TransferConflictPolicy.Fail, []));
+            Assert.AreEqual(0, controller.CloudTransferJobs.Count);
+        }
+        var id = await controller.StartCloudTransferAsync(origin, to, operation, TransferConflictPolicy.Fail, []);
+        await controller.WaitForCloudTransferAsync(id).WaitAsync(TimeSpan.FromSeconds(20));
+        var copy = target.Files.Where(p => p.Key != "source-version").Select(p => JsonSerializer.SerializeToElement(p.Value)).Single();
+        Assert.AreEqual(destinationPrefix + relative, copy.GetProperty("fileName").GetString());
+        Assert.AreEqual(hash, copy.GetProperty("contentSha1").GetString());
+        Assert.AreEqual(targetBucket, copy.GetProperty("bucketId").GetString());
+        Assert.AreEqual(operation == TransferOperation.Copy, original.Files.ContainsKey("source-version"));
+        Assert.AreEqual(target == original ? 1 : 0, target.CopyCalls);
+        Assert.AreEqual(target == original ? 0 : 1, original.DownloadCalls);
+        Assert.AreEqual(target == original ? 0 : 1, target.UploadCalls);
+        if (target == original) Assert.AreEqual("preserved", copy.GetProperty("fileInfo").GetProperty("test_label").GetString());
+        Assert.IsFalse(controller.Settings.IsConfigured);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TwoB2KeysShareOverlapProtectionAndRespectTheReceivingKeysReadScope(bool restrictDestination)
+    {
+        var manager = Manager();
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [Pack<B2Connector>("b2")]));
+        using var server = new B2TransferEndpointTests.Server();
+        if (restrictDestination) server.KeyPrefixes["receiving-key"] = "dest/";
+        server.Seed("original", "bucket", "origin/file.bin", 123, B2TransferEndpointTests.Server.Digest(123));
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        await using var controller = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager,
+            () => new B2TransferEndpointTests.Handler(server));
+        foreach (var key in new[] { "origin-key", "receiving-key" })
+            await controller.ConnectCustomAccountAsync("b2", new Dictionary<string, string>
+                { ["name"] = key, ["keyId"] = key, ["applicationKey"] = "fixture" }, default);
+        var connections = controller.CustomAccounts("b2").ToDictionary(a => a.Name, a => a.Id);
+        Assert.AreNotEqual(connections["origin-key"], connections["receiving-key"]);
+        var root = (await controller.GetTransferRootsAsync("b2", connections["origin-key"], default)).Single();
+        var targetRoot = (await controller.GetTransferRootsAsync("b2", connections["receiving-key"], default)).Single();
+        var destination = targetRoot with { Path = "dest/" };
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() =>
+            controller.StartCloudTransferAsync(root, destination, TransferOperation.Move, TransferConflictPolicy.Fail, []));
+        var job = await controller.StartCloudTransferAsync(root with { Path = "origin/" }, destination,
+            TransferOperation.Copy, TransferConflictPolicy.Fail, []);
+        await controller.WaitForCloudTransferAsync(job).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.AreEqual(TransferJobState.Completed, controller.CloudTransferJobs.Single().State);
+        Assert.AreEqual(restrictDestination ? 0 : 1, server.CopyCalls);
+        Assert.AreEqual(restrictDestination ? 1 : 0, server.DownloadCalls);
+        Assert.AreEqual(restrictDestination ? 1 : 0, server.UploadCalls);
+    }
+
+    private sealed class B2AccountTransport(IReadOnlyDictionary<string, B2TransferEndpointTests.Server> accounts) : HttpMessageHandler
+    {
+        private B2TransferEndpointTests.Server? _server;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/b2_authorize_account", StringComparison.Ordinal))
+            {
+                var key = Encoding.UTF8.GetString(Convert.FromBase64String(request.Headers.Authorization!.Parameter!)).Split(':')[0];
+                _server = accounts[key];
+            }
+            return (_server ?? throw new AssertFailedException("B2 request before authorization.")).SendAsync(request, token);
+        }
+    }
+
+    [TestMethod]
+    public async Task PurgeUsesConfiguredAccountsAndOnlyDeletesExplicitlyPreviewedCurrentVersions()
+    {
+        var manager = Manager();
+        var b2 = Pack<B2Connector>("b2");
+        var storagePack = Pack<StorageComponent>("fixture.shared");
+        var unsupported = Pack<DependentProvider>("fixture.dependent", deps: [Dep("fixture.shared")]);
+        await manager.InstallAsync(manager.Plan(["b2", "fixture.dependent"], imports: [b2, storagePack, unsupported]));
+        using var server = new B2TransferEndpointTests.Server();
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        var local = Path.Combine(_root, "local");
+        Directory.CreateDirectory(local); File.WriteAllText(Path.Combine(local, "keep.tmp"), "local data");
+        storage.SaveSettings(new() { KeyId = "backup-key", AccountId = "account", BucketId = "bucket", BucketName = "bucket",
+            RootPath = local, Prefix = "backup/", GuidedExclusions = [new("*.tmp", ExclusionTarget.Files)] });
+        await using var controller = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager, () => new B2TransferEndpointTests.Handler(server));
+        Assert.AreEqual(0, controller.PurgeAccounts().Count);
+        await controller.ConnectCustomAccountAsync("fixture.dependent", new Dictionary<string,string> { ["key"] = "test" }, default);
+        var noPurge = controller.PurgeAccounts().Single();
+        StringAssert.Contains(noPurge.Issue!, "does not support");
+        await Assert.ThrowsExceptionAsync<NotSupportedException>(() => controller.PreviewPurgeAsync(
+            new(noPurge.Provider, noPurge.AccountId, "bucket", "", "", "Test"), [], default));
+        await controller.ConnectCustomAccountAsync("b2", new Dictionary<string,string> { ["keyId"] = "other-key", ["applicationKey"] = "fixture" }, default);
+        var account = controller.PurgeAccounts().Single(a => a.Provider == "b2"); Assert.IsNull(account.Issue);
+        var scope = (await controller.GetTransferRootsAsync("b2", account.AccountId, default)).Single();
+        CloudPurgeRule[] rules = [new(PurgeRuleKind.Glob, "*.tmp", ExclusionTarget.Files), CloudPurgeRule.FromGuided(RuleSuggestions.All[0].Rule)];
+        controller.SavePurgeRules(scope, rules); CollectionAssert.AreEqual(rules, controller.LoadPurgeRules(scope));
+        Assert.AreEqual(0, controller.LoadPurgeRules(scope with { Path = "another/" }).Length);
+        foreach (var (id, key) in new[] { ("remove", "build/node_modules/package"), ("excluded", "backup/keep.tmp"),
+            ("sync-owned", "backup/node_modules/keep"), ("changed", "y.tmp"), ("special", ".cloudinlet/a.tmp"), ("unrelated", "z") })
+            server.Seed(id, "bucket", key, 3, B2TransferEndpointTests.Server.Digest(3));
+        using var preview = await controller.PreviewPurgeAsync(scope, rules, default);
+        Assert.AreEqual(3L, preview.Count); Assert.AreEqual(1L, preview.Protected); Assert.AreEqual(0, server.DeleteCalls);
+        Assert.AreEqual(2, preview.Page(0, 2).Count); Assert.AreEqual(1, preview.Page(2, 2).Count);
+        server.Files.TryRemove("changed", out _);
+        server.Seed("replacement", "bucket", "y.tmp", 3, B2TransferEndpointTests.Server.Digest(3));
+        server.Seed("new", "bucket", "new.tmp", 3, B2TransferEndpointTests.Server.Digest(3));
+        var result = await controller.PurgeReviewedAsync(preview, null, default);
+        Assert.AreEqual(2L, result.Removed); Assert.AreEqual(1L, result.Unconfirmed); Assert.AreEqual(2, server.DeleteCalls);
+        CollectionAssert.AreEquivalent(new[] { "sync-owned", "replacement", "special", "unrelated", "new" }, server.Files.Keys.ToArray());
+        Assert.AreEqual("local data", File.ReadAllText(Path.Combine(local, "keep.tmp")));
+        await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => controller.PurgeReviewedAsync(preview, null, default));
+    }
+
     private sealed class GraphFixture : HttpMessageHandler
     {
         private readonly byte[] _data = Enumerable.Range(0, 8192).Select(i => (byte)(i % 251)).ToArray();

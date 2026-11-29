@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         try
         {
             var providers = Manager.AvailableProviders();
-            _hasServiceAccount = providers.Any(m => m.Id != "b2" && _controller.ServiceAccounts(m).Count > 0);
+            _hasServiceAccount = providers.Any(m => _controller.ServiceAccounts(m).Count > 0);
             HomeServiceHint.Text = providers.Length == 0 ? "Install a connector to use your cloud storage."
                 : "Open Cloud services to connect an installed provider.";
             RefreshStartupAvailability(HasConnectedService);

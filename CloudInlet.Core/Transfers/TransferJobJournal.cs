@@ -349,13 +349,17 @@ public static class TransferValidation
         if (plan.Source.Provider == plan.Destination.Provider && plan.Source.AccountId == plan.Destination.AccountId &&
             plan.Source.ContainerId == plan.Destination.ContainerId)
         {
-            var source = plan.Source.Path.Replace('\\', '/').TrimEnd('/') + "/";
-            var destination = plan.Destination.Path.Replace('\\', '/').TrimEnd('/') + "/";
             if (plan.Source.FolderId.Length > 0 && plan.Source.FolderId == plan.Destination.FolderId ||
-                source == "/" || destination == "/" || source.StartsWith(destination, StringComparison.OrdinalIgnoreCase) ||
-                destination.StartsWith(source, StringComparison.OrdinalIgnoreCase))
+                FoldersOverlap(plan.Source.Path, plan.Destination.Path, caseSensitive: plan.Source.Provider != "local"))
                 throw new InvalidDataException("Choose source and destination folders that do not overlap.");
         }
+    }
+    public static bool FoldersOverlap(string first, string second, bool caseSensitive)
+    {
+        var source = first.Replace('\\', '/').Trim('/') + "/";
+        var destination = second.Replace('\\', '/').Trim('/') + "/";
+        var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return source == "/" || destination == "/" || source.StartsWith(destination, comparison) || destination.StartsWith(source, comparison);
     }
     public static void ValidateLocation(TransferLocation location)
     {

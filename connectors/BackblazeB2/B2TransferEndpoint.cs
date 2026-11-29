@@ -3,7 +3,7 @@ using CloudInlet.Core.B2;
 namespace CloudInlet.Core.Transfers;
 
 /// <summary>B2 Native API adapter. All file payloads remain in bounded RAM and HTTPS streams.</summary>
-public sealed class B2TransferEndpoint : ITransferEndpoint
+public sealed class B2TransferEndpoint : ITransferEndpoint, CloudInlet.Connectors.IConnectorPurgeEndpoint
 {
     private readonly B2CloudStore _store;
     private readonly string _prefix;
@@ -18,21 +18,21 @@ public sealed class B2TransferEndpoint : ITransferEndpoint
         _store = store ?? throw new ArgumentNullException(nameof(store));
         Location = location ?? throw new ArgumentNullException(nameof(location));
         if (!string.Equals(location.Provider, "b2", StringComparison.OrdinalIgnoreCase) ||
-            location.AccountId != store.TransferAccountId || string.IsNullOrWhiteSpace(location.ContainerId))
+            location.AccountId != store.TransferConnectionId || string.IsNullOrWhiteSpace(location.ContainerId))
             throw new ArgumentException("The B2 location must belong to this connected account.", nameof(location));
         _prefix = location.Path.Length == 0 ? "" : location.Path.TrimEnd('/') + "/";
     }
 
     public async Task<TransferFolderPage> BrowseFoldersAsync(string? cursor = null, CancellationToken cancellationToken = default)
     {
-        var page = await _store.ListTransferPageAsync(Location.ContainerId, _prefix, cursor, true, cancellationToken).ConfigureAwait(false);
+        var page = await _store.ListTransferPageAsync(Location.ContainerId, _store.TransferListingPrefix(_prefix), cursor, true, cancellationToken).ConfigureAwait(false);
         return new(page.Files.Where(f => f.Key.EndsWith('/') && f.Key != _prefix).Select(f =>
             new TransferFolder(f.Key, f.Key[_prefix.Length..].TrimEnd('/'), f.Key)).ToArray(), page.Next);
     }
 
     public async Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default)
     {
-        var page = await _store.ListTransferPageAsync(Location.ContainerId, _prefix, cursor, false, cancellationToken).ConfigureAwait(false);
+        var page = await _store.ListTransferPageAsync(Location.ContainerId, _store.TransferListingPrefix(_prefix), cursor, false, cancellationToken).ConfigureAwait(false);
         // A successful provider listing already binds each immutable version to
         // this bucket, key, length, checksum and timestamp. Keep only bounded,
         // in-memory evidence; saved entries alone never establish this proof.
@@ -93,7 +93,7 @@ public sealed class B2TransferEndpoint : ITransferEndpoint
         if (checkpoint is not null)
         {
             ValidateCheckpoint(request, source, checkpoint);
-            if (checkpoint.AcknowledgedBytes == 0 && checkpoint.Data!.GetValueOrDefault("kind") == "small" &&
+            if (checkpoint.AcknowledgedBytes == 0 && checkpoint.Data!.GetValueOrDefault("kind") is "small" or "copy" &&
                 checkpoint.Data!.GetValueOrDefault("pending") == "false")
             {
                 // A definite small-upload rejection created no remote file. A
@@ -134,8 +134,13 @@ public sealed class B2TransferEndpoint : ITransferEndpoint
                 }
             }
         }
+        var origin = source.ProviderSource as Source;
+        var native = origin is not null && origin.Entry == source.Entry &&
+            _store.CanCopyFrom(origin.Store.TransferAccountId, origin.Bucket, origin.File.Key) ? origin : null;
+        if (native is not null && Location.ContainerId == native.Bucket && key == native.File.Key)
+            throw new TransferConflictException("The B2 destination is the source object.");
         var receipt = await _store.UploadTransferAsync(Location.ContainerId, key, request, source, checkpoint,
-            saveCheckpoint, progress, cancellationToken).ConfigureAwait(false);
+            saveCheckpoint, progress, cancellationToken, native?.File, native?.Bucket).ConfigureAwait(false);
         return receipt with { RelativePath = request.ConflictPolicy == TransferConflictPolicy.Rename
             ? key[_prefix.Length..].TrimEnd('/') : request.RelativePath };
     }
@@ -149,6 +154,9 @@ public sealed class B2TransferEndpoint : ITransferEndpoint
     }
     public Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default) =>
         _store.DeleteTransferSourceAsync(Location.ContainerId, ToObject(entry), cancellationToken);
+    public bool SupportsFolderMarkers => true;
+    public Task PurgeAsync(TransferEntry reviewed, CancellationToken token) =>
+        _store.DeleteTransferSourceAsync(Location.ContainerId, ToObject(reviewed), token);
     public Task<bool> IsSourceDeletedAsync(TransferEntry entry, CancellationToken cancellationToken = default) =>
         _store.IsTransferSourceDeletedAsync(Location.ContainerId, ToObject(entry), cancellationToken);
 
@@ -205,6 +213,9 @@ public sealed class B2TransferEndpoint : ITransferEndpoint
     private sealed class Source(B2CloudStore store, string bucketId, CloudObject file, TransferEntry entry, bool discovered) : ITransferSourceFile
     {
         private readonly object _gate = new();
+        internal B2CloudStore Store => store;
+        internal string Bucket => bucketId;
+        internal CloudObject File => file;
         private Task? _validation = discovered ? Task.CompletedTask : null;
         public TransferEntry Entry => entry;
         public bool HasContentBoundVersion => true;

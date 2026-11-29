@@ -27,6 +27,8 @@ public sealed record TransferUploadRequest(string OperationId, string RelativePa
 public interface ITransferSourceFile
 {
     TransferEntry Entry { get; }
+    /// <summary>The originating connector's source. Wrappers forward this so a matching destination can copy an immutable version directly.</summary>
+    ITransferSourceFile ProviderSource => this;
     /// <summary>
     /// True only when the provider binds Entry.Version to the selected file's content and
     /// validates that binding on reads. Local size/timestamp versions do not provide this proof.

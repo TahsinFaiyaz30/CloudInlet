@@ -40,7 +40,7 @@ internal sealed class CloudTransferDialog : ContentDialog
     internal string? RequestedConnectionProvider { get; private set; }
 
     internal CloudTransferDialog(ClientController controller, nint owner, TransferLocation? source = null,
-        TransferLocation? destination = null, CloudTransferDraft? draft = null, string? destinationProvider = null)
+        TransferLocation? destination = null, CloudTransferDraft? draft = null, bool cloudDestinationOnly = false)
     {
         _controller = controller; _owner = owner; _fixedSource = source; _fixedDestination = destination;
         _draft = draft;
@@ -62,7 +62,7 @@ internal sealed class CloudTransferDialog : ContentDialog
         _source = new CloudLocationPicker(controller, owner, "Source", _lifetime.Token, SelectionChanged, ShowError, RequestConnection,
             () => ConnectorCapabilities.Read | (Operation == TransferOperation.Move ? ConnectorCapabilities.DeleteExactVersion : ConnectorCapabilities.None));
         _destination = new CloudLocationPicker(controller, owner, "Destination", _lifetime.Token, SelectionChanged, ShowError, RequestConnection,
-            () => ConnectorCapabilities.Write | ConnectorCapabilities.Verify, destinationProvider);
+            () => ConnectorCapabilities.Write | ConnectorCapabilities.Verify, cloudDestinationOnly);
         _locations = SourceImportDialog.PairedContent(SourceImportDialog.Surface(_sourceSummary), SourceImportDialog.Surface(_destinationSummary));
         var options = new StackPanel { Spacing = 12 };
         options.Children.Add(SourceImportDialog.Heading("Transfer options"));
@@ -197,7 +197,7 @@ internal sealed class CloudTransferDialog : ContentDialog
         if (!_closed || _pending != 0 || _disposed) return;
         _disposed = true; _source.Dispose(); _destination.Dispose(); _lifetime.Dispose();
     }
-    private void Primary_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    private async void Primary_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         if (_working || _source.IsWorking || _destination.IsWorking)
         { args.Cancel = true; return; }
@@ -214,18 +214,15 @@ internal sealed class CloudTransferDialog : ContentDialog
         if (_exclusions.IsEditing || Source is null || Destination is null) { args.Cancel = true; return; }
         if (_review) return;
         args.Cancel = true;
-        // Reject overlapping endpoints before the Start action is offered.
+        _working = true; _pending++; SelectionChanged();
         try
         {
-            if (_fixedSource?.Provider == "b2" && Destination.Provider != "onedrive")
-                throw new InvalidOperationException("Choose OneDrive when moving a backup to another cloud. Use the folder backup options to restore files to this PC.");
-            if (Source.Provider == Destination.Provider)
-                throw new InvalidOperationException("Choose different source and destination services. Transfers within the same service are not available yet.");
-            TransferValidation.ValidatePlan(new TransferJobPlan(Guid.NewGuid().ToString("N"), Source, Destination,
-                Operation, Conflicts, Exclusions, DateTimeOffset.UtcNow));
-            RenderReview();
+            await _controller.ReviewTransferPlanAsync(new(Guid.NewGuid().ToString("N"), Source, Destination,
+                Operation, Conflicts, Exclusions, DateTimeOffset.UtcNow), _lifetime.Token);
+            if (!_closed) RenderReview();
         }
         catch (Exception error) { ShowError(error); }
+        finally { _working = false; _pending--; DisposeWhenIdle(); SelectionChanged(); }
     }
     private void RenderReview()
     {
@@ -240,7 +237,7 @@ internal sealed class CloudTransferDialog : ContentDialog
             : "CloudInlet verifies each destination copy. Original source files stay in the selected folder.", true));
         _body.Children.Add(SourceImportDialog.Text("Conflicts: " + _conflicts.SelectedItem + Environment.NewLine +
             (Exclusions.Count == 0 ? "No exclusions" : "Exclusions: " + string.Join(", ", Exclusions)), true));
-        _body.Children.Add(SourceImportDialog.Text("Activity shows progress and pause, resume, or cancel controls. Cloud-to-cloud transfers pass through this PC without saving a temporary local copy.", true));
+        _body.Children.Add(SourceImportDialog.Text("You can pause, resume, or cancel this transfer in Activity.", true));
         _body.Children.Add(_error);
     }
     internal async Task ShowReviewPresentationAsync()

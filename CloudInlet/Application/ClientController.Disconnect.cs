@@ -46,7 +46,7 @@ public sealed partial class ClientController
             if (!Settings.IsConfigured) throw new IOException("No B2 account is connected.");
             _storage.SaveAccountDisconnectIntent(new(mode, Settings.AccountId, Settings.BucketId, Settings.RootPath));
             _pendingDisconnectMode = mode;
-            var cloudJobs = CloudTransferJobs.Where(job => (job.Plan.Source.Provider == "b2" || job.Plan.Destination.Provider == "b2") &&
+            var cloudJobs = CloudTransferJobs.Where(job => (UsesBackupAccount(job.Plan.Source) || UsesBackupAccount(job.Plan.Destination)) &&
                 job.State is Core.Transfers.TransferJobState.Running or Core.Transfers.TransferJobState.Discovering).ToArray();
             await Task.WhenAll(cloudJobs.Select(job => PauseCloudTransferAsync(job.Plan.Id)));
             if (_cloud is null && mode != DisconnectMode.DisconnectOnly)

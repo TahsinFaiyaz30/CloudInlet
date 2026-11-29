@@ -38,8 +38,10 @@ public sealed partial class ClientController
             var journal = new TransferJobJournal(Path.Combine(_storage.DirectoryPath, "CloudTransfers", "jobs.sqlite"), new UserCheckpointProtector());
             _interruptedCloudTransfers = journal.RecoverableJobIds.ToArray();
             var limits = TransferLimits.For(Settings);
+            _transferBandwidth.ConfigureRequestLimits(limits.Uploads, limits.Downloads);
+            _transferBandwidth.Configure(Settings.UploadBytesPerSecond, Settings.DownloadBytesPerSecond);
             _cloudTransferEngine = new(journal,
-                ResolveTransferEndpoint, Math.Max(limits.Uploads, limits.Downloads));
+                OpenTransferEndpointsAsync, Math.Max(limits.Uploads, limits.Downloads));
             _cloudTransferEngine.Changed += CloudTransferChanged;
             _cloudTransferEngine.Activity += AddActivity;
             var autoPaused = _storage.LoadPolicyPausedCloudTransfers().Where(id => _cloudTransferEngine.Snapshots()
@@ -74,22 +76,57 @@ public sealed partial class ClientController
         }
     }
 
-    private ITransferEndpoint ResolveTransferEndpoint(TransferLocation location) => location.Provider switch
-    {
-        "onedrive" => GetOneDriveClient(location.AccountId).OpenEndpoint(location),
-        "local" => new LocalTransferEndpoint(location),
-        "b2" when !_disconnecting && _pendingDisconnectMode is null && _cloudTransferB2 is not null && location.AccountId == Settings.AccountId => _cloudTransferB2.OpenEndpoint(location),
-        "b2" => throw new IOException("Reconnect the original cloud account before continuing this job."),
-        _ => OpenCustomSession(location.Provider, location.AccountId).OpenEndpoint(location)
-    };
+    private bool UsesBackupAccount(TransferLocation location) =>
+        location.Provider == "b2" && Settings.IsConfigured && location.AccountId == Settings.AccountId;
 
-    private async Task EnsureCloudTransferProvidersAsync(CancellationToken ct)
+    private bool UsesBackupBucket(TransferLocation location)
+    {
+        if (!Settings.IsConfigured || location.Provider != "b2" || location.ContainerId != Settings.BucketId) return false;
+        if (location.AccountId == Settings.AccountId) return true;
+        lock (_connectorVaultGate) return ReadAccounts(location.Provider).Any(a => a.Id == location.AccountId && a.PhysicalAccountId == Settings.AccountId);
+    }
+
+    private async Task<(IConnectorSession? Session, IDisposable? Owner)> OpenTransferSessionAsync(string id, string account, CancellationToken ct)
+    {
+        if (id == "local") return (null, null);
+        if (Connectors.Issue(id) is { } issue) throw new ConnectorUnavailableException(issue);
+        // Keep the original account vaults and pooled native sessions usable by existing jobs.
+        if (id == "onedrive") return (GetOneDriveClient(account), null);
+        if (id == "b2" && Settings.IsConfigured && account == Settings.AccountId)
+            return (await GetBackupTransferSessionAsync(ct), null);
+        var session = await OpenConnectorAccountAsync(id, account, ct);
+        return (session, session as IDisposable);
+    }
+
+    private async Task<TransferEndpoints> OpenTransferEndpointsAsync(TransferJobPlan plan, CancellationToken ct)
+    {
+        var (from, fromOwner) = await OpenTransferSessionAsync(plan.Source.Provider, plan.Source.AccountId, ct);
+        IDisposable? toOwner = null;
+        try
+        {
+            var to = from;
+            if (plan.Source.Provider != plan.Destination.Provider || plan.Source.AccountId != plan.Destination.AccountId)
+                (to, toOwner) = await OpenTransferSessionAsync(plan.Destination.Provider, plan.Destination.AccountId, ct);
+            var canPipeline = from is null || to is null || await ConnectorTransferRoute.CanPipelineAsync(plan.Source, from, plan.Destination, to, ct);
+            var source = from is null ? new LocalTransferEndpoint(plan.Source) : from.OpenEndpoint(plan.Source);
+            var destination = to is null ? new LocalTransferEndpoint(plan.Destination) : to.OpenEndpoint(plan.Destination);
+            return new(source, destination, fromOwner, toOwner) { DiscoverBeforeWriting = !canPipeline };
+        }
+        catch
+        {
+            try { toOwner?.Dispose(); }
+            finally { if (!ReferenceEquals(toOwner, fromOwner)) fromOwner?.Dispose(); }
+            throw;
+        }
+    }
+
+    private async Task<IBackupSession> GetBackupTransferSessionAsync(CancellationToken ct)
     {
         if (_disconnecting || _pendingDisconnectMode is not null) throw new IOException("Finish disconnecting this B2 account before starting another transfer.");
         await _cloudTransferProviderGate.WaitAsync(ct);
         try
         {
-            if (_cloudTransferB2 is not null) return;
+            if (_cloudTransferB2 is not null) return _cloudTransferB2;
             var credentials = _storage.LoadCredentials() ?? throw new IOException("Connect the B2 account before starting a cloud transfer.");
             var store = OpenBackup(Connectors, _transferBandwidth);
             try
@@ -97,7 +134,7 @@ public sealed partial class ClientController
                 ConfigureTransport(store, Settings);
                 var account = await store.ConnectAsync(credentials, ct);
                 if (account.AccountId != Settings.AccountId) throw new IOException("The B2 credential account no longer matches this saved transfer.");
-                _cloudTransferB2 = store;
+                return _cloudTransferB2 = store;
             }
             catch { store.Dispose(); throw; }
         }
@@ -106,7 +143,7 @@ public sealed partial class ClientController
 
     private async Task ResetB2CloudTransferConnectionAsync(CancellationToken ct)
     {
-        var jobs = CloudTransferJobs.Where(job => (job.Plan.Source.Provider == "b2" || job.Plan.Destination.Provider == "b2") &&
+        var jobs = CloudTransferJobs.Where(job => (UsesBackupAccount(job.Plan.Source) || UsesBackupAccount(job.Plan.Destination)) &&
             job.State is TransferJobState.Discovering or TransferJobState.Running).ToArray();
         await Task.WhenAll(jobs.Select(job => PauseCloudTransferAsync(job.Plan.Id)));
         await _cloudTransferProviderGate.WaitAsync(ct);
@@ -118,9 +155,10 @@ public sealed partial class ClientController
         CancellationToken cancellationToken = default)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        if (location.Provider != "local" && Connectors.Issue(location.Provider) is { } issue) throw new ConnectorUnavailableException(issue);
-        if (location.Provider == "b2") await EnsureCloudTransferProvidersAsync(operation.Token);
-        return await ResolveTransferEndpoint(location).BrowseFoldersAsync(cursor, operation.Token);
+        var (session, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, operation.Token);
+        using var lifetime = owner;
+        var endpoint = session?.OpenEndpoint(location) ?? new LocalTransferEndpoint(location);
+        return await endpoint.BrowseFoldersAsync(cursor, operation.Token);
     }
 
     public async Task<string> StartCloudTransferAsync(TransferLocation source, TransferLocation destination,
@@ -129,16 +167,27 @@ public sealed partial class ClientController
     {
         EnsureSettingsHealthy();
         var engine = _cloudTransferEngine ?? throw new IOException("Cloud transfer checkpoints need recovery before another job can start.");
-        if (source.Provider == destination.Provider) throw new IOException("Choose different source and destination providers.");
-        CheckTransferConnectors(source, destination, operation);
         ValidateNativeCloudMove(source, operation);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        if (source.Provider == "b2" || destination.Provider == "b2") await EnsureCloudTransferProvidersAsync(linked.Token);
         var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source, destination, operation, conflicts,
             exclusions.Where(item => !string.IsNullOrWhiteSpace(item)).Select(item => item.Trim()).Distinct(StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow);
+        await ReviewTransferPlanAsync(plan, linked.Token);
+        if (UsesBackupAccount(source) || UsesBackupAccount(destination)) await GetBackupTransferSessionAsync(linked.Token);
         await engine.CreateAsync(plan, linked.Token);
         QueueCloudTransferRun(plan.Id);
         return plan.Id;
+    }
+
+    internal async Task ReviewTransferPlanAsync(TransferJobPlan plan, CancellationToken ct)
+    {
+        TransferValidation.ValidatePlan(plan);
+        if (plan.Source.Provider == "local" && plan.Destination.Provider == "local")
+            throw new IOException("Choose a cloud service for at least one side of the transfer.");
+        CheckTransferConnectors(plan.Source, plan.Destination, plan.Operation);
+        if (plan.Source.Provider == plan.Destination.Provider && plan.Source.ContainerId == plan.Destination.ContainerId)
+        {
+            using var endpoints = await OpenTransferEndpointsAsync(plan, ct);
+        }
     }
 
     private async Task RecoverCloudTransfersAsync(CancellationToken ct)
@@ -152,6 +201,7 @@ public sealed partial class ClientController
                 CheckTransferConnectors(pending.Plan.Source, pending.Plan.Destination, pending.Plan.Operation);
                 if (Settings.Backups.Any(folder => folder.Name.Equals(pending.Name, StringComparison.OrdinalIgnoreCase)))
                 {
+                    using var endpoints = await OpenTransferEndpointsAsync(pending.Plan, ct);
                     var review = await PreviewStopBackupAsync(pending.Name, pending.RestorePath, Core.Sync.BackupTransferMode.None, ct);
                     await DisableReviewedBackupAsync(review, ct);
                 }
@@ -171,7 +221,7 @@ public sealed partial class ClientController
                     if (_userPausedCloudTransfers.ContainsKey(id)) continue;
                     var plan = CloudTransferJobs.Single(job => job.Plan.Id == id).Plan;
                     CheckTransferConnectors(plan.Source, plan.Destination, plan.Operation);
-                    if (plan.Source.Provider == "b2" || plan.Destination.Provider == "b2") await EnsureCloudTransferProvidersAsync(ct);
+                    if (UsesBackupAccount(plan.Source) || UsesBackupAccount(plan.Destination)) await GetBackupTransferSessionAsync(ct);
                     QueueCloudTransferRun(id, resume: true);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -207,11 +257,10 @@ public sealed partial class ClientController
         try
         {
             CheckTransferConnectors(source, destination, operation);
-            await EnsureCloudTransferProvidersAsync(linked.Token);
             var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source, destination, operation, conflicts, exclusions.ToArray(), DateTimeOffset.UtcNow);
-            TransferValidation.ValidatePlan(plan);
             var intent = new ClientStorage.CloudBackupStopIntent(reviewed.Folder.Name, reviewed.DestinationPath, plan);
             ValidateCloudBackupStopIntent(intent);
+            using var endpoints = await OpenTransferEndpointsAsync(plan, linked.Token);
             _storage.SaveCloudBackupStopIntent(intent);
             ReleaseCloudBackupRoot(intent.Name);
             await DisableReviewedBackupAsync(reviewed, linked.Token);
@@ -232,23 +281,24 @@ public sealed partial class ClientController
 
     private void ValidateCloudBackupStopIntent(ClientStorage.CloudBackupStopIntent intent)
     {
+        TransferValidation.ValidatePlan(intent.Plan);
         var name = Core.Sync.PathRules.ValidateRelative(intent.Name);
         if (name.Contains('/') || intent.Plan.Source != GetB2TransferRoot(Settings.BucketId, Settings.BucketName, Settings.Prefix + name + "/") ||
-            intent.Plan.Destination.Provider != "onedrive" || !Path.IsPathFullyQualified(intent.RestorePath) ||
+            intent.Plan.Destination.Provider == "local" || !Path.IsPathFullyQualified(intent.RestorePath) ||
             IsNested(intent.RestorePath, Settings.RootPath) || IsNested(Settings.RootPath, intent.RestorePath))
             throw new IOException("The saved cloud backup stop does not match this account and Windows folder.");
     }
 
     private void ValidateNativeCloudMove(TransferLocation source, TransferOperation operation)
     {
-        if (operation != TransferOperation.Move || source.Provider != "b2" || source.AccountId != Settings.AccountId || source.ContainerId != Settings.BucketId) return;
+        if (operation != TransferOperation.Move || !UsesBackupBucket(source)) return;
         static bool Overlaps(string first, string second) => first.StartsWith(second, StringComparison.Ordinal) || second.StartsWith(first, StringComparison.Ordinal);
         var nativePrefixes = Settings.CustomBackups.Select(folder => folder.Prefix).Prepend(Settings.Prefix).ToArray();
         if (!nativePrefixes.Any(prefix => Overlaps(source.Path, prefix))) return;
         var released = _storage.LoadCloudBackupRelinquishedRoots().Any(root => root.RootPath.Equals(Settings.RootPath, StringComparison.OrdinalIgnoreCase) &&
             source.Path.StartsWith(Settings.Prefix + root.RelativePath + "/", StringComparison.Ordinal) &&
             Settings.SelectedExclusions.Contains(new SelectedExclusion(root.RootPath, root.RelativePath, true)));
-        if (!released) throw new IOException("This B2 source is still owned by native folder sync. Stop its folder backup and select the direct OneDrive transfer there, or choose Copy. CloudInlet must relinquish this source before moving its cloud files.");
+        if (!released) throw new IOException("This B2 source is still owned by folder sync. Choose Copy, or stop its folder backup and select a cloud destination there before moving these files.");
     }
 
     private void ReleaseCloudBackupRoot(string name)
@@ -292,7 +342,7 @@ public sealed partial class ClientController
     {
         var prefix = Settings.Prefix + Core.Sync.PathRules.ValidateRelative(name) + "/";
         if (CloudTransferJobs.Any(job => job.State != TransferJobState.Completed && job.Plan.Operation == TransferOperation.Move &&
-            job.Plan.Source.Provider == "b2" && job.Plan.Source.AccountId == Settings.AccountId && job.Plan.Source.ContainerId == Settings.BucketId &&
+            UsesBackupBucket(job.Plan.Source) &&
             (job.Plan.Source.Path.StartsWith(prefix, StringComparison.Ordinal) || prefix.StartsWith(job.Plan.Source.Path, StringComparison.Ordinal))))
             throw new IOException("Finish the B2 move in Activity before enabling this backup again. Its recoverable move still owns the cloud source.");
     }
@@ -331,7 +381,7 @@ public sealed partial class ClientController
         var job = CloudTransferJobs.Single(item => item.Plan.Id == id);
         CheckTransferConnectors(job.Plan.Source, job.Plan.Destination, job.Plan.Operation);
         ValidateNativeCloudMove(job.Plan.Source, job.Plan.Operation);
-        if (job.Plan.Source.Provider == "b2" || job.Plan.Destination.Provider == "b2") await EnsureCloudTransferProvidersAsync(linked.Token);
+        if (UsesBackupAccount(job.Plan.Source) || UsesBackupAccount(job.Plan.Destination)) await GetBackupTransferSessionAsync(linked.Token);
         if (_cloudTransferRuns.TryGetValue(id, out var previous))
         {
             await previous.WaitAsync(linked.Token);

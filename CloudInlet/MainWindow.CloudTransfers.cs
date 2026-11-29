@@ -19,6 +19,18 @@ public sealed partial class MainWindow
     private sealed record CloudJobRow(SettingsCard Card, TextBlock Detail, ProgressBar Progress, TextBlock ProgressDetail, Button Pause, Button Resume, Button Cancel);
 
     private async void CloudTransfer_Click(object sender, RoutedEventArgs args) => await OpenCloudTransferAsync();
+    private async void CloudPurge_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closed || _busy || _viewModel.Preview is not null) return;
+        try
+        {
+            using var dialog = new CloudPurgeDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), _backupUiLifetime.Token)
+                { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
+            await ShowModalAsync(dialog);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!_closed) ShowError(error); }
+    }
     private async Task<string?> OpenCloudTransferAsync(TransferLocation? source = null, TransferLocation? destination = null)
     {
         if (_closed || _busy || _viewModel.Preview is not null) return null;
@@ -36,7 +48,7 @@ public sealed partial class MainWindow
         catch (Exception error) { if (!_closed) ShowError(error); return null; }
     }
 
-    private async Task<CloudTransferDialog?> PickCloudTransferAsync(TransferLocation? source = null, TransferLocation? destination = null, string? destinationProvider = null)
+    private async Task<CloudTransferDialog?> PickCloudTransferAsync(TransferLocation? source = null, TransferLocation? destination = null, bool cloudDestinationOnly = false)
     {
         await _transferChoiceQueue.WaitAsync(_backupUiLifetime.Token);
         try
@@ -45,7 +57,7 @@ public sealed partial class MainWindow
             var origin = CurrentRoute;
             while (!_closed)
             {
-                var dialog = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), source, destination, draft, destinationProvider)
+                var dialog = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), source, destination, draft, cloudDestinationOnly)
                 { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
                 var result = await ShowModalAsync(dialog);
                 if (dialog.RequestedConnectionProvider is not { } provider)
@@ -60,7 +72,7 @@ public sealed partial class MainWindow
                     if (!await InstallRequiredAsync(ids)) return null;
                     continue;
                 }
-                if (provider is not ("b2" or "onedrive"))
+                if (Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup)
                 {
                     if (!await ConnectCustomAsync(provider)) return null;
                     continue;

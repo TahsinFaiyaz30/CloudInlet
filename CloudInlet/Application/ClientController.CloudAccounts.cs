@@ -93,7 +93,7 @@ public sealed partial class ClientController
         Func<OneDriveTokenSet, CancellationToken, Task>? save = null) => (IOneDriveSession)OneDriveConnector.Open(
         new(id, _transferBandwidth, JsonSerializer.Serialize(tokens), save is null ? null :
             (value, ct) => save(JsonSerializer.Deserialize<OneDriveTokenSet>(value)!, ct),
-            new Dictionary<string, string> { ["clientId"] = clientId, ["tenant"] = tenant }));
+            new Dictionary<string, string> { ["clientId"] = clientId, ["tenant"] = tenant }) { CreateHttpHandler = _connectorTransport });
 
     private static void ConfigureOneDriveTransport(IOneDriveSession client, AppSettings settings)
     {

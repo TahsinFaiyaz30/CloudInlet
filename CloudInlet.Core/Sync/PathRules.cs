@@ -22,25 +22,36 @@ public static class PathRules
             selection.Enabled && selection.RootPath.Equals(root, StringComparison.OrdinalIgnoreCase) &&
             (relative.Equals(selection.RelativePath, StringComparison.OrdinalIgnoreCase) && selection.IsFolder == isDirectory ||
                 selection.IsFolder && relative.StartsWith(selection.RelativePath + "/", StringComparison.OrdinalIgnoreCase)))) return true;
-        foreach (var rule in settings.GuidedExclusions)
+        return settings.GuidedExclusions.Any(rule => rule.Enabled && (rule.RootPath is null || rule.RootPath.Equals(root, StringComparison.OrdinalIgnoreCase)) &&
+            MatchesGuidedExclusion(relative, isDirectory, rule));
+    }
+
+    internal static bool MatchesGuidedExclusion(string relative, bool isDirectory, GuidedExclusion rule)
+    {
+        var scopedRelative = relative;
+        if (rule.RelativeDirectory is not null)
         {
-            if (!rule.Enabled || rule.RootPath is not null && !rule.RootPath.Equals(root, StringComparison.OrdinalIgnoreCase)) continue;
-            var scopedRelative = relative;
-            if (rule.RelativeDirectory is not null)
-            {
-                if (!relative.StartsWith(rule.RelativeDirectory + "/", StringComparison.OrdinalIgnoreCase)) continue;
-                scopedRelative = relative[(rule.RelativeDirectory.Length + 1)..];
-            }
-            var parts = scopedRelative.Split('/');
-            if (!isDirectory && (rule.Target is ExclusionTarget.Files or ExclusionTarget.All) &&
-                MatchesGuidedPattern(rule.Pattern, rule.Pattern.Contains('/') ? scopedRelative : parts[^1])) return true;
-            if (rule.Target is not (ExclusionTarget.Folders or ExclusionTarget.All)) continue;
-            var folderCount = isDirectory ? parts.Length : parts.Length - 1;
-            if (folderCount > 0 && (rule.Pattern.Contains('/')
-                ? MatchesGuidedPattern(rule.Pattern, scopedRelative, folderCount)
-                : parts.Take(folderCount).Any(part => FileSystemName.MatchesSimpleExpression(rule.Pattern, part, ignoreCase: true)))) return true;
+            if (!relative.StartsWith(rule.RelativeDirectory + "/", StringComparison.OrdinalIgnoreCase)) return false;
+            scopedRelative = relative[(rule.RelativeDirectory.Length + 1)..];
         }
-        return false;
+        var parts = scopedRelative.Split('/');
+        if (!isDirectory && (rule.Target is ExclusionTarget.Files or ExclusionTarget.All) &&
+            MatchesGuidedPattern(rule.Pattern, rule.Pattern.Contains('/') ? scopedRelative : parts[^1])) return true;
+        if (rule.Target is not (ExclusionTarget.Folders or ExclusionTarget.All)) return false;
+        var folderCount = isDirectory ? parts.Length : parts.Length - 1;
+        return folderCount > 0 && (rule.Pattern.Contains('/')
+            ? MatchesGuidedPattern(rule.Pattern, scopedRelative, folderCount)
+            : parts.Take(folderCount).Any(part => FileSystemName.MatchesSimpleExpression(rule.Pattern, part, ignoreCase: true)));
+    }
+
+    internal static void ValidateGuidedPattern(string pattern)
+    {
+        var components = pattern.Split('/');
+        if (pattern.Length > 4096 || components.Length > 128 || components.Any(part => part.Length > 255))
+            throw new InvalidDataException("A pattern supports up to 128 path components, 255 characters per component, and 4096 characters in total.");
+        if (components.Any(part => part.Contains("**", StringComparison.Ordinal) && part != "**"))
+            throw new InvalidDataException("Use the any-number-of-folders token as a complete path component.");
+        ValidateRelative(pattern.Replace('*', 'x').Replace('?', 'x'));
     }
 
     private static bool MatchesGuidedPattern(string pattern, string path, int? matchingFolderCount = null)
@@ -144,13 +155,7 @@ public static class PathRules
         foreach (var rule in settings.GuidedExclusions)
         {
             if (!Enum.IsDefined(rule.Target)) throw new InvalidDataException("A guided exclusion has an unsupported target.");
-            var components = rule.Pattern.Split('/');
-            if (rule.Pattern.Length > 4096 || components.Length > 128 || components.Any(part => part.Length > 255))
-                throw new InvalidDataException("An exclusion pattern supports up to 128 path components, 255 characters per component, and 4096 characters in total.");
-            if (components.Any(part => part.Contains("**", StringComparison.Ordinal) && part != "**"))
-                throw new InvalidDataException("Use the any-number-of-folders token as a complete path component.");
-            // '*' and '?' are the UI's wildcard tokens; all remaining characters are literal Windows path components.
-            ValidateRelative(rule.Pattern.Replace('*', 'x').Replace('?', 'x'));
+            ValidateGuidedPattern(rule.Pattern);
             if (rule.RootPath is not null && !NormalizeSelectionRoot(rule.RootPath).Equals(rule.RootPath, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("A guided exclusion backup root is not normalized.");
             if (rule.RelativeDirectory is not null)

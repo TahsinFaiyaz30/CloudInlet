@@ -1204,9 +1204,8 @@ public sealed partial class MainWindow : Window
                 var endpoint = enabling
                     ? _controller.GetB2TransferRoot(DisplaySettings.BucketId, DisplaySettings.BucketName, DisplaySettings.Prefix + name + "/")
                     : _controller.GetBackupTransferLocation(name);
-                // The stop-backup recovery journal currently supports OneDrive destinations.
                 cloudChoice = await PickCloudTransferAsync(enabling ? null : endpoint, enabling ? endpoint : null,
-                    destinationProvider: enabling ? null : "onedrive");
+                    cloudDestinationOnly: !enabling);
                 if (cloudChoice is null) return;
                 if (enabling)
                 {
@@ -2531,14 +2530,22 @@ public sealed partial class MainWindow : Window
                 {
                     (localTransferLocation, directReview.Destination!), (directReview.Destination!, localTransferLocation),
                     (localTransferLocation, directReview.Source!), (directReview.Source!, localTransferLocation),
-                    (directReview.Destination!, directReview.Source!)
+                    (directReview.Destination!, directReview.Source!),
+                    (directReview.Destination!, directReview.Destination! with { Path = "Archives/" })
                 })
                 {
                     var fixedReview = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), pair.Item1, pair.Item2)
                     { XamlRoot = RootGrid.XamlRoot, RequestedTheme = theme };
                     await fixedReview.ShowReviewPresentationAsync();
                     if (!fixedReview.IsPrimaryButtonEnabled || fixedReview.Source != pair.Item1 || fixedReview.Destination != pair.Item2)
-                        throw new InvalidOperationException("Every fixed local/cloud direction must retain both reviewed locations.");
+                        throw new InvalidOperationException("Each transfer direction must retain both reviewed locations.");
+                }
+                using (var purge = new CloudPurgeDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), CancellationToken.None)
+                    { XamlRoot = RootGrid.XamlRoot, RequestedTheme = theme })
+                {
+                    if (purge.IsPrimaryButtonEnabled || purge.DefaultButton != ContentDialogButton.Close)
+                        throw new InvalidOperationException("Purge requires a configured cloud location and an explicit selection.");
+                    await CaptureImportDialogAsync(purge, $"cloud-purge-accounts-{importWidth}{suffix}");
                 }
                 foreach (var advanced in new[] { false, true })
                 {

@@ -9,7 +9,7 @@ public sealed class OneDriveConnector : IOneDriveConnector
     public string Id => "onedrive";
     public ConnectorCapabilities Capabilities => ConnectorCapabilities.Browse | ConnectorCapabilities.Read |
         ConnectorCapabilities.Write | ConnectorCapabilities.DeleteExactVersion | ConnectorCapabilities.Verify |
-        ConnectorCapabilities.ResumableUpload | ConnectorCapabilities.HierarchicalFolders | ConnectorCapabilities.Checksums;
+        ConnectorCapabilities.ResumableUpload | ConnectorCapabilities.HierarchicalFolders | ConnectorCapabilities.Checksums | ConnectorCapabilities.Purge;
     public Task<OneDriveDeviceCode> BeginSignInAsync(string clientId, string tenant, CancellationToken token) =>
         new OneDriveAuthClient(clientId, tenant).BeginDeviceSignInAsync(token);
     public Task<OneDriveTokenSet> CompleteSignInAsync(string clientId, string tenant, OneDriveDeviceCode code, CancellationToken token) =>

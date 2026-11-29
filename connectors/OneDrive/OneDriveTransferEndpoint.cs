@@ -9,7 +9,7 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Core.OneDrive;
 
 /// <summary>Replayable Graph source/destination adapter. Only metadata, sessions and receipts are durable.</summary>
-public sealed class OneDriveTransferEndpoint : ITransferEndpoint
+public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Connectors.IConnectorPurgeEndpoint
 {
     public const int FragmentBytes = 5 * 1024 * 1024; // 16 * 320 KiB; below Graph's 60 MiB fragment maximum.
     public const int SmallFileBytes = 1024 * 1024;
@@ -428,6 +428,16 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint
         }
         await source.ValidateAsync(cancellationToken);
         await _client.ValidateAsync(Location.ContainerId, current, cancellationToken);
+    }
+
+    public async Task PurgeAsync(TransferEntry reviewed, CancellationToken token)
+    {
+        if (reviewed.IsFolder) throw new InvalidOperationException("OneDrive purge removes individual reviewed files.");
+        ValidateRelativePath(reviewed.RelativePath);
+        var current = await _client.GetByPathAsync(Location.ContainerId, Location.FolderId, reviewed.RelativePath, token);
+        if (current is null || current.IsFolder || current.Id != reviewed.Id || current.ETag != reviewed.Version)
+            throw new TransferSourceChangedException("This OneDrive file moved, changed, or disappeared after preview.");
+        await _client.DeleteUnchangedAsync(Location.ContainerId, ToItem(reviewed), token);
     }
 
     public async Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default)

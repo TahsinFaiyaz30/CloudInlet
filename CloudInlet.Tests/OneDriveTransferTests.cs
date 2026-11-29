@@ -884,6 +884,31 @@ public sealed class OneDriveTransferTests
     }
 
     [TestMethod]
+    public async Task PurgeChecksTheReviewedPathAndETagAndNeverDeletesAOneDriveFolder()
+    {
+        var version = "saved"; var id = "original"; var deletes = 0;
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Delete)
+            {
+                Assert.IsTrue(request.RequestUri!.AbsolutePath.EndsWith("/items/original"));
+                Assert.AreEqual("saved", request.Headers.GetValues("If-Match").Single()); deletes++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            }
+            return Task.FromResult(Json(Item(id, "junk.tmp", 4, version, false)));
+        }));
+        var endpoint = new OneDriveTransferEndpoint(Client(http), Location);
+        var reviewed = new TransferEntry("original", "junk.tmp", "saved", 4, DateTimeOffset.UnixEpoch);
+        await endpoint.PurgeAsync(reviewed, default);
+        id = "replacement";
+        await Assert.ThrowsExceptionAsync<TransferSourceChangedException>(() => endpoint.PurgeAsync(reviewed, default));
+        id = "original"; version = "edited";
+        await Assert.ThrowsExceptionAsync<TransferSourceChangedException>(() => endpoint.PurgeAsync(reviewed, default));
+        await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => endpoint.PurgeAsync(reviewed with { IsFolder = true }, default));
+        Assert.AreEqual(1, deletes);
+    }
+
+    [TestMethod]
     public async Task MoveDeleteChecksExactIdentityAndIfMatchAndRefusesChangedVersion()
     {
         var changed = false;

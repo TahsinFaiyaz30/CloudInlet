@@ -48,6 +48,12 @@ The SDK assembly name is `CloudInlet.ConnectorSdk`. Some type namespaces retain 
 
 ## Contract version 1
 
+The transfer picker uses the capabilities of each installed connector. The same connector can supply both ends of a copy or move. Select the account, bucket or drive, and folder independently on each side. Selecting a root transfers its contents and preserves relative paths. Two locations in a shared container must be disjoint. CloudInlet owns exclusions, conflicts, scheduling, progress, checkpoints and verified deletion.
+
+With SDK 1.1 and B2 pack 1.0.2, the B2 connector can also connect accounts used only for transfers. The existing folder backup connection remains available in the picker. Within one B2 account, the connector copies immutable versions directly between prefixes or buckets. Files below 5,000,000,000 bytes use one copy request. Larger files use resumable server-side ranges. Across B2 accounts, the same job engine streams through bounded memory using each account's own key. A move deletes the reviewed source version only after destination verification. [Backblaze copy file](https://www.backblaze.com/apidocs/b2-copy-file) · [Backblaze copy part](https://www.backblaze.com/apidocs/b2-copy-part)
+
+SDK 1.1 adds an optional asynchronous account-opening method and `IConnectorFolderScope`. Return the physical account namespace, canonical folder path and case sensitivity. Use an empty account scope for a shared container. Set `IsFixedPrefix` only for immutable path addresses, which allow discovery and copying to overlap. For older connectors, the host checks opaque folder IDs against the current folder tree and inventories a shared container before writing. A connector can use `ITransferSourceFile.ProviderSource` to recognize its own source and select a native copy internally. The host never needs a new source–destination pair registered for a new connector.
+
 Implement a public, concrete `IProviderConnector` with a public parameterless constructor. Its ID and capability flags must match the signed manifest. `Open(ConnectorContext)` receives an account ID, shared bandwidth budget, optional provider options and an opaque credential. A refresh calls the supplied credential-save callback. `IConnectorSession.GetRootsAsync` returns the actual containers accessible to that account. `OpenEndpoint` binds one reviewed location to an `ITransferEndpoint`. Container, folder and immutable item IDs are opaque strings. Relative paths name the file presented to the transfer engine.
 
 | Capability | Contract |
@@ -57,7 +63,8 @@ Implement a public, concrete `IProviderConnector` with a public parameterless co
 | Write and Verify | Reconcile prior intent, upload or resume, return a version-bound receipt and independently verify the destination. The host requires both for a copy destination. |
 | DeleteExactVersion | Delete only the reviewed unchanged version. Moves require this capability on the source. |
 | ResumableUpload | Persist acknowledged offsets and opaque session metadata through the engine callback. |
-| ServerCopy | Provider has a direct copy operation. B2 exposes this through its optional native backup contract. |
+| ServerCopy | Provider has a direct copy operation. B2 uses it for eligible same-account transfers and its native backup import. |
+| Purge | Implement `IConnectorPurgeEndpoint` and remove only the previewed file version at its reviewed path. Recheck identity before deletion and reject changed items. Set `SupportsFolderMarkers` only for individually addressable object markers. |
 | Checksums | The provider exposes content digests. The SHA-1 fields in existing transfer records are optional. A provider without a suitable digest must supply equally sound destination verification to advertise Verify. |
 | ObjectKeys / HierarchicalFolders | Describe object namespaces or hierarchical drives. They do not imply a provider supports all copy policies or Windows backup. |
 | FolderBackup | Optional Windows backup transport. The v1 built-in workflow uses B2's published versioned-store semantics. |
@@ -66,6 +73,14 @@ Implement a public, concrete `IProviderConnector` with a public parameterless co
 Providers implement supported endpoint methods and throw `NotSupportedException` for unavailable operations. The host checks required capabilities before starting or resuming a job. Respect cancellation, use the shared directional bandwidth budget for network payload, and retain immutable identities across retries. Return translated errors without secrets. Before any destination mutation, validate the source. After losing an acknowledgement, reconcile the operation ID before attempting creation again. Respect the engine's deterministic keep-both filename rules. `HasContentBoundVersion` is a positive guarantee of immutable content binding.
 
 Optional native backup and device-code contracts preserve B2 workflows, saved OneDrive connections, environment overrides, drive and account IDs, and transfer checkpoints. The host supplies its Microsoft application registration for new OneDrive connections.
+
+## Purging cloud files
+
+Open **Folder backup → Purge cloud files**, choose a connected account, and select a bucket, drive or folder. Add file or folder paths, wildcard patterns, or a file-path regular expression. **Import from exclusions** copies enabled rules for all backups or for a selected backup folder. Changes to purge rules are saved for the chosen cloud location. A connector that lacks purge support shows an explanation in the account picker.
+
+Exclusions and purge both offer eight optional folder suggestions: `**/node_modules/**`, `**/.pnpm/**`, `**/.next/**`, `**/.turbo/**`, `**/.cache/**`, `**/pycache/**`, `**/.venv/**` and `**/venv/**`. They apply at the root and in nested folders.
+
+Select **Preview matches** to inspect the complete list before confirming deletion. New or replaced files require a new preview. CloudInlet protects its recovery metadata and files managed by active folder backups. B2 removes the reviewed current object version and retains older versions, which can become visible again. OneDrive moves matching files to its recycle bin and keeps folder containers. Purge sends requests only to the selected cloud service. Other apps syncing that location can reflect the deletions locally.
 
 ## Package, dependencies and trust
 

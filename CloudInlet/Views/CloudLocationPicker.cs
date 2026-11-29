@@ -1,7 +1,5 @@
 using CloudInlet.Connectors;
 using CloudInlet.Application;
-using CloudInlet.Core;
-using CloudInlet.Core.OneDrive;
 using CloudInlet.Core.Transfers;
 using CloudInlet.Windows;
 using Microsoft.UI.Xaml;
@@ -23,7 +21,8 @@ internal sealed class CloudLocationPicker : IDisposable
     private readonly nint _owner;
     private readonly string _heading;
     private readonly Func<ConnectorCapabilities> _required;
-    private readonly string? _onlyProvider;
+    private readonly bool _cloudOnly;
+    private readonly bool _purge;
     private readonly Action _changed;
     private readonly Action<Exception> _error;
     private readonly Action<string> _connect;
@@ -54,9 +53,9 @@ internal sealed class CloudLocationPicker : IDisposable
     internal CloudLocationSelection? Selection => _choice is null ? null : new(_choice.Provider, _choice.AccountId, Location);
 
     internal CloudLocationPicker(ClientController controller, nint owner, string heading, CancellationToken token,
-        Action changed, Action<Exception> error, Action<string> connect, Func<ConnectorCapabilities> required, string? onlyProvider = null)
+        Action changed, Action<Exception> error, Action<string> connect, Func<ConnectorCapabilities> required, bool cloudOnly = false, bool purge = false)
     {
-        _required = required; _onlyProvider = onlyProvider;
+        _required = required; _cloudOnly = cloudOnly; _purge = purge;
         _controller = controller; _owner = owner; _heading = heading; _changed = changed; _error = error; _connect = connect;
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         _interaction.Content = _view;
@@ -99,11 +98,16 @@ internal sealed class CloudLocationPicker : IDisposable
 
     private IEnumerable<Choice> Choices()
     {
-        if (_onlyProvider is null)
+        if (_purge)
+        {
+            foreach (var account in _controller.PurgeAccounts())
+                yield return new(account.Provider, account.AccountId, account.Label, account.Issue ?? "Cloud purge available", account.Issue is null, account.Logo);
+            yield break;
+        }
+        if (!_cloudOnly)
             yield return new("local", null, "This PC", "Choose a local folder", true);
         foreach (var provider in _controller.Connectors.AvailableProviders(_required()))
         {
-            if (_onlyProvider is not null && _onlyProvider != provider.Id) continue;
             var accounts = _controller.ServiceAccounts(provider);
             if (accounts.Count == 0)
                 yield return new(provider.Id, null, provider.Name, "Not connected", false, provider.LogoPng);
@@ -138,7 +142,8 @@ internal sealed class CloudLocationPicker : IDisposable
             button.Click += async (_, _) => await RunAsync(() => SelectAsync(choice));
             _choices.Children.Add(button);
         }
-        if (_choices.Children.Count == 0) _choices.Children.Add(SourceImportDialog.Text("No matching services or accounts.", true));
+        if (_choices.Children.Count == 0) _choices.Children.Add(SourceImportDialog.Text(_purge && _search.Text.Length == 0
+            ? "Connect an account in Cloud services to use cloud purge." : "No matching services or accounts.", true));
     }
 
     private async Task SelectAsync(Choice choice, TransferLocation? restore = null)
@@ -155,6 +160,7 @@ internal sealed class CloudLocationPicker : IDisposable
         change.Click += (_, _) => { if (!IsWorking) ShowChoices(); };
         Grid.SetColumn(change, 1); heading.Children.Add(change); _view.Children.Add(heading);
         _view.Children.Add(SourceImportDialog.Text(choice.Name));
+        if (_purge && !choice.Connected) { _view.Children.Add(SourceImportDialog.Text(choice.Detail, true)); return; }
         if (choice.Provider != "local" && _controller.Connectors.Issue(choice.Provider) is { } reason)
         {
             _view.Children.Add(SourceImportDialog.Text(reason, true));
@@ -183,19 +189,19 @@ internal sealed class CloudLocationPicker : IDisposable
             });
             _view.Children.Add(browse); return;
         }
-        _container.Header = choice.Provider switch { "onedrive" => "Drive", "b2" => "Bucket", _ => "Location" };
-        _container.PlaceholderText = "Choose a " + _container.Header.ToString()!.ToLowerInvariant();
-        AutomationProperties.SetName(_container, _heading + " " + _container.Header.ToString()!.ToLowerInvariant());
+        _container.Header = "Location";
+        _container.PlaceholderText = "Choose a location";
+        AutomationProperties.SetName(_container, _heading + " location");
         _view.Children.Add(_container); _view.Children.Add(_path);
         if (_controller.Connectors.Snapshot.Installed[choice.Provider].Current.Manifest.Capabilities.HasFlag(CloudInlet.Connectors.ConnectorCapabilities.Browse))
         {
             _view.Children.Add(_folderSearch); _view.Children.Add(_navigation);
             _view.Children.Add(_folderScroll); _view.Children.Add(_empty);
         }
-        if (choice.Provider == "onedrive")
+        if (!_purge && (choice.Provider == "onedrive" || _controller.Connectors.Snapshot.Installed[choice.Provider].Current.Manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup)))
         {
             var another = SourceImportDialog.ActionButton("Connect another account");
-            another.Click += (_, _) => _connect("onedrive"); _view.Children.Add(another);
+            another.Click += (_, _) => _connect(choice.Provider); _view.Children.Add(another);
         }
         _path.Text = "Choose a " + _container.Header.ToString()!.ToLowerInvariant() + " to browse folders.";
         _up.IsEnabled = false; _more.Visibility = Visibility.Collapsed;
@@ -203,29 +209,13 @@ internal sealed class CloudLocationPicker : IDisposable
         try
         {
             _container.ItemsSource = null;
-            _container.DisplayMemberPath = "Name";
-            if (choice.Provider == "onedrive")
-            {
-                var drives = await _controller.GetOneDriveDrivesAsync(choice.AccountId!, _lifetime.Token);
-                if (_disposed) return;
-                _container.ItemsSource = drives;
-                _container.SelectedItem = drives.FirstOrDefault(drive => drive.Id == restore?.ContainerId);
-            }
-            else if (choice.Provider == "b2")
-            {
-                var buckets = await _controller.GetImportBucketsAsync(_lifetime.Token);
-                if (_disposed) return;
-                _container.ItemsSource = buckets;
-                _container.SelectedItem = buckets.FirstOrDefault(bucket => bucket.Id == restore?.ContainerId);
-            }
-            else
-            {
-                var roots = await _controller.CustomRootsAsync(choice.Provider, choice.AccountId!, _lifetime.Token);
-                if (_disposed) return;
-                _container.DisplayMemberPath = "DisplayName";
-                _container.ItemsSource = roots;
-                _container.SelectedItem = roots.FirstOrDefault(root => root.ContainerId == restore?.ContainerId);
-            }
+            var roots = await _controller.GetTransferRootsAsync(choice.Provider, choice.AccountId!, _lifetime.Token);
+            if (_disposed) return;
+            _container.DisplayMemberPath = nameof(TransferLocation.DisplayName);
+            _container.ItemsSource = roots;
+            _container.SelectedItem = roots.Where(root => ContainsLocation(root, restore))
+                .OrderByDescending(root => root.FolderId.Length > 0 && root.FolderId == restore?.FolderId)
+                .ThenByDescending(root => root.Path.Trim('/').Length).FirstOrDefault();
             if (_container.SelectedItem is null && _container.Items.Count == 1) _container.SelectedIndex = 0;
             _container.IsEnabled = _container.Items.Count > 0;
         }
@@ -237,23 +227,25 @@ internal sealed class CloudLocationPicker : IDisposable
     {
         Location = null; _parents.Clear(); _loadedFolders.Clear(); _folderSearch.Text = ""; _cursor = null;
         _up.IsEnabled = false; _more.Visibility = Visibility.Collapsed; _changed(); RenderFolders();
-        TransferLocation? root = null;
-        if (_choice?.Provider == "onedrive" && _container.SelectedItem is OneDriveDrive drive)
-            root = await _controller.GetOneDriveRootAsync(_choice.AccountId!, drive.Id, _lifetime.Token);
-        else if (_choice?.Provider == "b2" && _container.SelectedItem is CloudBucket bucket)
-            root = _controller.GetB2TransferRoot(bucket.Id, bucket.Name);
-        else if (_container.SelectedItem is TransferLocation custom) root = custom;
-        if (root is null) return;
+        if (_container.SelectedItem is not TransferLocation root) return;
         if (!_controller.Connectors.Snapshot.Installed[root.Provider].Current.Manifest.Capabilities.HasFlag(CloudInlet.Connectors.ConnectorCapabilities.Browse))
         {
             Location = root; _path.Text = root.DisplayName; _changed(); return;
         }
-        if (restore is not null && restore.ContainerId == root.ContainerId && restore.AccountId == root.AccountId)
+        if (restore is not null && ContainsLocation(root, restore))
         {
             if (restore.Path != root.Path) _parents.Push(root);
             await BrowseAsync(restore);
         }
         else await BrowseAsync(root);
+    }
+
+    private static bool ContainsLocation(TransferLocation root, TransferLocation? selected)
+    {
+        if (selected is null || root.Provider != selected.Provider || root.AccountId != selected.AccountId || root.ContainerId != selected.ContainerId) return false;
+        var path = root.Path.Trim('/');
+        var child = selected.Path.Trim('/');
+        return path.Length == 0 || child == path || child.StartsWith(path + "/", StringComparison.Ordinal);
     }
 
     private async Task BrowseAsync(TransferLocation location, bool append = false)

@@ -9,7 +9,7 @@ namespace CloudInlet.Core.Transfers;
 public sealed class TransferJobEngine : IAsyncDisposable
 {
     private readonly TransferJobJournal _journal;
-    private readonly Func<TransferLocation, ITransferEndpoint> _endpointFactory;
+    private readonly Func<TransferJobPlan, CancellationToken, Task<TransferEndpoints>> _openEndpoints;
     private const int PipelineWorkers = 16;
     private readonly ConcurrencyGate _transferAdmission = new();
     private readonly object _gate = new();
@@ -19,9 +19,12 @@ public sealed class TransferJobEngine : IAsyncDisposable
     public event Action<ActivityEvent>? Activity;
 
     public TransferJobEngine(TransferJobJournal journal, Func<TransferLocation, ITransferEndpoint> endpointFactory, int workers = 4)
+        : this(journal, (plan, _) => Task.FromResult(new TransferEndpoints(endpointFactory(plan.Source), endpointFactory(plan.Destination))), workers) { }
+
+    public TransferJobEngine(TransferJobJournal journal, Func<TransferJobPlan, CancellationToken, Task<TransferEndpoints>> openEndpoints, int workers = 4)
     {
         if (workers is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(workers));
-        _journal = journal; _endpointFactory = endpointFactory;
+        _journal = journal; _openEndpoints = openEndpoints;
         _transferAdmission.Configure(workers);
     }
 
@@ -103,8 +106,9 @@ public sealed class TransferJobEngine : IAsyncDisposable
         try
         {
             var job = _journal.GetJob(jobId);
-            var source = _endpointFactory(job.Plan.Source);
-            var destination = _endpointFactory(job.Plan.Destination);
+            using var endpoints = await _openEndpoints(job.Plan, token).ConfigureAwait(false);
+            var source = endpoints.Source;
+            var destination = endpoints.Destination;
             if (source.Location != job.Plan.Source || destination.Location != job.Plan.Destination)
                 throw new InvalidDataException("A saved transfer resolved to a different account or folder.");
             _journal.ResetUnfinished(jobId, retryFailures);
@@ -262,7 +266,13 @@ public sealed class TransferJobEngine : IAsyncDisposable
 
             async Task ProduceAsync()
             {
-                try { await Task.WhenAll(Enumerable.Range(0, PipelineWorkers).Select(_ => GuardAsync(TransferAsync)).Append(GuardAsync(DiscoverAsync))).ConfigureAwait(false); }
+                try
+                {
+                    // Freeze the source inventory before writing into a shared container. The journal keeps it off the managed heap.
+                    if (endpoints.DiscoverBeforeWriting) await GuardAsync(DiscoverAsync).ConfigureAwait(false);
+                    var transfers = Enumerable.Range(0, PipelineWorkers).Select(_ => GuardAsync(TransferAsync));
+                    await Task.WhenAll(endpoints.DiscoverBeforeWriting ? transfers : transfers.Append(GuardAsync(DiscoverAsync))).ConfigureAwait(false);
+                }
                 catch { runtime.Cancellation.Cancel(); throw; }
                 finally { verification.Writer.TryComplete(); }
             }
@@ -410,6 +420,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
     private sealed class ReadAheadSource(ITransferSourceFile source) : ITransferSourceFile
     {
         public TransferEntry Entry => source.Entry;
+        public ITransferSourceFile ProviderSource => source.ProviderSource;
         public bool HasContentBoundVersion => source.HasContentBoundVersion;
         public Task ValidateAsync(CancellationToken cancellationToken = default) => source.ValidateAsync(cancellationToken);
         public async Task<Stream> OpenReadAsync(long offset, long length, CancellationToken cancellationToken = default)

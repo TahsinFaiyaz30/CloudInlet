@@ -403,12 +403,15 @@ public sealed class B2TransferEndpointTests
         var entry = (await sourceEndpoint.DiscoverAsync()).Entries.Single();
         var source = sourceEndpoint.OpenSource(entry);
         await source.ValidateAsync();
-        var destination = new B2TransferEndpoint(store, Location);
+        using var receiving = new Server("other");
+        using var receiver = await ConnectAsync(receiving);
+        var destination = new B2TransferEndpoint(receiver, Location with { AccountId = "other" });
         var receipt = await destination.UploadAsync(Request(70), source, null, (_, _) => Task.CompletedTask);
         await destination.VerifyAsync(receipt, source);
-        Assert.AreEqual(1, server.InfoCalls, "The provider destination receipt remains independently checked; listing already proved this source identity.");
+        Assert.AreEqual(0, server.InfoCalls, "Listing already proved this immutable source identity.");
+        Assert.AreEqual(1, receiving.InfoCalls, "The provider destination receipt remains independently checked.");
         Assert.AreEqual(1, server.DownloadCalls);
-        Assert.AreEqual(1, server.UploadCalls);
+        Assert.AreEqual(1, receiving.UploadCalls);
     }
 
     [TestMethod]
@@ -543,10 +546,13 @@ public sealed class B2TransferEndpointTests
         using var store = await ConnectAsync(server);
         var sourceEndpoint = new B2TransferEndpoint(store, Location with { Path = "source" });
         var entry = (await sourceEndpoint.DiscoverAsync()).Entries.Single();
+        using var receiving = new Server("other");
+        using var receiver = await ConnectAsync(receiving);
         await Assert.ThrowsExceptionAsync<TransferSourceChangedException>(() =>
-            new B2TransferEndpoint(store, Location).UploadAsync(Request(72), sourceEndpoint.OpenSource(entry), null, (_, _) => Task.CompletedTask));
+            new B2TransferEndpoint(receiver, Location with { AccountId = "other" }).UploadAsync(Request(72), sourceEndpoint.OpenSource(entry), null, (_, _) => Task.CompletedTask));
         Assert.AreEqual(0, server.InfoCalls);
-        Assert.IsTrue(server.UploadCalls <= 1, "Corruption may be detected during the initial source block, but cannot replay or commit the destination.");
+        Assert.IsTrue(receiving.UploadCalls <= 1, "Corruption may be detected during the initial source block, but cannot replay or commit the destination.");
+        Assert.AreEqual(0, receiving.Files.Count);
         Assert.AreEqual(1, server.Files.Count);
     }
 
@@ -1078,6 +1084,135 @@ public sealed class B2TransferEndpointTests
         await store.ConnectAsync(new("test-key", "test-secret"));
         return store;
     }
+
+    [TestMethod]
+    public async Task RestrictedFilenamePrefixAtBucketRootPreservesCompleteRelativeNames()
+    {
+        using var server = new Server();
+        server.KeyPrefixes["test-key"] = "logs/run-";
+        foreach (var name in new[] { "logs/run-1.txt", "logs/run-2/file.txt", "logs/other.txt" })
+            server.Seed(name, "bucket", name, 3, PatternHash(3));
+        using var store = await ConnectAsync(server);
+        var root = (await store.GetRootsAsync("account", default)).Single();
+        Assert.AreEqual("logs/", root.Path);
+        await store.GetFolderScopeAsync(root, default);
+        var endpoint = store.OpenEndpoint(root);
+        CollectionAssert.AreEquivalent(new[] { "run-1.txt", "run-2/file.txt" },
+            (await endpoint.DiscoverAsync()).Entries.Select(e => e.RelativePath).ToArray());
+        Assert.AreEqual("logs/run-2/", (await endpoint.BrowseFoldersAsync()).Folders.Single().Path);
+    }
+
+    [TestMethod]
+    public async Task AcknowledgedServerCopyOfAChecksumlessVersionVerifiesBothImmutableIdentities()
+    {
+        using var server = new Server { CopyHasNoWholeFileHash = true };
+        server.Seed("original", "bucket", "source/a", 123, null);
+        using var store = await ConnectAsync(server);
+        var from = new B2TransferEndpoint(store, Location with { Path = "source" });
+        var source = from.OpenSource((await from.DiscoverAsync()).Entries.Single());
+        var destination = new B2TransferEndpoint(store, Location);
+        var receipt = await destination.UploadAsync(Request() with { RelativePath = "a" }, source, null, (_, _) => Task.CompletedTask);
+        await destination.VerifyReceiptAsync(receipt, source);
+        Assert.AreNotEqual(source.Entry.Version, receipt.Id);
+        Assert.AreEqual(1, server.CopyCalls);
+        Assert.AreEqual(0, server.UploadCalls + server.DownloadCalls);
+    }
+
+    [TestMethod]
+    public async Task NativeMultipartResumesOnlyMissingServerRangesAndVerifiesWithoutPayloadReads()
+    {
+        using var server = new Server { RecommendedPartSize = 2_000_000_000 };
+        const long size = 5_000_000_017;
+        server.Seed("source-version", "bucket", "source/big.bin", size, null);
+        TransferCheckpoint? saved = null;
+        async Task<TransferReceipt> CopyAsync(B2CloudStore store, bool interrupt)
+        {
+            store.Configure(0, 0, 1);
+            var source = new B2TransferEndpoint(store, Location with { Path = "source" });
+            var file = source.OpenSource((await source.DiscoverAsync()).Entries.Single());
+            var destination = new B2TransferEndpoint(store, Location);
+            var request = Request() with { RelativePath = "big.bin" };
+            var receipt = await destination.UploadAsync(request, file, saved, (checkpoint, _) =>
+            {
+                saved = checkpoint;
+                if (interrupt && checkpoint.AcknowledgedBytes > 0) throw new OperationCanceledException();
+                return Task.CompletedTask;
+            });
+            await destination.VerifyReceiptAsync(receipt, file);
+            return receipt;
+        }
+        using (var first = await ConnectAsync(server))
+            await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => CopyAsync(first, interrupt: true));
+        Assert.AreEqual(2_000_000_000L, saved!.AcknowledgedBytes);
+        using var second = await ConnectAsync(server);
+        Assert.AreEqual(size, (await CopyAsync(second, interrupt: false)).Size);
+        Assert.AreEqual(1, server.StartCalls);
+        Assert.AreEqual(1, server.FinishCalls);
+        Assert.AreEqual(3, server.PartCopyCalls, "A saved copied range was repeated.");
+        CollectionAssert.AreEqual(new[] { "bytes=0-1999999999", "bytes=2000000000-3999999999", "bytes=4000000000-5000000016" },
+            server.CopiedRanges.OrderBy(p => p.Key).Select(p => p.Value).ToArray());
+        Assert.AreEqual(0, server.UploadCalls + server.DownloadCalls);
+    }
+
+    [TestMethod]
+    public async Task UncertainNativeCopyReconcilesByOperationWithoutCreatingAnotherVersion()
+    {
+        using var server = new Server { LoseCopyAcknowledgment = true, HideReceipts = true };
+        server.Seed("original", "bucket", "source/a", 117, PatternHash(117));
+        var request = Request() with { RelativePath = "a" };
+        TransferCheckpoint? checkpoint = null;
+        using (var first = await ConnectAsync(server))
+        {
+            var from = new B2TransferEndpoint(first, Location with { Path = "source" });
+            var file = from.OpenSource((await from.DiscoverAsync()).Entries.Single());
+            var to = new B2TransferEndpoint(first, Location);
+            try { await to.UploadAsync(request, file, null, (next, _) => { checkpoint = next; return Task.CompletedTask; }); Assert.Fail("Expected an uncertain copy."); }
+            catch (IOException error) { StringAssert.Contains(error.Message, "outcome"); }
+        }
+        Assert.AreEqual("true", checkpoint!.Data!["pending"]);
+        using var second = await ConnectAsync(server);
+        var source = new B2TransferEndpoint(second, Location with { Path = "source" });
+        var immutable = source.OpenSource((await source.DiscoverAsync()).Entries.Single());
+        var destination = new B2TransferEndpoint(second, Location);
+        Assert.IsNull(await destination.ReconcileAsync(request, immutable, checkpoint));
+        try { await destination.UploadAsync(request, immutable, checkpoint, (_, _) => throw new AssertFailedException()); Assert.Fail(); }
+        catch (IOException error) { StringAssert.Contains(error.Message, "outcome"); }
+        server.HideReceipts = false;
+        var recovered = await destination.ReconcileAsync(request, immutable, checkpoint);
+        Assert.IsNotNull(recovered);
+        await destination.VerifyReceiptAsync(recovered, immutable);
+        Assert.AreEqual(1, server.CopyCalls);
+        Assert.AreEqual(0, server.UploadCalls + server.DownloadCalls + server.DeleteCalls);
+    }
+
+    [DataTestMethod]
+    [DataRow(TransferConflictPolicy.Skip)]
+    [DataRow(TransferConflictPolicy.Fail)]
+    [DataRow(TransferConflictPolicy.Rename)]
+    [DataRow(TransferConflictPolicy.Replace)]
+    public async Task NativeB2CopyHonorsTheJobConflictPolicy(TransferConflictPolicy policy)
+    {
+        using var server = new Server();
+        server.Seed("source-id", "bucket", "source/report.txt", 8, PatternHash(8));
+        server.Seed("existing", "bucket", "dest/report.txt", 18, PatternHash(18));
+        using var store = await ConnectAsync(server);
+        var from = new B2TransferEndpoint(store, Location with { Path = "source" });
+        var file = from.OpenSource((await from.DiscoverAsync()).Entries.Single());
+        var destination = new B2TransferEndpoint(store, Location);
+        var request = Request(policy: policy) with { RelativePath = "report.txt" };
+        Task<TransferReceipt> Copy() => destination.UploadAsync(request, file, null, (_, _) => Task.CompletedTask);
+        if (policy == TransferConflictPolicy.Skip) await Assert.ThrowsExceptionAsync<TransferSkippedException>(Copy);
+        else if (policy == TransferConflictPolicy.Fail) await Assert.ThrowsExceptionAsync<TransferConflictException>(Copy);
+        else
+        {
+            var receipt = await Copy();
+            Assert.AreEqual(policy == TransferConflictPolicy.Rename ? TransferConflictNames.RenamePath("report.txt", request.OperationId) : "report.txt", receipt.RelativePath);
+            await destination.VerifyReceiptAsync(receipt, file);
+        }
+        Assert.AreEqual(policy is TransferConflictPolicy.Rename or TransferConflictPolicy.Replace ? 1 : 0, server.CopyCalls);
+        Assert.IsTrue(server.Files.ContainsKey("existing"));
+        Assert.AreEqual(0, server.DownloadCalls + server.UploadCalls + server.DeleteCalls);
+    }
     private static async Task AssertIOExceptionAsync(Func<Task> operation)
     {
         try { await operation(); Assert.Fail("Expected an unresolved transfer outcome."); }
@@ -1090,8 +1225,9 @@ public sealed class B2TransferEndpointTests
     }
     private static HttpResponseMessage Json(object body, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
-    private static object Metadata(string id, string key, long size, string? sha1, Dictionary<string, string> info) => new
-    { accountId = "account", bucketId = "bucket", fileId = id, fileName = key, contentLength = size, contentSha1 = sha1 ?? "none",
+    private static object Metadata(string id, string key, long size, string? sha1, Dictionary<string, string> info,
+        string accountId = "account", string bucketId = "bucket") => new
+    { accountId, bucketId, fileId = id, fileName = key, contentLength = size, contentSha1 = sha1 ?? "none",
         action = "upload", uploadTimestamp = Modified.ToUnixTimeMilliseconds(), fileInfo = info };
     private static string PatternHash(long size)
     { using var input = new PatternStream(0, size); return Convert.ToHexString(SHA1.HashData(input)).ToLowerInvariant(); }
@@ -1159,9 +1295,19 @@ public sealed class B2TransferEndpointTests
     internal sealed class Handler(Server server) : HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => server.SendAsync(request, cancellationToken); }
 
-    internal sealed class Server : IDisposable
+    internal sealed class Server(string accountId = "account", params string[] buckets) : IDisposable
     {
         public ConcurrentDictionary<string, object> Files { get; } = new();
+        public int CopyCalls, PartCopyCalls;
+        public bool LoseCopyAcknowledgment;
+        public bool CopyHasNoWholeFileHash;
+        public Dictionary<string, string> KeyPrefixes { get; } = new();
+        public ConcurrentDictionary<int, string> CopiedRanges { get; } = new();
+        public long RecommendedPartSize = 5_000_000;
+        private string _largeBucket = "bucket";
+        public void Seed(string id, string bucket, string key, long size, string? hash) =>
+            Files[id] = Metadata(id, key, size, hash, new() { ["test_label"] = "preserved" }, accountId, bucket);
+        public static string Digest(long size) => PatternHash(size);
         private readonly ConcurrentDictionary<string, (string Key, Dictionary<string, string> Info)> _starts = new();
         private readonly ConcurrentDictionary<int, (long Length, string Hash)> _parts = new();
         public int AuthorizationCalls, UploadUrlCalls, UploadCalls, StartCalls, FinishCalls, CancelCalls, DeleteCalls, DownloadCalls, VersionListCalls, InfoCalls;
@@ -1184,10 +1330,11 @@ public sealed class B2TransferEndpointTests
             if (operation == "b2_authorize_account")
             {
                 Interlocked.Increment(ref AuthorizationCalls);
-                return Json(new { accountId = "account", authorizationToken = "account-token", apiInfo = new { storageApi = new
+                var keyId = Encoding.UTF8.GetString(Convert.FromBase64String(request.Headers.Authorization!.Parameter!)).Split(':')[0];
+                return Json(new { accountId, authorizationToken = "account-token", apiInfo = new { storageApi = new
                 { apiUrl = "https://api.invalid", downloadUrl = "https://download.invalid", absoluteMinimumPartSize = 5_000_000,
-                    recommendedPartSize = 5_000_000, allowed = new { buckets = (object?)null,
-                        capabilities = new[] { "listBuckets", "listFiles", "writeFiles", "readFiles", "deleteFiles" }, namePrefix = (string?)null } } } });
+                    recommendedPartSize = RecommendedPartSize, allowed = new { buckets = (object?)null,
+                        capabilities = new[] { "listBuckets", "listFiles", "writeFiles", "readFiles", "deleteFiles" }, namePrefix = KeyPrefixes.GetValueOrDefault(keyId) } } } });
             }
             if (request.RequestUri.Host == "upload.invalid")
             {
@@ -1227,7 +1374,8 @@ public sealed class B2TransferEndpointTests
                 var info = request.Headers.Where(h => h.Key.StartsWith("X-Bz-Info-", StringComparison.OrdinalIgnoreCase))
                     .ToDictionary(h => h.Key[10..].ToLowerInvariant(), h => Uri.UnescapeDataString(h.Value.Single()));
                 var id = "small-" + UploadCalls;
-                var file = Metadata(id, key, length, sink.Hash, info);
+                var targetBucket = request.RequestUri.AbsolutePath.Trim('/').Split('/').Last();
+                var file = Metadata(id, key, length, sink.Hash, info, accountId, targetBucket == "small" ? "bucket" : targetBucket);
                 Files[id] = file;
                 if (LoseSmallAcknowledgment) throw new HttpRequestException("Lost acknowledgment.");
                 if (BreakSmallAcknowledgmentBody) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BrokenErrorStream()) };
@@ -1260,12 +1408,23 @@ public sealed class B2TransferEndpointTests
             var body = bodyDocument.RootElement;
             switch (operation)
             {
-                case "b2_get_upload_url": Interlocked.Increment(ref UploadUrlCalls); UploadUrlObserver?.Invoke(); return Json(new { uploadUrl = "https://upload.invalid/small", authorizationToken = "upload-token" });
+                case "b2_list_buckets":
+                    return Json(new { buckets = (buckets.Length > 0 ? buckets : ["bucket"]).Select(id => new { bucketId = id, bucketName = id }) });
+                case "b2_get_upload_url": Interlocked.Increment(ref UploadUrlCalls); UploadUrlObserver?.Invoke(); return Json(new { uploadUrl = "https://upload.invalid/small/" + body.GetProperty("bucketId").GetString(), authorizationToken = "upload-token" });
                 case "b2_get_upload_part_url": return Json(new { uploadUrl = "https://upload.invalid/large", authorizationToken = "part-token" });
                 case "b2_list_file_names":
                     if (ListOverride is not null) return ListOverride(body);
                     var prefix = body.GetProperty("prefix").GetString()!;
-                    var listed = Files.Values.Select(f => JsonSerializer.SerializeToElement(f)).Where(f => f.GetProperty("fileName").GetString()!.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                    var listed = Files.Values.Select(f => JsonSerializer.SerializeToElement(f)).Where(f =>
+                        f.GetProperty("bucketId").GetString() == body.GetProperty("bucketId").GetString() &&
+                        f.GetProperty("fileName").GetString()!.StartsWith(prefix, StringComparison.Ordinal))
+                        .OrderBy(f => f.GetProperty("fileName").GetString(), StringComparer.Ordinal).ToArray();
+                    if (body.TryGetProperty("delimiter", out _))
+                    {
+                        var subfolders = listed.Select(f => f.GetProperty("fileName").GetString()!).Where(name => name.IndexOf('/', prefix.Length) >= 0)
+                            .Select(name => name[..(name.IndexOf('/', prefix.Length) + 1)]).Distinct();
+                        return Json(new { files = subfolders.Select(fileName => new { fileName, action = "folder" }), nextFileName = (string?)null });
+                    }
                     if (NewerCurrentVersion && listed.Length > 0)
                         listed = [JsonSerializer.SerializeToElement(Metadata("newer", listed[0].GetProperty("fileName").GetString()!, 127, PatternHash(127), new()))];
                     return Json(new { files = listed.Take(body.GetProperty("maxFileCount").GetInt32()).ToArray(), nextFileName = (string?)null });
@@ -1273,12 +1432,37 @@ public sealed class B2TransferEndpointTests
                     Interlocked.Increment(ref VersionListCalls);
                     var starts = IncludeStartsInVersionListing ? _starts.Select(s => (object)new { accountId = "account", bucketId = "bucket", fileId = s.Key,
                         fileName = s.Value.Key, action = "start", contentLength = 0, contentSha1 = "none", uploadTimestamp = 0, fileInfo = s.Value.Info }).ToArray() : [];
-                    return Json(new { files = HideReceipts ? [] : Files.Values.Concat(starts).ToArray(), nextFileName = (string?)null, nextFileId = (string?)null });
+                    var versions = Files.Values.Concat(starts).Select(f => JsonSerializer.SerializeToElement(f)).Where(f =>
+                        f.GetProperty("bucketId").GetString() == body.GetProperty("bucketId").GetString() &&
+                        f.GetProperty("fileName").GetString()!.StartsWith(body.GetProperty("prefix").GetString()!, StringComparison.Ordinal))
+                        .OrderBy(f => f.GetProperty("fileName").GetString(), StringComparer.Ordinal);
+                    return Json(new { files = HideReceipts ? [] : versions.ToArray(), nextFileName = (string?)null, nextFileId = (string?)null });
+                case "b2_copy_file":
+                    var source = JsonSerializer.SerializeToElement(Files[body.GetProperty("sourceFileId").GetString()!]);
+                    var copyId = "copy-" + Interlocked.Increment(ref CopyCalls);
+                    var copySize = source.GetProperty("contentLength").GetInt64();
+                    var copy = Metadata(copyId, body.GetProperty("fileName").GetString()!, copySize, CopyHasNoWholeFileHash ? null : PatternHash(copySize),
+                        body.GetProperty("fileInfo").Deserialize<Dictionary<string,string>>()!, accountId, body.GetProperty("destinationBucketId").GetString()!);
+                    Files[copyId] = copy;
+                    if (LoseCopyAcknowledgment) throw new HttpRequestException("Lost copy response.");
+                    return Json(copy);
+                case "b2_copy_part":
+                    Interlocked.Increment(ref PartCopyCalls);
+                    var partNumber = body.GetProperty("partNumber").GetInt32();
+                    var range = body.GetProperty("range").GetString()!;
+                    var ends = range["bytes=".Length..].Split('-').Select(long.Parse).ToArray();
+                    Assert.IsTrue(Files.ContainsKey(body.GetProperty("sourceFileId").GetString()!));
+                    CopiedRanges[partNumber] = range;
+                    var partLength = ends[1] - ends[0] + 1;
+                    var partHash = partNumber.ToString("x40");
+                    _parts[partNumber] = (partLength, partHash);
+                    return Json(new { fileId = "large", partNumber, contentLength = partLength, contentSha1 = partHash });
                 case "b2_get_file_info":
                     Interlocked.Increment(ref InfoCalls);
                     return Files.TryGetValue(body.GetProperty("fileId").GetString()!, out var infoFile) ? Json(infoFile) : Json(new { code = "file_not_present", message = "Missing" }, HttpStatusCode.NotFound);
                 case "b2_start_large_file":
                     Interlocked.Increment(ref StartCalls);
+                    _largeBucket = body.GetProperty("bucketId").GetString()!;
                     _starts["large"] = (body.GetProperty("fileName").GetString()!, JsonSerializer.Deserialize<Dictionary<string, string>>(body.GetProperty("fileInfo"))!);
                     return Json(new { fileId = "large" });
                 case "b2_list_unfinished_large_files":
@@ -1293,7 +1477,9 @@ public sealed class B2TransferEndpointTests
                 case "b2_finish_large_file":
                     Interlocked.Increment(ref FinishCalls);
                     var start = _starts["large"];
-                    var completed = Metadata("large", start.Key, _parts.Sum(p => p.Value.Length), null, start.Info);
+                    CollectionAssert.AreEqual(_parts.OrderBy(p => p.Key).Select(p => p.Value.Hash).ToArray(),
+                        body.GetProperty("partSha1Array").Deserialize<string[]>()!);
+                    var completed = Metadata("large", start.Key, _parts.Sum(p => p.Value.Length), null, start.Info, accountId, _largeBucket);
                     Files["large"] = completed; _starts.TryRemove("large", out _); return Json(completed);
                 case "b2_cancel_large_file": Interlocked.Increment(ref CancelCalls); return Json(new { fileId = "large" });
                 case "b2_delete_file_version":

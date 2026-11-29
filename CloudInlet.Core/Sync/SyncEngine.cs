@@ -67,6 +67,11 @@ public sealed class SyncEngine : IAsyncDisposable
         Wake();
     }
     public bool IsPaused => _paused;
+    public async Task WaitForCurrentCycleAsync(CancellationToken token)
+    {
+        await _cycleGate.WaitAsync(token).ConfigureAwait(false);
+        _cycleGate.Release();
+    }
     /// <summary>Read after QuiesceAsync when reviewing removal of verified local copies.</summary>
     public IReadOnlyDictionary<string, SyncEntry> ReadVerifiedEntries() => _manifest.ReadAll();
     /// <summary>Refresh measured activity without starting a scan or transfer.</summary>

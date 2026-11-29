@@ -572,6 +572,10 @@
                                     <IconSourceElement IconSource="{views:FluentIcon Kind=filter, Size=24}"  Width="24" Height="24" Tag="filter" />
                                 </settings:SettingsCard.HeaderIcon>
                             </settings:SettingsCard>
+                            <settings:SettingsCard Header="Purge cloud files" Description="Preview and remove matching files in a connected cloud account."
+                                                   IsClickEnabled="True" Click="CloudPurge_Click">
+                                <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=delete, Size=24}" Width="24" Height="24" Tag="delete" /></settings:SettingsCard.HeaderIcon>
+                            </settings:SettingsCard>
                             </Grid>
                             <settings:SettingsExpander Header="How folder backup works">
                                 <settings:SettingsExpander.HeaderIcon>

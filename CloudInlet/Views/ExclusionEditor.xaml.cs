@@ -59,6 +59,21 @@ public sealed partial class ExclusionEditor : UserControl
     public ExclusionEditor()
     {
         InitializeComponent();
+        var suggestions = new MenuFlyoutSubItem { Text = "Suggestions" };
+        foreach (var suggestion in RuleSuggestions.All)
+        {
+            var item = new MenuFlyoutItem { Text = suggestion.Label + "  ·  " + suggestion.Rule.Pattern };
+            item.Click += async (_, _) =>
+            {
+                if (_saving || _picking || _editing is not null) return;
+                var candidate = CloneExclusions(_settings);
+                candidate.GuidedExclusions.RemoveAll(rule => (rule with { Enabled = true }) == suggestion.Rule);
+                candidate.GuidedExclusions.Add(suggestion.Rule);
+                await PersistAsync(candidate, builder: false);
+            };
+            suggestions.Items.Add(item);
+        }
+        ((MenuFlyout)AddButton.Flyout).Items.Add(suggestions);
         FluentIconMotion.Attach((MenuFlyout)AddButton.Flyout);
         // A chooser can outlive navigation away from this view. Its result must
         // never land in a subsequently reopened or different exclusion draft.
