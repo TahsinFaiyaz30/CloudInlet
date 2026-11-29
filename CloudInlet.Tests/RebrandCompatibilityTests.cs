@@ -53,7 +53,7 @@ public sealed class RebrandCompatibilityTests
             [OneDriveSignInConfiguration.LegacyTenantEnvironmentVariable] = "organizations"
         };
         var method = typeof(OneDriveSignInConfiguration).GetMethod("FromEnvironment", BindingFlags.NonPublic | BindingFlags.Static)!;
-        OneDriveSignInOptions Read() => (OneDriveSignInOptions)method.Invoke(null, [new Func<string, string?>(name => values.GetValueOrDefault(name)), false])!;
+        OneDriveSignInOptions Read() => (OneDriveSignInOptions)method.Invoke(null, [new Func<string, string?>(name => values.GetValueOrDefault(name))])!;
         Assert.AreEqual("organizations", Read().Tenant);
         Assert.AreEqual(values[OneDriveSignInConfiguration.LegacyClientIdEnvironmentVariable], Read().ClientId);
         values[OneDriveSignInConfiguration.ClientIdEnvironmentVariable] = OneDriveSignInConfiguration.DefaultClientId;

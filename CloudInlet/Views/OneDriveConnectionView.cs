@@ -84,9 +84,6 @@ internal sealed class OneDriveConnectionView : UserControl
         var advancedFields = new StackPanel { Spacing = 16 };
         advancedFields.Children.Add(SourceImportDialog.Text("Change these only when using a custom Microsoft application or organization-specific sign-in.", true));
         advancedFields.Children.Add(SourceImportDialog.PairedContent(_clientId, _tenant, 300));
-        var organization = SourceImportDialog.ActionButton("Use yxrcz organization");
-        organization.Click += (_, _) => _tenant.Text = OneDriveSignInConfiguration.YxrczTenantId;
-        advancedFields.Children.Add(organization);
         _advanced = new Expander
         {
             Header = "Advanced connection settings", Content = advancedFields,

@@ -331,7 +331,7 @@ public sealed class SharedPayloadAdmissionTests
     }
     private static OneDriveClient Graph(HttpClient http, TransferBandwidthBudget budget)
     {
-        var client = new OneDriveClient(new("3f7bdd18-1b8e-44a4-8600-77c20f466005", tokens:
+        var client = new OneDriveClient(new(OneDriveSignInConfiguration.DefaultClientId, tokens:
             new("test-token", "test-refresh", DateTimeOffset.UtcNow.AddHours(1), "Files.ReadWrite"), http: http), http, budget);
         client.Configure(0, 0, 4, 4);
         return client;
