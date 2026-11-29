@@ -1,0 +1,35 @@
+<UserControl
+    x:Class="CloudInlet.Views.CloudServiceRow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border x:Name="Divider" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+        <Grid x:Name="Layout" Padding="16,12" ColumnSpacing="12" RowSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border x:Name="LogoTile" Width="40" Height="40" CornerRadius="8" VerticalAlignment="Center"
+                    Background="{ThemeResource SubtleFillColorSecondaryBrush}" />
+            <StackPanel x:Name="Identity" Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                <TextBlock x:Name="ServiceName" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="ServiceStatus" Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="Notice" Style="{StaticResource CloudInletAttentionTextStyle}"
+                           TextWrapping="Wrap" Visibility="Collapsed" />
+            </StackPanel>
+            <StackPanel x:Name="Commands" Grid.Column="2" VerticalAlignment="Center"
+                        HorizontalAlignment="Right" Orientation="Horizontal" Spacing="6">
+                <ContentPresenter x:Name="Primary" VerticalAlignment="Center" />
+                <Button x:Name="More" Style="{StaticResource SubtleButtonStyle}" MinWidth="36" MinHeight="36"
+                        VerticalAlignment="Center" Padding="7">
+                    <FontIcon Glyph="&#xE712;" FontSize="16" />
+                    <Button.Flyout><MenuFlyout x:Name="Options" /></Button.Flyout>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

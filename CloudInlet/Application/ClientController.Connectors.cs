@@ -100,9 +100,13 @@ public sealed partial class ClientController
     {
         var state = Connectors.Snapshot;
         var ids = new List<string>();
+        var offers = Connectors.Offers.ToLookup(o => o.Manifest.Id);
         foreach (var (id, installed) in state.Installed)
         {
             if (!installed.Enabled || installed.Current.Source == ConnectorManager.Local || automatic && !installed.Automatic) continue;
+            var current = installed.Current;
+            if (!offers[id].Any(o => o.Source == current.Source && o.Manifest.PublicKey == current.Manifest.PublicKey &&
+                ConnectorFormat.VersionOf(o.Manifest.Version) > ConnectorFormat.VersionOf(current.Manifest.Version))) continue;
             try
             {
                 var plan = Connectors.Plan([id], update: true);

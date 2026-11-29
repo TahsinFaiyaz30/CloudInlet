@@ -227,7 +227,7 @@ internal sealed class SourceImportDialog : ContentDialog
         BeginStage("providers", "Cloud storage");
         var providers = _controller.Connectors.AvailableProviders(CloudInlet.Connectors.ConnectorCapabilities.Read);
         if (_controller.Settings.IsConfigured && providers.FirstOrDefault(p => p.Id == "b2") is { } backup)
-            AddAsyncChoice(backup.Name, "Import from a bucket in your connected account.", "\uE753", ShowB2Async);
+            AddAsyncChoice(backup.Name, "Import from a bucket in your connected account.", ConnectorBranding.Icon(backup.LogoPng, 24), ShowB2Async);
         if (providers.Length > 0)
             AddChoice("Transfer between locations", "Choose a source and destination from your installed services and this PC.", "\uE753", () =>
             {
@@ -526,9 +526,12 @@ internal sealed class SourceImportDialog : ContentDialog
         _body.Children.Add(card);
     }
 
-    private void AddAsyncChoice(string header, string description, string glyph, Func<Task> action)
+    private void AddAsyncChoice(string header, string description, string glyph, Func<Task> action) =>
+        AddAsyncChoice(header, description, FluentIcons.FromGlyph(glyph), action);
+
+    private void AddAsyncChoice(string header, string description, IconElement icon, Func<Task> action)
     {
-        var card = new SettingsCard { Header = header, Description = description, HeaderIcon = FluentIcons.FromGlyph(glyph), IsClickEnabled = true };
+        var card = new SettingsCard { Header = header, Description = description, HeaderIcon = icon, IsClickEnabled = true };
         card.Click += async (_, _) => { if (!_working) await action(); };
         _body.Children.Add(card);
     }

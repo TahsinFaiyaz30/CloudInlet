@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         "activity" => "Follow your transfers and see what changed.",
         "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
         "files" => "Open your backed-up files, manage disk space, and recover earlier versions.",
-        "services" => "Choose the cloud storage that works for you.",
+        "services" => "Connect your storage accounts and manage their connectors.",
         "settings" => _settingsRoute switch
         {
             "account" => "Connect your Backblaze B2 bucket and manage its connection.",

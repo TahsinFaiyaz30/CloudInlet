@@ -12,17 +12,18 @@ internal sealed class ConnectorInstallDialog : ContentDialog
     public ConnectorPlan SelectedPlan => new(_plan.Ordered.Select(o => _choices.TryGetValue(o.Manifest.Id, out var choice)
         ? o with { Locations = new[] { (string)choice.SelectedItem }.Concat(o.Locations).Distinct().ToArray() } : o).ToArray(), _plan.Notices);
 
-    public ConnectorInstallDialog(ConnectorPlan plan, StoreConnectorDelivery delivery)
+    public ConnectorInstallDialog(ConnectorPlan plan, StoreConnectorDelivery delivery, bool updating = false)
     {
         _plan = plan;
-        Title = "Install required connectors";
-        PrimaryButtonText = "Install"; CloseButtonText = "Cancel"; DefaultButton = ContentDialogButton.Close;
+        Title = updating ? "Review connector updates" : "Install required connectors";
+        PrimaryButtonText = updating ? "Update" : "Install"; CloseButtonText = "Cancel"; DefaultButton = ContentDialogButton.Close;
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(SourceImportDialog.Text("Executable connectors run with your Windows account's access to files, credentials and the network."));
         foreach (var offer in plan.Ordered)
         {
             var m = offer.Manifest;
-            panel.Children.Add(SourceImportDialog.Heading($"{m.Name} {m.Version}"));
+            panel.Children.Add(ConnectorBranding.WithIcon(SourceImportDialog.Heading($"{m.Name} {m.Version}"),
+                ConnectorBranding.Icon(m.LogoPng, 26)));
             panel.Children.Add(SourceImportDialog.Text($"{m.Publisher}\nSHA-256 publisher fingerprint {m.Fingerprint}\n{offer.Source}", true));
             if (m.Kind == "provider") panel.Children.Add(SourceImportDialog.Text($"Features · {m.Capabilities}", true));
             foreach (var dependency in m.Dependencies)
@@ -32,7 +33,7 @@ internal sealed class ConnectorInstallDialog : ContentDialog
             else
             {
                 if (delivery.Packaged && offer.Source != ConnectorManager.Local)
-                    panel.Children.Add(SourceImportDialog.Text("Microsoft Store has no download for this version. Install will use the signed catalog source below."));
+                    panel.Children.Add(SourceImportDialog.Text("Microsoft Store has no download for this version. CloudInlet will use the signed catalog source below."));
                 if (offer.Locations.Length > 1)
                 {
                     var list = new ComboBox { Header = "Download source", ItemsSource = offer.Locations, SelectedIndex = 0,

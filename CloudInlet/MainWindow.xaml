@@ -1242,7 +1242,32 @@
                                             </views:ActionWrapPanel>
                                     </StackPanel>
                                     </Border>
-                                    <StackPanel x:Name="ConnectorUpdatesPanel" Spacing="12" />
+                                    <StackPanel x:Name="ConnectorUpdatesPanel" Spacing="8">
+                                        <TextBlock Text="Connector updates" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                        <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="0">
+                                            <StackPanel>
+                                                <Grid Padding="20,16" ColumnSpacing="16">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                    <IconSourceElement x:Name="ConnectorUpdateIcon" Width="24" Height="24" VerticalAlignment="Top" Margin="0,6,0,0" />
+                                                    <StackPanel Grid.Column="1" Spacing="3">
+                                                        <TextBlock x:Name="ConnectorUpdateTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                                        <TextBlock x:Name="ConnectorUpdateDescription" Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap" />
+                                                        <views:ActionWrapPanel x:Name="ConnectorUpdateActions" Margin="0,8,0,0">
+                                                        <Button x:Name="ReviewConnectorUpdates" Content="Review updates" Click="ReviewConnectorUpdates_Click" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" />
+                                                        <Button x:Name="CheckConnectorUpdates" Content="Check now" AutomationProperties.Name="Check for connector updates" Click="RefreshCatalog_Click" />
+                                                        </views:ActionWrapPanel>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                                                    <settings:SettingsCard Header="Automatic connector updates" Background="Transparent" BorderThickness="0">
+                                                        <ToggleSwitch x:Name="AutoConnectorUpdates" Style="{StaticResource CloudInletToggleStyle}" AutomationProperties.Name="Automatic connector updates" Toggled="AutoConnectorUpdates_Toggled" />
+                                                    </settings:SettingsCard>
+                                                </Border>
+                                                <HyperlinkButton x:Name="ManageUpdateConnectors" Margin="12,0,12,8" Content="Manage installed connectors" Click="ManageUpdateConnectors_Click" />
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock x:Name="ConnectorUpdateFeedback" Style="{StaticResource CloudInletBodySecondaryTextStyle}" Visibility="Collapsed" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
+                                    </StackPanel>
                                     <InfoBar x:Name="UpdateNotice" IsOpen="False" Visibility="Collapsed" IsClosable="False" />
                                     <StackPanel x:Name="UpdatePreferencesPanel" Spacing="12">
                                         <TextBlock Text="Update preferences" Style="{StaticResource CloudInletSectionHeadingStyle}" Margin="0,0,0,4" />
@@ -1285,14 +1310,49 @@
                         </StackPanel>
                     </ScrollViewer>
                     <ScrollViewer x:Name="ServicesPage" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
-                        <StackPanel Style="{StaticResource CloudInletPageContentStyle}" Spacing="16">
-                            <TextBox x:Name="ConnectorSearch" PlaceholderText="Search connectors and features" AutomationProperties.Name="Search connectors" TextChanged="ConnectorSearch_Changed" />
-                            <TextBlock Text="Available now" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                            <StackPanel x:Name="AvailableServiceRows" Spacing="12" />
-                            <TextBlock Text="Connector catalog" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                            <views:ActionWrapPanel x:Name="ConnectorActions" />
-                            <TextBlock x:Name="ConnectorStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                            <StackPanel x:Name="ConnectorRows" Spacing="12" />
+                        <StackPanel Style="{StaticResource CloudInletPageContentStyle}" HorizontalAlignment="Stretch" Spacing="20">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ConnectorSearch" PlaceholderText="Search services and features" AutomationProperties.Name="Search cloud services" TextChanged="ConnectorSearch_Changed" />
+                                <ComboBox x:Name="ConnectorFilter" Grid.Column="1" AutomationProperties.Name="Filter cloud services" SelectedIndex="0" SelectionChanged="ConnectorFilter_Changed">
+                                    <ComboBoxItem Content="All services" />
+                                    <ComboBoxItem Content="Installed" />
+                                    <ComboBoxItem Content="Updates available" />
+                                </ComboBox>
+                                <DropDownButton x:Name="ConnectorCatalogMenu" Grid.Column="2" Content="Catalog" AutomationProperties.Name="Catalog options">
+                                    <DropDownButton.Flyout>
+                                        <MenuFlyout>
+                                            <MenuFlyoutItem Text="Refresh catalog" Click="RefreshCatalog_Click" />
+                                            <MenuFlyoutItem Text="Import packages…" Click="ImportConnectorPackages_Click" />
+                                            <MenuFlyoutItem Text="Add source…" Click="AddConnectorSource_Click" />
+                                        </MenuFlyout>
+                                    </DropDownButton.Flyout>
+                                </DropDownButton>
+                            </Grid>
+                            <TextBlock x:Name="ConnectorStatus" Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                            <Button x:Name="ServicesRecoveryButton" Content="Install required connectors" Visibility="Collapsed" Click="RequiredConnectors_Click" />
+                            <Button x:Name="UpdateAllConnectors" Content="Update all" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="UpdateAllConnectors_Click" />
+                            <StackPanel x:Name="InstalledServicesSection" Spacing="8">
+                                <TextBlock x:Name="InstalledServicesHeading" Text="Installed services" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="0"><StackPanel x:Name="AvailableServiceRows" /></Border>
+                            </StackPanel>
+                            <StackPanel x:Name="DiscoverServicesSection" Spacing="8">
+                                <TextBlock Text="Available to install" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="0"><StackPanel x:Name="ConnectorRows" /></Border>
+                            </StackPanel>
+                            <TextBlock x:Name="EmptyServices" Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
+                            <views:ActionWrapPanel x:Name="ConnectorPageControls" Visibility="Collapsed">
+                                <Button x:Name="PreviousConnectorPage" Content="Previous" AutomationProperties.Name="Previous page of connectors" Click="PreviousConnectorPage_Click" />
+                                <TextBlock x:Name="ConnectorPageRange" VerticalAlignment="Center" Style="{StaticResource CloudInletBodySecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
+                                <Button x:Name="NextConnectorPage" Content="Next" AutomationProperties.Name="Next page of connectors" Click="NextConnectorPage_Click" />
+                            </views:ActionWrapPanel>
+                            <Expander x:Name="ConnectorSources" Header="Catalog sources" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <StackPanel x:Name="ConnectorSourceRows" Spacing="12" />
+                            </Expander>
                         </StackPanel>
                     </ScrollViewer>
                     <Grid x:Name="BusyFooter" Grid.Row="1" Padding="24,16" ColumnSpacing="12" Visibility="Collapsed">

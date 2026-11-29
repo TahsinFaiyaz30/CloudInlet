@@ -15,7 +15,7 @@ internal sealed record CloudLocationSelection(string Provider, string? AccountId
 /// <summary>An independent, searchable service/account and folder picker.</summary>
 internal sealed class CloudLocationPicker : IDisposable
 {
-    private sealed record Choice(string Provider, string? AccountId, string Name, string Detail, bool Connected)
+    private sealed record Choice(string Provider, string? AccountId, string Name, string Detail, bool Connected, byte[]? LogoPng = null)
     {
         public override string ToString() => Name;
     }
@@ -106,10 +106,10 @@ internal sealed class CloudLocationPicker : IDisposable
             if (_onlyProvider is not null && _onlyProvider != provider.Id) continue;
             var accounts = _controller.ServiceAccounts(provider);
             if (accounts.Count == 0)
-                yield return new(provider.Id, null, provider.Name, "Not connected", false);
+                yield return new(provider.Id, null, provider.Name, "Not connected", false, provider.LogoPng);
             foreach (var account in accounts)
                 yield return new(provider.Id, account.Id, account.Name == provider.Name ? provider.Name : provider.Name + " · " + account.Name,
-                    provider.Publisher, true);
+                    provider.Publisher, true, provider.LogoPng);
         }
     }
 
@@ -131,7 +131,8 @@ internal sealed class CloudLocationPicker : IDisposable
             var copy = new StackPanel { Spacing = 3 };
             copy.Children.Add(SourceImportDialog.Text(choice.Name));
             copy.Children.Add(SourceImportDialog.Text(choice.Detail, true));
-            var button = new Button { Content = copy, HorizontalAlignment = HorizontalAlignment.Stretch,
+            var icon = choice.Provider == "local" ? FluentIcons.Create("desktop", 26) : ConnectorBranding.Icon(choice.LogoPng, 26);
+            var button = new Button { Content = ConnectorBranding.WithIcon(copy, icon), HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12), MinHeight = 64 };
             AutomationProperties.SetName(button, $"{_heading}: {choice.Name}. {choice.Detail}");
             button.Click += async (_, _) => await RunAsync(() => SelectAsync(choice));
