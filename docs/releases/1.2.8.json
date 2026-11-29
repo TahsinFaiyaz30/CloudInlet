@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.8",
+  "previousTag": "v1.2.7",
+  "summary": "Copy or move between Backblaze B2 locations and preview unwanted cloud files before deleting them. Update the B2 or OneDrive connector to 1.0.2 to use its new features.",
+  "categories": [
+    {
+      "title": "Cloud transfers",
+      "items": [
+        {
+          "text": "Choose separate folders, bucket roots or accounts on both sides of a B2 transfer. Eligible copies stay on Backblaze, including resumable multipart copies. Other transfers stream through bounded memory. Moves verify the destination before deleting the source version.",
+          "commits": ["6a0a813e66191a8736224c0a773d48f463db6e3d"]
+        },
+        {
+          "text": "Connect additional B2 application keys for transfers. CloudInlet checks for overlapping folders even when two keys refer to the same account. Other connectors can use the same transfer engine for both ends of a job.",
+          "commits": ["6a0a813e66191a8736224c0a773d48f463db6e3d"]
+        }
+      ]
+    },
+    {
+      "title": "Folder backup",
+      "items": [
+        {
+          "text": "Open Purge cloud files below Exclusions to choose a connected account, preview matching versions and confirm removal. B2 and OneDrive support purge. New files, replacements and files protected by an active CloudInlet backup stay out of the deletion plan.",
+          "commits": ["6a0a813e66191a8736224c0a773d48f463db6e3d"]
+        },
+        {
+          "text": "Match file or folder paths, wildcards or a file-path regular expression. Import enabled backup exclusions or choose from eight optional development-folder patterns shared by both editors.",
+          "commits": ["6a0a813e66191a8736224c0a773d48f463db6e3d"]
+        }
+      ]
+    },
+    {
+      "title": "Microsoft Store updates",
+      "items": [
+        {
+          "text": "The English Store listing now shows release highlights from the published version. The submission workflow verifies the saved text and can correct notes for an existing package.",
+          "commits": ["675a80c71ea7010b920582692779ae28511b025a", "d90018f63ddfbb2148bfad8573f287cb32119a29"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.2.8, then open Settings → Updates and about to review the separate 1.0.2 connector updates. Restart CloudInlet if prompted to activate a replacement pack."
+  ],
+  "validation": {
+    "items": [
+      "Provider API fixtures verified B2 native copies, bounded cross-account transfers and resuming a 5 GB multipart copy. Purge checks covered changed files, protected backup files and local file preservation.",
+      "All 1,308 non-live tests and 153 release-script assertions passed. The isolated Windows UI opened the cloud purge dialog at two widths."
+    ],
+    "links": [
+      { "label": "Connector and cloud purge guide", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/6a0a813e66191a8736224c0a773d48f463db6e3d/docs/CONNECTORS.md" }
+    ]
+  },
+  "storeStatus": "The GitHub MSIX is the unsigned package prepared for Microsoft Store. Microsoft manages certification and rollout of version 1.2.8."
+}
