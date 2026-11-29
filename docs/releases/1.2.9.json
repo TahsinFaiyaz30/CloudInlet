@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.9",
+  "previousTag": "v1.2.8",
+  "summary": "Cancel a transfer completely, move a cloud root into one of its folders, and verify exactly what a backup deletion or B2 purge removes.",
+  "categories": [
+    {
+      "title": "Cloud transfers",
+      "items": [
+        {
+          "text": "Cancel stops the workers and clears the job, queue, resume checkpoints and related Activity entries. Completed copies stay in place. Pause still lets you resume later.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        },
+        {
+          "text": "Move a root or folder into a subfolder while skipping everything already inside the destination. Copy can include its original contents once. CloudInlet verifies each file before removing its source and preserves folders it cannot safely remove.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        },
+        {
+          "text": "Connect another Backblaze B2 account on a dedicated setup page and return to the transfer you were configuring.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        }
+      ]
+    },
+    {
+      "title": "Backup and cloud cleanup",
+      "items": [
+        {
+          "text": "Folder backup checks that deleted files and folder markers disappear from the current B2 listing before reporting success. Earlier backup versions follow the bucket's retention settings.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        },
+        {
+          "text": "Use a wider purge editor to add or edit file, folder, wildcard and regex rules, try sample matches, use suggestions, or import exclusions. B2 can also preview and permanently remove matching previous versions and hide markers.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        }
+      ]
+    },
+    {
+      "title": "Windows integration",
+      "items": [
+        {
+          "text": "CloudInlet gives Windows a stable tray icon identity across restarts, confirms Quit, and supplies transparent taskbar artwork for the Microsoft Store package in light and dark themes.",
+          "commits": ["606bf310c11a36aed5f5f2a6857e2e2715424824"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.2.9, then update Backblaze B2 and OneDrive to 1.0.3 under Settings → Updates and about. Restart CloudInlet if prompted to activate the connector updates."
+  ],
+  "validation": {
+    "items": [
+      "Isolated tests checked that cancelled transfers stayed gone after restart, a Move skipped the destination subtree, unconfirmed backup deletions were retried, and B2 history cleanup retained newly arrived versions.",
+      "The isolated Windows UI check completed. Package inspection verified 42 transparent taskbar icon variants and their entries in the Windows resource index."
+    ],
+    "links": [
+      {"label": "Cloud transfers and connector guide", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/606bf310c11a36aed5f5f2a6857e2e2715424824/docs/CONNECTORS.md"}
+    ]
+  },
+  "storeStatus": "The GitHub MSIX is the unsigned package prepared for Microsoft Store. Microsoft manages certification and rollout of version 1.2.9."
+}
