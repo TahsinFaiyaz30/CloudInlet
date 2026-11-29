@@ -8,7 +8,7 @@ on:
         type: string
         required: true
       submit:
-        description: Submit the published release MSIX to Partner Center
+        description: Submit the released package and changelog, or sync the listing for an already published version
         type: boolean
         default: false
       publishMode:
@@ -83,13 +83,15 @@ jobs:
     environment: microsoft-store
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Download and verify the published MSIX
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: .\scripts\get-released-store-package.ps1 -Tag $env:RELEASE_TAG -OutputDirectory artifacts/store-packages
-      - name: Submit the package to Partner Center
+      - name: Submit the release and verify its Store changelog
         shell: pwsh
         env:
           CLOUDINLET_STORE_APPLICATION_ID: ${{ vars.CLOUDINLET_STORE_APPLICATION_ID || vars.CLOUDBAY_STORE_APPLICATION_ID }}

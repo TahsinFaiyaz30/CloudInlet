@@ -8,7 +8,8 @@ param(
     [string]$Publisher = $(if ($env:CLOUDINLET_STORE_PUBLISHER) { $env:CLOUDINLET_STORE_PUBLISHER } else { $env:CLOUDBAY_STORE_PUBLISHER }),
     [ValidateSet('Manual', 'Immediate')][string]$PublishMode = 'Manual',
     [switch]$CommitSubmission,
-    [Net.Http.HttpMessageHandler]$HttpHandler
+    [Net.Http.HttpMessageHandler]$HttpHandler,
+    [string]$RepositoryRoot = (Join-Path $PSScriptRoot '..')
 )
 $ErrorActionPreference = 'Stop'
 $storeClientSecret = if ($env:CLOUDINLET_STORE_CLIENT_SECRET) { $env:CLOUDINLET_STORE_CLIENT_SECRET } else { $env:CLOUDBAY_STORE_CLIENT_SECRET }
@@ -30,8 +31,15 @@ try {
         $identity = $manifest.DocumentElement.SelectSingleNode("*[local-name()='Identity']")
         if ($ExpectedVersion -and (!$identity -or $identity.GetAttribute('Version') -cne "$ExpectedVersion.0")) { throw 'Provide the production Store package for the selected release version.' }
         if (!$identity -or $identity.GetAttribute('Name') -cne $PackageIdentityName -or $identity.GetAttribute('Publisher') -cne $Publisher -or $identity.GetAttribute('Name') -ceq 'CloudInlet.LocalValidation' -or $identity.GetAttribute('ProcessorArchitecture') -cne 'x64') { throw 'Provide the production Store package matching the reserved Partner Center identity and publisher.' }
+        $windowsVersion = $null
+        if (![Version]::TryParse($identity.GetAttribute('Version'), [ref]$windowsVersion) -or $windowsVersion.Revision -ne 0) { throw 'Provide a Store package with a four-part release version ending in zero.' }
     } finally { $reader.Dispose(); $manifestStream.Dispose() }
 } finally { $archiveInspection.Dispose() }
+$releaseVersion = $windowsVersion.ToString(3)
+$releaseCommit = git -C $RepositoryRoot rev-parse --verify "refs/tags/v$releaseVersion^{commit}"
+if ($LASTEXITCODE -ne 0 -or $releaseCommit -cnotmatch '^[a-f0-9]{40}$') { throw "Could not resolve the published tag v$releaseVersion for the Store changelog." }
+$releaseNotes = & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') -Version $releaseVersion -ExpectedRevision $releaseCommit -RepositoryRoot $RepositoryRoot -StoreListing
+$fileName = [IO.Path]::GetFileName($package)
 $apiBase = 'https://manage.devcenter.microsoft.com/v1.0/my/applications/' + $ApplicationId
 $client = if ($HttpHandler) { [Net.Http.HttpClient]::new($HttpHandler) } else { [Net.Http.HttpClient]::new() }
 $client.Timeout = [TimeSpan]::FromMinutes(15)
@@ -64,6 +72,36 @@ function Invoke-StoreApi([string]$Method, [string]$Url, $Body = $null) {
         } finally { $request.Dispose() }
     }
 }
+function Get-EnglishNoteTargets($Submission) {
+    $targets = @{}
+    foreach ($listing in $Submission.listings.PSObject.Properties) {
+        if ($listing.Name -notmatch '^en(?:-|$)') { continue }
+        if ($null -eq $listing.Value.baseListing) { throw "Store listing $($listing.Name) has no base listing." }
+        $targets[$listing.Name] = $listing.Value.baseListing
+        foreach ($platform in $listing.Value.platformOverrides.PSObject.Properties) {
+            if ($platform.Value.releaseNotes) { $targets["$($listing.Name)/$($platform.Name)"] = $platform.Value }
+        }
+    }
+    if (!$targets.Count) { throw 'Store submission has no English listing for the curated release notes.' }
+    return $targets
+}
+function Test-StoreNotes($Targets) {
+    foreach ($listing in $Targets.Values) {
+        if (([string]$listing.releaseNotes).ReplaceLineEndings() -cne $releaseNotes.ReplaceLineEndings()) { return $false }
+    }
+    return $true
+}
+function Test-ReleasedPackage($Submission) {
+    $found = $false
+    foreach ($entry in $Submission.applicationPackages) {
+        if ($entry.fileStatus -eq 'PendingDelete') { continue }
+        $version = $null
+        if (![Version]::TryParse([string]$entry.version, [ref]$version)) { throw 'Store returned a package without a recognizable version.' }
+        if ($version -gt $windowsVersion) { throw "Store already contains newer package $version. Refusing to submit notes for $releaseVersion." }
+        if ($version -eq $windowsVersion -and ($entry.architecture -eq 'x64' -or $entry.fileName -ceq $fileName)) { $found = $true }
+    }
+    return $found
+}
 try {
     $form = [Collections.Generic.Dictionary[string, string]]::new()
     $form.Add('grant_type', 'client_credentials'); $form.Add('client_id', $ClientId); $form.Add('client_secret', $storeClientSecret); $form.Add('resource', 'https://manage.devcenter.microsoft.com')
@@ -78,35 +116,60 @@ try {
     } finally { $content.Dispose() }
     $app = Invoke-StoreApi 'GET' $apiBase
     if ($app.pendingApplicationSubmission) { throw 'Partner Center already has an in-progress submission. Review or delete that draft before starting another.' }
+    $publishedId = [string]$app.lastPublishedApplicationSubmission.id
+    $alreadyPublished = $false
+    if ($publishedId) {
+        if ($publishedId -notmatch '^\d+$') { throw 'Partner Center returned an invalid published submission identifier.' }
+        $published = Invoke-StoreApi 'GET' "$apiBase/submissions/$publishedId"
+        if ($published.id -ne $publishedId) { throw 'Store returned a different published submission than requested.' }
+        $alreadyPublished = Test-ReleasedPackage $published
+        $publishedTargets = Get-EnglishNoteTargets $published
+        if ($alreadyPublished -and (Test-StoreNotes $publishedTargets)) { Write-Output "Store changelog for CloudInlet $releaseVersion is already current."; return }
+    }
     $submission = Invoke-StoreApi 'POST' ($apiBase + '/submissions')
     $submissionId = [string]$submission.id
     if ($submissionId -notmatch '^\d+$') { throw 'Partner Center returned an invalid submission identifier.' }
     Write-Host "Created Partner Center submission $submissionId."
-    $uploadUrl = [Uri]$submission.fileUploadUrl
-    if ($uploadUrl.Scheme -ne 'https' -or !$uploadUrl.Host.EndsWith('.blob.core.windows.net', [StringComparison]::OrdinalIgnoreCase) -or $uploadUrl.UserInfo) { throw 'Partner Center returned an unexpected package upload endpoint.' }
-    $fileName = [IO.Path]::GetFileName($package)
-    $packageFolder = Join-Path $temporary 'Payload'
-    New-Item -ItemType Directory -Path $packageFolder | Out-Null
-    Copy-Item -LiteralPath $package -Destination $packageFolder
-    $archive = Join-Path $temporary 'submission.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($packageFolder, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
-    foreach ($existing in @($submission.applicationPackages)) { $existing.fileStatus = 'PendingDelete' }
-    $submission.applicationPackages = @($submission.applicationPackages) + @([PSCustomObject]@{ fileName = $fileName; fileStatus = 'PendingUpload' })
+    $listingOnly = Test-ReleasedPackage $submission
+    if ($alreadyPublished -and !$listingOnly) { throw 'Store draft does not contain the published package. Inspect the draft before continuing.' }
+    $targets = Get-EnglishNoteTargets $submission
+    foreach ($listing in $targets.Values) { Add-Member -InputObject $listing -NotePropertyName releaseNotes -NotePropertyValue $releaseNotes -Force }
+    if (!$listingOnly) {
+        $uploadUrl = [Uri]$submission.fileUploadUrl
+        if ($uploadUrl.Scheme -ne 'https' -or !$uploadUrl.Host.EndsWith('.blob.core.windows.net', [StringComparison]::OrdinalIgnoreCase) -or $uploadUrl.UserInfo) { throw 'Partner Center returned an unexpected package upload endpoint.' }
+        foreach ($existing in $submission.applicationPackages) { $existing.fileStatus = 'PendingDelete' }
+        $submission.applicationPackages = @($submission.applicationPackages) + @([PSCustomObject]@{ fileName = $fileName; fileStatus = 'PendingUpload' })
+    }
     $submission.targetPublishMode = $PublishMode
-    # The API copies the last published listing. Only package replacement and the publish mode are changed.
-    Invoke-StoreApi 'PUT' ($apiBase + '/submissions/' + $submissionId) $submission | Out-Null
-    $stream = [IO.File]::OpenRead($archive)
-    $uploadRequest = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, $uploadUrl)
-    $uploadRequest.Headers.Add('x-ms-blob-type', 'BlockBlob')
-    $uploadRequest.Content = [Net.Http.StreamContent]::new($stream)
-    $uploadRequest.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/zip')
-    try {
-        $uploadResponse = $client.SendAsync($uploadRequest).GetAwaiter().GetResult()
-        try { if (!$uploadResponse.IsSuccessStatusCode) { throw "Store package upload failed (HTTP $([int]$uploadResponse.StatusCode)). The draft remains available in Partner Center." } }
-        finally { $uploadResponse.Dispose() }
-    } finally { $uploadRequest.Dispose(); $stream.Dispose() }
-    Write-Host "Uploaded $fileName to submission $submissionId."
-    if (!$CommitSubmission) { Write-Output "Uploaded package to Partner Center draft $submissionId. Commit was not requested."; return }
+    $draftUrl = "$apiBase/submissions/$submissionId"
+    Invoke-StoreApi 'PUT' $draftUrl $submission | Out-Null
+    $saved = Invoke-StoreApi 'GET' $draftUrl
+    if ($saved.id -ne $submissionId) { throw 'Store returned a different draft than requested.' }
+    $savedTargets = Get-EnglishNoteTargets $saved
+    if (@($targets.Keys | Where-Object { !$savedTargets.ContainsKey($_) }).Count -or !(Test-StoreNotes $savedTargets)) { throw 'Store draft readback did not match the release changelog. Inspect the saved listing before certification.' }
+    Write-Host "Verified the Store changelog for CloudInlet $releaseVersion in draft $submissionId."
+    if ($listingOnly) {
+        if (!(Test-ReleasedPackage $saved)) { throw 'Store draft no longer contains the published package.' }
+        Write-Host "Listing-only update for published package $windowsVersion."
+    } else {
+        $packageFolder = Join-Path $temporary 'Payload'
+        New-Item -ItemType Directory -Path $packageFolder | Out-Null
+        Copy-Item -LiteralPath $package -Destination $packageFolder
+        $archive = Join-Path $temporary 'submission.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($packageFolder, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
+        $stream = [IO.File]::OpenRead($archive)
+        $uploadRequest = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Put, $uploadUrl)
+        $uploadRequest.Headers.Add('x-ms-blob-type', 'BlockBlob')
+        $uploadRequest.Content = [Net.Http.StreamContent]::new($stream)
+        $uploadRequest.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/zip')
+        try {
+            $uploadResponse = $client.SendAsync($uploadRequest).GetAwaiter().GetResult()
+            try { if (!$uploadResponse.IsSuccessStatusCode) { throw "Store package upload failed (HTTP $([int]$uploadResponse.StatusCode)). The draft remains available in Partner Center." } }
+            finally { $uploadResponse.Dispose() }
+        } finally { $uploadRequest.Dispose(); $stream.Dispose() }
+        Write-Host "Uploaded $fileName to submission $submissionId."
+    }
+    if (!$CommitSubmission) { Write-Output "Prepared Partner Center draft $submissionId. Commit was not requested."; return }
     Invoke-StoreApi 'POST' ($apiBase + '/submissions/' + $submissionId + '/commit') @{} | Out-Null
     Write-Host "Requested certification for submission $submissionId."
     for ($poll = 0; $poll -lt 40; $poll++) {

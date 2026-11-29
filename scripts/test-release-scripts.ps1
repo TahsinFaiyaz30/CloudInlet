@@ -201,7 +201,7 @@ try {
     Assert-Rejected { & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') @renderArguments -NotesPath (Join-Path $workspace 'missing-notes.json') } 'Missing curated notes cannot silently generate generic release text.' 'Curated release notes are missing'
     $invalidNotesPath = Join-Path $workspace 'invalid-notes.json'
     $baselineRevision = (& git -C $fixture rev-parse v0.9.0).Trim()
-    foreach ($scenario in @('WrongVersion', 'OutsideRange', 'NoCommit', 'EmptyCategory', 'UnfinishedText')) {
+    foreach ($scenario in @('WrongVersion', 'OutsideRange', 'NoCommit', 'EmptyCategory', 'UnfinishedText', 'OverlongStoreSummary')) {
         $invalidNotes = $notesSource | ConvertTo-Json -Depth 8 | ConvertFrom-Json
         switch ($scenario) {
             'WrongVersion' { $invalidNotes.version = '1.0.1' }
@@ -209,6 +209,7 @@ try {
             'NoCommit' { $invalidNotes.categories[0].items[0].commits = @() }
             'EmptyCategory' { $invalidNotes.categories[0].items = @() }
             'UnfinishedText' { $invalidNotes.summary = 'TODO release summary' }
+            'OverlongStoreSummary' { $invalidNotes.summary = 'x' * 1500 }
         }
         $invalidNotes | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $invalidNotesPath -Encoding utf8NoBOM
         Assert-Rejected { & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') @renderArguments -NotesPath $invalidNotesPath } "Invalid curated release notes $scenario are rejected."
@@ -448,6 +449,17 @@ try {
         & (Join-Path $PSScriptRoot 'submit-store-package.ps1') -PackagePath $renamedSample -ApplicationId 'ABC123456789' -TenantId '11111111-1111-1111-1111-111111111111' -ClientId '22222222-2222-2222-2222-222222222222' -PackageIdentityName 'Production.Identity' -Publisher 'CN=Production'
     } 'Renaming a local Store sample cannot bypass the actual embedded identity check.' '^Provide the production Store package matching'
 
+    $expectedNotes = & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') -Version '1.0.0' -RepositoryRoot $fixture -ExpectedRevision $revision -StoreListing
+    Assert-True ($expectedNotes.StartsWith('Version 1.0.0') -and $expectedNotes.Contains($notesSource.summary) -and $expectedNotes.Contains('• Recover interrupted transfers safely.') -and $expectedNotes.EndsWith('/releases/tag/v1.0.0')) 'Store customers see the tagged version, summary, complete changes and full changelog link.'
+    $longNotes = $notesSource | ConvertTo-Json -Depth 8 | ConvertFrom-Json -AsHashtable
+    $longNotes.summary = 'Summary from later main.'
+    $longNotes.categories[0].items = @(@{ text=('a' * 1500); commits=@($featureRevision) }, @{ text='A small change that fits.'; commits=@($featureRevision) })
+    $longNotes.categories += @{ title='Build details'; collapsed=$true; items=@(@{ text='Internal detail.'; commits=@($featureRevision) }) }
+    $longNotes | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $notesSourcePath -Encoding utf8NoBOM
+    Invoke-TestGit -Arguments @('-C', $fixture, 'commit', '-qam', 'Exercise long and collapsed Store note sections')
+    $preview = & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') -Version '1.0.0' -RepositoryRoot $fixture -ExpectedRevision (git -C $fixture rev-parse HEAD) -StoreListing
+    Assert-True ($preview.Length -le 1500 -and $preview.Contains('A small change that fits.') -and !$preview.Contains('aaaa') -and !$preview.Contains('Internal detail.') -and $preview.EndsWith('/releases/tag/v1.0.0')) 'Store rendering skips oversized or collapsed items and preserves short complete bullets and the release link.'
+
     # A message handler replaces HTTPS transport so the complete Store request graph can be tested without credentials or network access.
     if (!('CloudInlet.ReleaseTests.StoreHandler' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -462,6 +474,7 @@ namespace CloudInlet.ReleaseTests {
         public string Scenario = "Success";
         public int RootGets, Creates, Updates, Uploads, Commits, StatusGets;
         public string UpdatedJson = "";
+        public string Snapshot, PublishedJson;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) {
             var uri = request.RequestUri;
             string json = "{}";
@@ -476,14 +489,18 @@ namespace CloudInlet.ReleaseTests {
                     response.Headers.RetryAfter = Scenario == "LongDateCooldown"
                         ? new RetryConditionHeaderValue(DateTimeOffset.UtcNow.AddSeconds(120))
                         : new RetryConditionHeaderValue(TimeSpan.FromSeconds(120));
-                } else json = Scenario == "Pending" ? "{\"pendingApplicationSubmission\":{\"id\":\"1\"}}" : "{\"pendingApplicationSubmission\":null}";
+                } else json = Scenario == "Pending" ? "{\"pendingApplicationSubmission\":{\"id\":\"1\"}}" : "{\"lastPublishedApplicationSubmission\":{\"id\":\"122\"}}";
+            } else if (request.Method == HttpMethod.Get && uri.AbsolutePath.EndsWith("/submissions/122")) {
+                json = PublishedJson ?? Snapshot.Replace("SUBMISSIONID", "122");
             } else if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/submissions")) {
                 Creates++;
                 if (Scenario == "Mutation503") response.StatusCode = HttpStatusCode.ServiceUnavailable;
-                else json = "{\"id\":\"123\",\"fileUploadUrl\":\"https://fixture.blob.core.windows.net/package?sig=fixture-sas\",\"applicationPackages\":[{\"fileName\":\"old.msix\",\"fileStatus\":\"Uploaded\"}],\"targetPublishMode\":\"Immediate\",\"listings\":{\"en-us\":{\"description\":\"Existing listing\"}}}";
+                else json = Snapshot.Replace("SUBMISSIONID", "123");
             } else if (request.Method == HttpMethod.Put && uri.AbsolutePath.EndsWith("/submissions/123")) {
                 Updates++;
                 UpdatedJson = request.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            } else if (request.Method == HttpMethod.Get && uri.AbsolutePath.EndsWith("/submissions/123")) {
+                json = Scenario == "StaleReadback" ? Snapshot.Replace("SUBMISSIONID", "123") : UpdatedJson;
             } else if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/commit")) Commits++;
             else if (request.Method == HttpMethod.Get && uri.AbsolutePath.EndsWith("/status")) { StatusGets++; json = "{\"status\":\"Certification\"}"; }
             else throw new InvalidOperationException("Unexpected Store test request.");
@@ -497,18 +514,51 @@ namespace CloudInlet.ReleaseTests {
     '<Package><Identity Name="Production.Identity" Publisher="CN=Production" ProcessorArchitecture="x64" Version="1.0.0.0" /></Package>' | Set-Content -LiteralPath (Join-Path $sampleFolder 'AppxManifest.xml') -Encoding utf8NoBOM
     $productionFixture = Join-Path $workspace 'matching-production.msix'
     [IO.Compression.ZipFile]::CreateFromDirectory($sampleFolder, $productionFixture)
-    $submissionArguments = @{ PackagePath=$productionFixture;ApplicationId='ABC123456789';TenantId='11111111-1111-1111-1111-111111111111';ClientId='22222222-2222-2222-2222-222222222222';PackageIdentityName='Production.Identity';Publisher='CN=Production' }
-    $handler = [CloudInlet.ReleaseTests.StoreHandler]::new()
+    function New-StoreHandler([string]$Version = '0.9.0.0') {
+        $handler = [CloudInlet.ReleaseTests.StoreHandler]::new()
+        $handler.Snapshot = @{
+            id='SUBMISSIONID'; fileUploadUrl='https://fixture.blob.core.windows.net/package?sig=fixture-sas'; targetPublishMode='Immediate'
+            applicationPackages=@(@{ id='999'; fileName='old.msix'; fileStatus='Uploaded'; version=$Version; architecture='X64' })
+            listings=@{
+                'en-us'=@{ baseListing=@{ description='Existing listing'; releaseNotes='Old notes.' }; platformOverrides=@{ Windows10=@{ releaseNotes='Old platform notes.' }; Windows81=@{ description='Other platform description' } } }
+                'en-gb'=@{ baseListing=@{ description='Existing UK listing' } }
+                'fr-fr'=@{ baseListing=@{ description='Description'; releaseNotes='Texte français' } }
+            }
+            notesForCertification='Reviewer instructions'
+        } | ConvertTo-Json -Depth 10 -Compress
+        return $handler
+    }
+    $submissionArguments = @{ PackagePath=$productionFixture;RepositoryRoot=$fixture;ApplicationId='ABC123456789';TenantId='11111111-1111-1111-1111-111111111111';ClientId='22222222-2222-2222-2222-222222222222';PackageIdentityName='Production.Identity';Publisher='CN=Production' }
+    $handler = New-StoreHandler
     Assert-Rejected { & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -ExpectedVersion '1.0.1' -HttpHandler $handler } 'A mismatched release version is rejected before contacting Partner Center.' 'selected release version'
     $result = & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -ExpectedVersion '1.0.0' -HttpHandler $handler
     Assert-True ($handler.RootGets -eq 1 -and $handler.Creates -eq 1 -and $handler.Updates -eq 1 -and $handler.Uploads -eq 1 -and $handler.Commits -eq 0 -and $result -match 'Commit was not requested') 'Preparing a Store draft follows the API request graph without committing implicitly.'
     $updated = $handler.UpdatedJson | ConvertFrom-Json
-    Assert-True ($updated.targetPublishMode -ceq 'Manual' -and $updated.applicationPackages[0].fileStatus -ceq 'PendingDelete' -and $updated.applicationPackages[1].fileStatus -ceq 'PendingUpload' -and $updated.listings.'en-us'.description -ceq 'Existing listing') 'Store updates replace packages while preserving listing data and explicit publication mode.'
-    $handler = [CloudInlet.ReleaseTests.StoreHandler]::new()
+    Assert-True ($updated.targetPublishMode -ceq 'Manual' -and $updated.applicationPackages[0].fileStatus -ceq 'PendingDelete' -and $updated.applicationPackages[1].fileStatus -ceq 'PendingUpload' -and $updated.listings.'en-us'.baseListing.description -ceq 'Existing listing') 'Store updates replace packages while preserving the listing description and explicit publication mode.'
+    Assert-True ($updated.listings.'en-us'.baseListing.releaseNotes -ceq $expectedNotes -and $updated.listings.'en-gb'.baseListing.releaseNotes -ceq $expectedNotes -and $updated.listings.'en-us'.platformOverrides.Windows10.releaseNotes -ceq $expectedNotes) 'Existing English locales and explicit platform notes use the released revision even on a newer checkout.'
+    Assert-True ($null -eq $updated.listings.'en-us'.platformOverrides.Windows81.releaseNotes -and $updated.listings.'fr-fr'.baseListing.releaseNotes -ceq 'Texte français' -and $updated.notesForCertification -ceq 'Reviewer instructions') 'Inherited platform text, other languages and reviewer instructions are preserved.'
+    $handler = New-StoreHandler
     & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $handler -CommitSubmission | Out-Null
     Assert-True ($handler.Commits -eq 1 -and $handler.StatusGets -eq 1) 'Explicit submission commits exactly once and confirms processing status.'
+    $handler = New-StoreHandler '1.0.0.0'
+    & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $handler -CommitSubmission | Out-Null
+    $metadata = $handler.UpdatedJson | ConvertFrom-Json
+    Assert-True ($handler.Uploads -eq 0 -and $handler.Commits -eq 1 -and $metadata.applicationPackages.Count -eq 1 -and $metadata.applicationPackages[0].id -ceq '999' -and $metadata.applicationPackages[0].fileStatus -ceq 'Uploaded') 'A live release with stale notes receives a listing-only submission with the same package.'
+    $current = New-StoreHandler '1.0.0.0'
+    $metadata.id = '122'
+    $metadata.listings.'en-us'.baseListing.releaseNotes = $expectedNotes.ReplaceLineEndings([string][char]10)
+    $current.PublishedJson = $metadata | ConvertTo-Json -Depth 10 -Compress
+    $result = & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $current -CommitSubmission
+    Assert-True ($result -match 'already current' -and $current.Creates -eq 0 -and $current.Commits -eq 0) 'Replaying a published, synchronized changelog performs no mutation, including after newline normalization.'
+    $handler = New-StoreHandler '1.0.1.0'
+    Assert-Rejected { & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $handler -CommitSubmission } 'An old release cannot overwrite a later release or its notes.' 'Store already contains newer'
+    Assert-True ($handler.Creates -eq 0) 'An older tag cannot open a draft.'
+    $handler = New-StoreHandler
+    $handler.Scenario = 'StaleReadback'
+    Assert-Rejected { & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $handler -CommitSubmission } 'A draft with stale notes fails readback.' 'Store draft readback'
+    Assert-True ($handler.Updates -eq 1 -and $handler.Uploads -eq 0 -and $handler.Commits -eq 0) 'A failed notes readback stops before upload or certification.'
     foreach ($scenario in @('Pending','Mutation503','LongCooldown','LongDateCooldown')) {
-        $handler = [CloudInlet.ReleaseTests.StoreHandler]::new(); $handler.Scenario = $scenario
+        $handler = New-StoreHandler; $handler.Scenario = $scenario
         Assert-Rejected { & (Join-Path $PSScriptRoot 'submit-store-package.ps1') @submissionArguments -HttpHandler $handler -CommitSubmission } "Store scenario $scenario stops with a controlled error." '^(Partner Center already|Store API returned|Store requested a long)'
         Assert-True ($handler.Creates -le 1 -and $handler.Uploads -eq 0 -and $handler.Commits -eq 0) "Store scenario $scenario performs no duplicate mutation or premature cooldown retry."
     }

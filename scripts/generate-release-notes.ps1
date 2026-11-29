@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$ExpectedRevision,
     [string]$OutputPath,
     [string]$NotesPath,
-    [switch]$ValidateOnly
+    [switch]$ValidateOnly,
+    [switch]$StoreListing
 )
 $ErrorActionPreference = 'Stop'
 $repository = 'TahsinFaiyaz30/CloudInlet'
@@ -16,9 +17,6 @@ $parsedVersion = [Version]$Version
 if ($parsedVersion.Major -gt 255 -or $parsedVersion.Minor -gt 255 -or $parsedVersion.Build -gt 65535) { throw 'Release notes version exceeds Windows Installer limits.' }
 if ($ExpectedRevision -cnotmatch '^[0-9a-f]{40}$') { throw 'Release notes require the full expected source revision.' }
 $root = [IO.Path]::GetFullPath($RepositoryRoot)
-if (!$NotesPath) { $NotesPath = Join-Path $root "docs/releases/$Version.json" }
-if (!(Test-Path -LiteralPath $NotesPath -PathType Leaf)) { throw "Curated release notes are missing: docs/releases/$Version.json. Review the release changes before publishing." }
-$notes = Get-Content -LiteralPath $NotesPath -Raw | ConvertFrom-Json
 
 function Assert-Text($Value, [string]$Field) {
     if ($Value -isnot [string] -or [string]::IsNullOrWhiteSpace($Value) -or $Value -match '[\r\n]' -or
@@ -30,6 +28,15 @@ function Get-Git([string[]]$Arguments) {
     return $result
 }
 
+if ($StoreListing) {
+    # A workflow retry can run on a later main commit. Read only the release's own notes.
+    if ($NotesPath) { throw 'Store listing text must come from the released source.' }
+    $notes = (Get-Git @('show', "${ExpectedRevision}:docs/releases/$Version.json")) -join "`n" | ConvertFrom-Json
+} else {
+    if (!$NotesPath) { $NotesPath = Join-Path $root "docs/releases/$Version.json" }
+    if (!(Test-Path -LiteralPath $NotesPath -PathType Leaf)) { throw "Curated release notes are missing: docs/releases/$Version.json. Review the release changes before publishing." }
+    $notes = Get-Content -LiteralPath $NotesPath -Raw | ConvertFrom-Json
+}
 if ($notes.schemaVersion -ne 1 -or $notes.version -cne $Version) { throw 'Curated release notes schema or version does not match this release.' }
 Assert-Text $notes.summary 'summary'
 if ($notes.previousTag -isnot [string] -or $notes.previousTag -cnotmatch "^v$versionPattern`$" -or
@@ -69,13 +76,26 @@ foreach ($link in @($notes.validation.links)) {
     if (![Uri]::TryCreate($link.url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -cne 'https' -or $uri.UserInfo) { throw 'Release note evidence links must be absolute HTTPS URLs without credentials.' }
 }
 if ($null -ne $notes.storeStatus) { Assert-Text $notes.storeStatus 'Store status' }
+$storeText = "Version $Version`r`n`r`n$($notes.summary.Trim())"
+$storeLink = "`r`n`r`nFull changelog: $repositoryUrl/releases/tag/v$Version"
+if ($storeText.Length + $storeLink.Length -gt 1500) { throw 'Shorten the curated summary to fit the 1,500-character Microsoft Store listing.' }
 if ($ValidateOnly) {
     Write-Output "Validated curated release notes for $Version."
     return
 }
-if (!$AssetDirectory -or !$OutputPath) { throw 'Rendering release notes requires AssetDirectory and OutputPath.' }
 $revisionVersion = (Get-Git @('show', "${ExpectedRevision}:version.json")) -join "`n" | ConvertFrom-Json
 if ($revisionVersion.version -cne $Version) { throw 'The expected source revision has a different release version.' }
+if ($StoreListing) {
+    foreach ($category in $notes.categories) {
+        if ($category.collapsed) { continue }
+        foreach ($item in $category.items) {
+            $bullet = "`r`n• $($item.text.Trim())"
+            if ($storeText.Length + $bullet.Length + $storeLink.Length -le 1500) { $storeText += $bullet }
+        }
+    }
+    return $storeText + $storeLink
+}
+if (!$AssetDirectory -or !$OutputPath) { throw 'Rendering release notes requires AssetDirectory and OutputPath.' }
 $assetsRoot = [IO.Path]::GetFullPath($AssetDirectory)
 if (!(Test-Path -LiteralPath $assetsRoot -PathType Container)) { throw 'Release note asset directory does not exist.' }
 for ($ancestor = [IO.DirectoryInfo]$assetsRoot; $null -ne $ancestor; $ancestor = $ancestor.Parent) {

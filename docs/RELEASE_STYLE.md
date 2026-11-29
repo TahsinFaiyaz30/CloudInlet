@@ -70,6 +70,13 @@ pwsh -NoProfile -File scripts/generate-release-notes.ps1 `
 
 `-NotesPath` can select another curated JSON file for an explicitly controlled operation; ordinary releases use the default versioned path. Review the generated Markdown and run `scripts/test-release-scripts.ps1`. The publisher regenerates and validates notes before creating a tag or changing GitHub. Missing, invalid or out-of-range notes are a publication failure, not a reason to bypass the format.
 
+For the Microsoft Store, `-StoreListing` renders the version, curated summary and whole change bullets as plain text, followed by a link to the full GitHub release. Put the most important customer changes first. The renderer skips collapsed categories and individual bullets that exceed the available space. Validation checks that the summary and link alone fit Microsoft’s 1,500-character limit. Preview the exact Store text for a published tag with PowerShell. [Microsoft Store listing guidance](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info#whats-new-in-this-version)
+
+```powershell
+$tag = 'v1.2.7'
+.\scripts\generate-release-notes.ps1 -Version $tag.Substring(1) -ExpectedRevision (git rev-parse "$tag^{commit}") -StoreListing
+```
+
 ## Public assets and internal evidence
 
 Publish exactly these eight desktop files, plus the current Store MSIX when production Store packaging is configured:
