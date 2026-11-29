@@ -25,6 +25,8 @@ public sealed record ConnectorManifest(int Schema, string Id, string Name, strin
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte[]? LogoPng { get; init; }
     [JsonIgnore] public string Fingerprint => ConnectorFormat.Fingerprint(PublicKey);
     [JsonIgnore] public string? CompatibilityIssue => !Sdk.Contains(ConnectorFormat.SdkVersion)
         ? $"Requires connector SDK [{Sdk.Min}, {Sdk.Max}). This app provides {ConnectorFormat.SdkVersion}."
@@ -43,6 +45,8 @@ public sealed record ConnectorManifest(int Schema, string Id, string Name, strin
             throw new InvalidDataException("Incomplete or unsupported connector manifest.");
         if (SourceRevision is not null && !Regex.IsMatch(SourceRevision, @"\A[0-9a-f]{40}\z"))
             throw new InvalidDataException("Invalid connector source revision.");
+        if (LogoPng is not null && !ConnectorArtwork.IsSupported(LogoPng))
+            throw new InvalidDataException("Use a static PNG logo up to 256 × 256 pixels and 32 KiB.");
         ConnectorFormat.VersionOf(Version);
         Sdk.Validate();
         _ = Fingerprint;

@@ -4,7 +4,7 @@
   "name": "OneDrive",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sdk": {
     "min": "1.0.0",
     "max": "2.0.0"
@@ -21,9 +21,10 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Delegated OneDrive connections, drive browsing and resumable verified transfers.",
+  "releaseNotes": "Adds the Microsoft OneDrive logo to the connector catalog, installation review and service picker.",
   "files": {
     "CloudInlet.Connectors.OneDrive.dll": "",
-    "LICENSE.txt": ""
+    "LICENSE.txt": "",
+    "logo.png": ""
   }
 }

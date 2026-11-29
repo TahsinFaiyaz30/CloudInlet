@@ -25,6 +25,10 @@ if ($LASTEXITCODE) { throw 'Connector compilation failed.' }
 New-Item -ItemType Directory -Path $output | Out-Null
 Copy-Item -LiteralPath (Join-Path $provider 'connector.json') -Destination $output
 foreach ($name in $manifest.files.PSObject.Properties.Name) {
+    if ($name -ceq 'logo.png') {
+        Copy-Item -LiteralPath (Join-Path $provider $name) -Destination $output
+        continue
+    }
     if ($name -cnotmatch '^(?:[a-zA-Z0-9_.-]+\.dll|LICENSE\.txt|README\.md)$' -or $name.StartsWith('.')) { throw 'Unexpected payload filename.' }
     $built = Join-Path $provider "bin/Release/net8.0/$name"
     if ($name.EndsWith('.dll')) {

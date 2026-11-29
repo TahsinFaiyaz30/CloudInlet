@@ -58,7 +58,7 @@ try
         case ["pack", var template, var build, var keyPath, var output]:
         {
             using var key = Key(keyPath);
-            var m = ConnectorFormat.Parse<ConnectorManifest>(File.ReadAllBytes(template));
+            var m = ConnectorTemplate.Read(template);
             if (m.Files.Keys.Any(n => !ConnectorFormat.PayloadFile(n))) throw new InvalidDataException("Invalid assembly filename.");
             var files = m.Files.Keys.ToDictionary(n => n, n => File.ReadAllBytes(Path.Combine(build, n)));
             m = m with { PublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),

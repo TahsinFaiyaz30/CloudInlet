@@ -207,7 +207,9 @@ public sealed class ConnectorManager
     private static void VerifyOffer(ConnectorOffer o, string path)
     {
         var p = ConnectorPackage.Inspect(path);
-        if (p.Hash != o.Hash || JsonSerializer.Serialize(p.Manifest, ConnectorFormat.Json) != JsonSerializer.Serialize(o.Manifest, ConnectorFormat.Json))
+        // Older hosts omitted unknown presentation fields when saving a verified offer.
+        var manifest = o.Manifest.LogoPng is null ? p.Manifest with { LogoPng = null } : p.Manifest;
+        if (p.Hash != o.Hash || JsonSerializer.Serialize(manifest, ConnectorFormat.Json) != JsonSerializer.Serialize(o.Manifest, ConnectorFormat.Json))
             throw new InvalidDataException("Downloaded connector differs from the reviewed signed package.");
     }
 

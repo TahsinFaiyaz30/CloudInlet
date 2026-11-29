@@ -45,7 +45,7 @@ internal static class OfficialRelease
     internal static void Package(bool sign, string id, string revision, string input, string pinFile, string package)
     {
         var pin = Pin(pinFile);
-        var template = ConnectorFormat.Parse<ConnectorManifest>(File.ReadAllBytes(Path.Combine(input, "connector.json")));
+        var template = ConnectorTemplate.Read(Path.Combine(input, "connector.json"));
         if (template.Id != id || template.PublicKey != "" || template.Files.Any(f => !ConnectorFormat.PayloadFile(f.Key) || f.Value != ""))
             throw new InvalidDataException("Invalid official build input.");
         var inventory = new Dictionary<string, byte[]>();

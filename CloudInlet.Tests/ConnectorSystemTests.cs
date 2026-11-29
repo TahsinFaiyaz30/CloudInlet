@@ -30,7 +30,7 @@ public sealed class ConnectorSystemTests
     [TestCleanup] public void Clean() { _key.Dispose(); Directory.Delete(_root, true); }
 
     private ConnectorOffer Pack<T>(string id, string version = "1.0.0", ConnectorDependency[]? deps = null,
-        VersionRange? sdk = null, ECDsa? key = null) where T : new()
+        VersionRange? sdk = null, ECDsa? key = null, byte[]? logo = null) where T : new()
     {
         key ??= _key;
         var type = typeof(T);
@@ -39,7 +39,8 @@ public sealed class ConnectorSystemTests
         var m = new ConnectorManifest(1, id, id, "Fixture publisher", Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
             version, sdk ?? V1, ["windows"], ["x64"], file, type.FullName!,
             new T() is IProviderConnector p ? p.Capabilities : 0, deps ?? [], "MIT", "README.md", "Fixture release",
-            new() { [file] = Convert.ToHexString(SHA256.HashData(bytes)) }, typeof(IConnectorComponent).IsAssignableFrom(type) ? "component" : "provider");
+            new() { [file] = Convert.ToHexString(SHA256.HashData(bytes)) }, typeof(IConnectorComponent).IsAssignableFrom(type) ? "component" : "provider")
+        { LogoPng = logo };
         var path = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".cipack");
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
@@ -49,6 +50,25 @@ public sealed class ConnectorSystemTests
         }
         return ConnectorManager.InspectLocal(path);
     }
+    [TestMethod]
+    public async Task PrivateConnectorArtworkIsAvailableFromTheSignedCatalogAndTheOfflineInstallation()
+    {
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBZkAAAAASUVORK5CYII=");
+        var offer = Pack<ExampleProvider>("example.readonly", logo: png);
+        CollectionAssert.AreEqual(png, offer.Manifest.LogoPng);
+        Catalog(offer);
+        var manager = Manager();
+        await manager.RefreshAsync();
+        CollectionAssert.AreEqual(png, manager.Offers.Single().Manifest.LogoPng);
+        await manager.InstallAsync(manager.Plan([offer.Manifest.Id]));
+        File.Delete(CatalogPath);
+        CollectionAssert.AreEqual(png, Manager().Snapshot.Installed[offer.Manifest.Id].Current.Manifest.LogoPng);
+        var oversized = (byte[])png.Clone();
+        oversized[16] = 1;
+        Assert.ThrowsException<InvalidDataException>(() => (offer.Manifest with { LogoPng = oversized }).Validate());
+        Assert.ThrowsException<InvalidDataException>(() => (offer.Manifest with { LogoPng = png[..^1] }).Validate());
+    }
+
     private void Catalog(params ConnectorOffer[] offers)
     {
         var entries = offers.Select(o => new CatalogEntry(o.Manifest, o.Hash, [Path.GetFileName(new Uri(o.Locations[0]).LocalPath)], o.Store)).ToArray();

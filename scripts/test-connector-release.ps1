@@ -35,7 +35,10 @@ try {
         New-Item -ItemType Directory -Path $inputPath | Out-Null
         $spec.version = '1.0.0'
         $spec | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $inputPath 'connector.json') -Encoding utf8NoBOM
-        foreach ($name in $spec.files.PSObject.Properties.Name) { Copy-Item -LiteralPath (Join-Path $path "bin/Release/net8.0/$name") -Destination $inputPath }
+        foreach ($name in $spec.files.PSObject.Properties.Name) {
+            $source = if ($name -ceq 'logo.png') { Join-Path $path $name } else { Join-Path $path "bin/Release/net8.0/$name" }
+            Copy-Item -LiteralPath $source -Destination $inputPath
+        }
         $pack = Join-Path $work "$id.cipack"
         Check-Tool release-pack $id $revision $inputPath $pin $pack
         Check-Tool release-verify $id $revision $inputPath $pin $pack
@@ -51,6 +54,10 @@ try {
     $envelope = Get-Content -Raw -LiteralPath $prior | ConvertFrom-Json
     $catalog = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload)) | ConvertFrom-Json
     if (($catalog.packages.manifest.id -join ',') -cne 'b2,onedrive') { throw 'Latest catalog did not preserve both independent releases.' }
+    foreach ($entry in $catalog.packages) {
+        $png = [IO.File]::ReadAllBytes((Join-Path $work "$($entry.manifest.id)/logo.png"))
+        if ($entry.manifest.logoPng -cne [Convert]::ToBase64String($png)) { throw 'Catalog artwork differs from the connector source.' }
+    }
     $other = Join-Path $work 'duplicate.cipack'
     Check-Tool release-pack onedrive $revision $inputPath $pin $other
     Reject-Tool release-catalog $pin $prior $other (Join-Path $work 'conflict.json')

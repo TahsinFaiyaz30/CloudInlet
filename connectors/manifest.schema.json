@@ -32,6 +32,7 @@
     "license": { "$ref": "#/$defs/text" },
     "documentation": { "$ref": "#/$defs/text" },
     "sourceRevision": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Exact Git commit for an official release." },
+    "logoPng": { "type": "string", "contentEncoding": "base64", "contentMediaType": "image/png", "maxLength": 43692, "description": "Optional signed static PNG artwork. Up to 32 KiB and 256 × 256 pixels." },
     "releaseNotes": { "type": "string" },
     "files": {
       "type": "object", "minProperties": 1, "maxProperties": 128,
