@@ -147,20 +147,28 @@ public sealed class TransferJobEngineTests
     }
 
     [TestMethod]
-    public async Task CancelRetainsDurablePlanAndCheckpointsAndRequiresExplicitResume()
+    public async Task CancelDropsSavedJobItemsAndUploadSessionAcrossRestarts()
     {
         await using var fixture = new Fixture(1);
         fixture.Source.OnePage = true; fixture.Destination.HoldAfterCheckpoint = true;
         var work = fixture.Engine.RunAsync(fixture.Plan.Id);
         await fixture.Destination.CheckpointSaved.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await fixture.Engine.CancelAsync(fixture.Plan.Id); await work;
-        Assert.AreEqual(TransferJobState.Cancelled, fixture.Engine.Snapshots().Single().State);
+        await fixture.Engine.CancelAsync(fixture.Plan.Id);
+        await work;
+        Assert.AreEqual(0, fixture.Engine.Snapshots().Count);
+        Assert.AreEqual(1, fixture.Destination.Discarded.Count);
+        var uploads = fixture.Destination.Uploads.Count;
         await fixture.RestartAsync();
         await fixture.Engine.RunAsync(fixture.Plan.Id);
-        Assert.AreEqual(TransferJobState.Cancelled, fixture.Engine.Snapshots().Single().State);
-        fixture.Destination.HoldAfterCheckpoint = false;
-        await fixture.Engine.ResumeAsync(fixture.Plan.Id).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.AreEqual(TransferJobState.Completed, fixture.Engine.Snapshots().Single().State);
+        await fixture.Engine.ResumeAsync(fixture.Plan.Id);
+        await fixture.Engine.CancelAsync(fixture.Plan.Id);
+        Assert.AreEqual(uploads, fixture.Destination.Uploads.Count);
+        Assert.AreEqual(0, fixture.Engine.Snapshots().Count);
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + fixture.Database + ";Pooling=False");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT (SELECT COUNT(*) FROM transfer_jobs) + (SELECT COUNT(*) FROM transfer_items)";
+        Assert.AreEqual(0L, (long)cmd.ExecuteScalar()!);
     }
 
     [TestMethod]
@@ -340,6 +348,12 @@ public sealed class TransferJobEngineTests
         public bool OnePage, HoldSecondPage, HoldAfterCheckpoint, HoldVerification, BadIntegrity, Changed, LoseDeleteAcknowledgment, ReplayFirstOnSecondPage, SkipUploads;
         public bool ReturnRenamedReceipt;
         public string? UnexpectedReceiptPath;
+        public ConcurrentQueue<string> Discarded { get; } = new();
+        public Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token)
+        {
+            Discarded.Enqueue(checkpoint.SessionId);
+            return Task.CompletedTask;
+        }
         public List<string?> Pages { get; } = [];
         public ConcurrentDictionary<string,int> Uploads { get; } = new();
         public ConcurrentDictionary<string,bool> Deleted { get; } = new();

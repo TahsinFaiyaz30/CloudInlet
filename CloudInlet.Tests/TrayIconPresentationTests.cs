@@ -7,6 +7,13 @@ namespace CloudInlet.Tests;
 [TestClass]
 public sealed class TrayIconPresentationTests
 {
+    [TestMethod]
+    public void ShellIdentityIsStableAndIsolatedByInstallation()
+    {
+        Assert.AreEqual(TrayIconPresentation.Identity("CloudInlet_abc"), TrayIconPresentation.Identity("cloudinlet_ABC"));
+        Assert.AreNotEqual(TrayIconPresentation.Identity("CloudInlet_abc"), TrayIconPresentation.Identity("CloudInlet.LocalValidation_abc"));
+    }
+
     [DataTestMethod]
     [DataRow(ClientState.NotConnected, TrayIconVisualState.Disconnected)]
     [DataRow(ClientState.UpToDate, TrayIconVisualState.Idle)]

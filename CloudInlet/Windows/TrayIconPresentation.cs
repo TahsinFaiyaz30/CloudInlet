@@ -28,12 +28,19 @@ internal static class TrayIconPresentation
         };
     }
 
+    internal static Guid Identity(string installation)
+    {
+        var name = System.Text.Encoding.UTF8.GetBytes("CloudInlet.NotificationArea/" + installation.ToUpperInvariant());
+        return new Guid(System.Security.Cryptography.SHA256.HashData(name).AsSpan(0, 16));
+    }
+
     internal static TrayIconInteraction DecodeCallback(ulong wParam, long lParam, bool version4, uint iconId)
     {
         var eventCode = (uint)(lParam & 0xffff);
         if (version4)
         {
-            if (((ulong)lParam >> 16 & 0xffff) != iconId) return TrayIconInteraction.None;
+            var callbackId = (ulong)lParam >> 16 & 0xffff;
+            if (callbackId != 0 && callbackId != iconId) return TrayIconInteraction.None;
             // Version 4 provides the accessible semantic events. Handling the
             // accompanying mouse-up events too can open the UI twice.
             return eventCode switch

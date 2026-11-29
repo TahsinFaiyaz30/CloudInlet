@@ -17,6 +17,17 @@ public sealed class TransferJobJournal : IDisposable
     private bool _disposed;
     internal const string WaitingForConnectors = "Install required connectors to resume this transfer.";
     public IReadOnlyList<string> RecoverableJobIds { get; }
+    internal IReadOnlyList<string> CancelledJobIds()
+    {
+        lock (_gate)
+        {
+            using var cmd = Command("SELECT id FROM transfer_jobs WHERE state=$cancelled", ("$cancelled", (int)TransferJobState.Cancelled));
+            using var rows = cmd.ExecuteReader();
+            var ids = new List<string>();
+            while (rows.Read()) ids.Add(rows.GetString(0));
+            return ids;
+        }
+    }
 
     public TransferJobJournal(string path, ITransferCheckpointProtector protector)
     {
@@ -28,6 +39,7 @@ public sealed class TransferJobJournal : IDisposable
         Execute("""
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
+            PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS transfer_jobs(
                 id TEXT PRIMARY KEY, plan TEXT NOT NULL, state INTEGER NOT NULL,
                 discovery_complete INTEGER NOT NULL DEFAULT 0, cursor TEXT,
@@ -75,13 +87,15 @@ public sealed class TransferJobJournal : IDisposable
             ("$id", plan.Id), ("$plan", JsonSerializer.Serialize(plan)), ("$state", (int)TransferJobState.Discovering));
     }
 
-    internal JournalJob GetJob(string jobId)
+    internal JournalJob GetJob(string jobId) => FindJob(jobId) ?? throw new KeyNotFoundException("The transfer job was not found.");
+
+    internal JournalJob? FindJob(string jobId)
     {
         lock (_gate)
         {
             using var command = Command("SELECT plan,state,discovery_complete,cursor FROM transfer_jobs WHERE id=$id", ("$id", jobId));
             using var reader = command.ExecuteReader();
-            if (!reader.Read()) throw new KeyNotFoundException("The transfer job was not found.");
+            if (!reader.Read()) return null;
             var plan = JsonSerializer.Deserialize<TransferJobPlan>(reader.GetString(0)) ?? throw new InvalidDataException("Invalid transfer plan.");
             TransferValidation.ValidatePlan(plan);
             if (plan.Id != jobId || !Enum.IsDefined((TransferJobState)reader.GetInt32(1))) throw new InvalidDataException("Invalid saved transfer identity or state.");
@@ -89,7 +103,7 @@ public sealed class TransferJobJournal : IDisposable
         }
     }
 
-    internal void SaveDiscovery(string jobId, TransferDiscoveryPage page)
+    internal void SaveDiscovery(string jobId, TransferDiscoveryPage page, string? nestedDestination = null, bool caseSensitive = false)
     {
         lock (_gate)
         {
@@ -103,6 +117,10 @@ public sealed class TransferJobJournal : IDisposable
             long count = 0, bytes = 0;
             foreach (var entry in page.Entries)
             {
+                var relative = entry.RelativePath.TrimEnd('/');
+                var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                if (nestedDestination is not null && (relative.Equals(nestedDestination, comparison) ||
+                    (job.Plan.Operation == TransferOperation.Move || !job.Plan.IncludeDestinationContents) && relative.StartsWith(nestedDestination + "/", comparison))) continue;
                 if (PathRules.IsExcluded(entry.RelativePath.TrimEnd('/'), job.Plan.Exclusions)) continue;
                 using var command = Command("INSERT INTO transfer_items(job_id,id,path,entry,state) VALUES($job,$id,$path,$entry,$state)",
                     ("$job", jobId), ("$id", entry.Id), ("$path", entry.RelativePath.TrimEnd('/')),
@@ -129,11 +147,17 @@ public sealed class TransferJobJournal : IDisposable
         }
     }
 
-    internal JournalItem? Claim(string jobId)
+    internal void IndexNestedTransfer()
+    {
+        lock (_gate) Execute("CREATE INDEX IF NOT EXISTS transfer_nested_order ON transfer_items(job_id,state,length(path) DESC)");
+    }
+
+    internal JournalItem? Claim(string jobId, bool descendantsFirst = false)
     {
         lock (_gate)
         {
-            using var command = Command("SELECT entry,state,bytes,checkpoint,receipt,error,verified,delete_started FROM transfer_items WHERE job_id=$job AND state=$queued ORDER BY rowid LIMIT 1",
+            using var command = Command("SELECT entry,state,bytes,checkpoint,receipt,error,verified,delete_started FROM transfer_items WHERE job_id=$job AND state=$queued ORDER BY " +
+                (descendantsFirst ? "length(path) DESC, rowid" : "rowid") + " LIMIT 1",
                 ("$job", jobId), ("$queued", (int)TransferItemState.Queued));
             JournalItem? item;
             using (var reader = command.ExecuteReader()) item = reader.Read() ? ReadItem(reader) : null;
@@ -155,6 +179,19 @@ public sealed class TransferJobJournal : IDisposable
             var list = new List<JournalItem>();
             while (reader.Read()) list.Add(ReadItem(reader));
             return list;
+        }
+    }
+
+    internal IReadOnlyList<JournalItem> UnfinishedUploads(string jobId)
+    {
+        lock (_gate)
+        {
+            using var cmd = Command("SELECT entry,state,bytes,checkpoint,receipt,error,verified,delete_started FROM transfer_items " +
+                "WHERE job_id=$job AND checkpoint IS NOT NULL AND receipt IS NULL", ("$job", jobId));
+            using var rows = cmd.ExecuteReader();
+            var saved = new List<JournalItem>();
+            while (rows.Read()) saved.Add(ReadItem(rows));
+            return saved;
         }
     }
 
@@ -228,9 +265,29 @@ public sealed class TransferJobJournal : IDisposable
         }
     }
 
+    // A cancelled job is terminal even if the process exits before its workers drain.
+    internal void RemoveCancelled(string jobId)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            const string cancelled = "state=$cancelled AND id=$id";
+            using var items = Command("DELETE FROM transfer_items WHERE job_id IN (SELECT id FROM transfer_jobs WHERE " + cancelled + ")",
+                ("$cancelled", (int)TransferJobState.Cancelled), ("$id", jobId));
+            items.Transaction = transaction;
+            items.ExecuteNonQuery();
+            using var jobs = Command("DELETE FROM transfer_jobs WHERE " + cancelled, ("$cancelled", (int)TransferJobState.Cancelled), ("$id", jobId));
+            jobs.Transaction = transaction;
+            jobs.ExecuteNonQuery();
+            transaction.Commit();
+            Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+        }
+    }
+
     internal void SetState(string jobId, TransferJobState state, string? error = null)
     {
-        lock (_gate) Execute("UPDATE transfer_jobs SET state=$state,error=$error WHERE id=$job",
+        lock (_gate) Execute("UPDATE transfer_jobs SET state=$state,error=$error WHERE id=$job AND state<>$cancelled",
+            ("$cancelled", (int)TransferJobState.Cancelled),
             ("$state", (int)state), ("$error", error), ("$job", jobId));
     }
 
@@ -241,6 +298,27 @@ public sealed class TransferJobJournal : IDisposable
             ("$queued", (int)TransferItemState.Queued), ("$job", jobId), ("$transferring", (int)TransferItemState.Transferring),
             ("$verifying", (int)TransferItemState.Verifying), ("$verified", (int)TransferItemState.Verified),
             ("$deleting", (int)TransferItemState.DeletingSource), ("$retry", retryFailures ? 1 : 0), ("$attention", (int)TransferItemState.Attention));
+    }
+
+    internal IReadOnlyList<TransferEntry> MovedFolders(string jobId)
+    {
+        lock (_gate)
+        {
+            // Repeated bounded reads and a durable completion bit survive interruptions during folder cleanup.
+            Execute("CREATE INDEX IF NOT EXISTS transfer_folder_cleanup ON transfer_items(job_id,state,length(path) DESC) WHERE delete_started=0 AND json_extract(entry,'$.IsFolder')=1");
+            using var cmd = Command("SELECT entry FROM transfer_items WHERE job_id=$job AND state=$completed AND delete_started=0 AND json_extract(entry,'$.IsFolder')=1 ORDER BY length(path) DESC LIMIT 128",
+                ("$job", jobId), ("$completed", (int)TransferItemState.Completed));
+            using var rows = cmd.ExecuteReader();
+            var folders = new List<TransferEntry>();
+            while (rows.Read()) folders.Add(JsonSerializer.Deserialize<TransferEntry>(rows.GetString(0))!);
+            return folders;
+        }
+    }
+
+    internal void FinishFolderCleanup(string jobId, string id)
+    {
+        lock (_gate) Execute("UPDATE transfer_items SET delete_started=1 WHERE job_id=$job AND id=$id AND state=$completed",
+            ("$job", jobId), ("$id", id), ("$completed", (int)TransferItemState.Completed));
     }
 
     internal bool HasUnfinished(string jobId)
@@ -257,7 +335,7 @@ public sealed class TransferJobJournal : IDisposable
     {
         lock (_gate)
         {
-            using var command = Command("SELECT id FROM transfer_jobs ORDER BY rowid DESC");
+            using var command = Command("SELECT id FROM transfer_jobs WHERE state<>$cancelled ORDER BY rowid DESC", ("$cancelled", (int)TransferJobState.Cancelled));
             var ids = new List<string>();
             using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(reader.GetString(0));
             return ids.Select(Snapshot).ToArray();
@@ -350,10 +428,21 @@ public static class TransferValidation
             plan.Source.ContainerId == plan.Destination.ContainerId)
         {
             if (plan.Source.FolderId.Length > 0 && plan.Source.FolderId == plan.Destination.FolderId ||
-                FoldersOverlap(plan.Source.Path, plan.Destination.Path, caseSensitive: plan.Source.Provider != "local"))
+                FoldersOverlap(plan.Source.Path, plan.Destination.Path, caseSensitive: plan.Source.Provider != "local") &&
+                (plan.Source.Provider == "local" || NestedDestination(plan.Source.Path, plan.Destination.Path, true) is null))
                 throw new InvalidDataException("Choose source and destination folders that do not overlap.");
         }
     }
+    internal static string? NestedDestination(string source, string destination, bool caseSensitive)
+    {
+        source = source.Trim('/');
+        destination = destination.Trim('/');
+        if (destination.Length == 0) return null;
+        if (source.Length == 0) return destination;
+        var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return destination.StartsWith(source + "/", comparison) ? destination[(source.Length + 1)..] : null;
+    }
+
     public static bool FoldersOverlap(string first, string second, bool caseSensitive)
     {
         var source = first.Replace('\\', '/').Trim('/') + "/";

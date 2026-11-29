@@ -71,20 +71,31 @@ try {
     $assetRoot = Join-Path $payload 'StoreAssets'
     New-Item -ItemType Directory -Path $assetRoot | Out-Null
     Add-Type -AssemblyName System.Drawing.Common
-    $sourceIcon = [Drawing.Icon]::new((Join-Path $payload 'Assets/CloudInlet.ico'), 256, 256)
-    $bitmap = $sourceIcon.ToBitmap()
+    $sourcePng = Join-Path $app 'Assets/CloudInlet-256.png'
+    $sourceIcon = $null
+    $bitmap = if (Test-Path -LiteralPath $sourcePng) { [Drawing.Bitmap]::new($sourcePng) } else {
+        $sourceIcon = [Drawing.Icon]::new((Join-Path $payload 'Assets/CloudInlet.ico'), 256, 256)
+        $sourceIcon.ToBitmap()
+    }
+    $targetSizes = @(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
     try {
-        foreach ($size in @(44, 50, 150)) {
+        foreach ($size in (@(44, 50, 150) + $targetSizes)) {
             $canvas = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
             $graphics = [Drawing.Graphics]::FromImage($canvas)
             try {
                 $graphics.Clear([Drawing.Color]::Transparent)
                 $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
                 $graphics.DrawImage($bitmap, 0, 0, $size, $size)
-                $canvas.Save((Join-Path $assetRoot "Logo$size.png"), [Drawing.Imaging.ImageFormat]::Png)
+                if ($size -in $targetSizes) {
+                    foreach ($theme in @('', '_altform-unplated', '_altform-lightunplated')) {
+                        $canvas.Save((Join-Path $assetRoot "Logo44.targetsize-$size$theme.png"), [Drawing.Imaging.ImageFormat]::Png)
+                    }
+                } else {
+                    $canvas.Save((Join-Path $assetRoot "Logo$size.png"), [Drawing.Imaging.ImageFormat]::Png)
+                }
             } finally { $graphics.Dispose(); $canvas.Dispose() }
         }
-    } finally { $bitmap.Dispose(); $sourceIcon.Dispose() }
+    } finally { $bitmap.Dispose(); if ($sourceIcon) { $sourceIcon.Dispose() } }
     $identityXml = [Security.SecurityElement]::Escape($PackageIdentityName)
     $publisherXml = [Security.SecurityElement]::Escape($Publisher)
     $displayXml = [Security.SecurityElement]::Escape($PublisherDisplayName)
@@ -179,6 +190,13 @@ $registryExclusionsXml
     [xml]$resourceIndex = Get-Content -LiteralPath $priInspection -Raw
     $primaryMaps = @($resourceIndex.SelectNodes('/PriInfo/ResourceMap[@primary="true"]'))
     if ($primaryMaps.Count -ne 1 -or $primaryMaps[0].GetAttribute('name') -cne $PackageIdentityName -or !$primaryMaps[0].SelectSingleNode('ResourceMapSubtree[@name="Files"]/NamedResource[@name="App.xbf"]')) { throw 'The packaged primary resource map does not match its manifest identity or lacks compiled application XAML.' }
+    $logo = $primaryMaps[0].SelectSingleNode('ResourceMapSubtree[@name="Files"]/ResourceMapSubtree[@name="StoreAssets"]/NamedResource[@name="Logo44.png"]')
+    foreach ($size in $targetSizes) {
+        foreach ($form in @('', '_altform-unplated', '_altform-lightunplated')) {
+            $asset = "StoreAssets\Logo44.targetsize-$size$form.png"
+            if (!$logo -or !$logo.SelectSingleNode("Candidate/Value[text()='$asset']")) { throw "The Windows taskbar resource index is missing $asset." }
+        }
+    }
     $suffix = if ($LocalValidationIdentity) { 'local-validation' } else { 'store' }
     $baseName = "CloudInlet-$Version-win-x64-release-$suffix"
     $msix = Join-Path $output "$baseName.msix"

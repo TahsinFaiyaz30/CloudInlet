@@ -17,17 +17,20 @@ public sealed class CloudPurgePreview : IDisposable
     public long Bytes { get; private set; }
     public long Protected { get; private set; }
 
-    private CloudPurgePreview(TransferLocation location)
+    public bool IncludesVersions { get; }
+    private CloudPurgePreview(TransferLocation location, bool includeVersions)
     {
         Location = location;
+        IncludesVersions = includeVersions;
         _db.Open();
         using var schema = _db.CreateCommand();
-        schema.CommandText = "CREATE TABLE candidates (id TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE, entry TEXT NOT NULL); CREATE TABLE pages (cursor TEXT PRIMARY KEY);";
+        schema.CommandText = "CREATE TABLE candidates (id TEXT NOT NULL UNIQUE, path TEXT NOT NULL, entry TEXT NOT NULL); CREATE TABLE pages (cursor TEXT PRIMARY KEY);";
+        if (!includeVersions) schema.CommandText += " CREATE UNIQUE INDEX current_path ON candidates(path);";
         schema.ExecuteNonQuery();
     }
 
     public static async Task<CloudPurgePreview> CreateAsync(ITransferEndpoint endpoint, IReadOnlyList<CloudPurgeRule> rules,
-        Func<TransferEntry, bool> protectedByBackup, CancellationToken token)
+        Func<TransferEntry, bool> protectedByBackup, CancellationToken token, bool includeVersions = false)
     {
         TransferValidation.ValidateLocation(endpoint.Location);
         if (endpoint.Location.Provider == "local" || endpoint is not IConnectorPurgeEndpoint purge)
@@ -36,14 +39,17 @@ public sealed class CloudPurgePreview : IDisposable
             throw new InvalidOperationException("CloudInlet recovery and transfer metadata are protected from purge.");
         if (rules.Count is 0 or > 4096) throw new InvalidDataException("Add at least one purge rule (up to 4,096).");
         var matches = rules.Distinct().Select(rule => rule.Compile()).ToArray();
-        var preview = new CloudPurgePreview(endpoint.Location);
+        var history = endpoint as IConnectorVersionPurgeEndpoint;
+        if (includeVersions && history is null) throw new NotSupportedException("This connector cannot purge retained versions.");
+        var preview = new CloudPurgePreview(endpoint.Location, includeVersions);
         try
         {
             string? cursor = null;
             do
             {
                 token.ThrowIfCancellationRequested();
-                var page = await endpoint.DiscoverAsync(cursor, token).ConfigureAwait(false);
+                var page = includeVersions ? await history!.DiscoverVersionsAsync(cursor, token).ConfigureAwait(false)
+                    : await endpoint.DiscoverAsync(cursor, token).ConfigureAwait(false);
                 if (page.Entries.Count > 10_000 || page.NextCursor is { Length: > 1_048_576 })
                     throw new InvalidDataException("The connector returned an invalid purge preview page.");
                 using var transaction = preview._db.BeginTransaction();
@@ -83,8 +89,13 @@ public sealed class CloudPurgePreview : IDisposable
     {
         if (offset < 0 || limit is < 1 or > 256) throw new ArgumentOutOfRangeException();
         using var cmd = _db.CreateCommand();
-        cmd.CommandText = "SELECT entry FROM candidates WHERE rowid > $offset ORDER BY rowid LIMIT $limit";
-        cmd.Parameters.AddWithValue("$offset", offset); cmd.Parameters.AddWithValue("$limit", limit);
+        // Version inventories are newest-first per name. Delete the oldest first, leaving
+        // a current hide marker in place until its underlying versions are gone.
+        cmd.CommandText = IncludesVersions ? "SELECT entry FROM candidates WHERE rowid <= $last ORDER BY rowid DESC LIMIT $limit"
+            : "SELECT entry FROM candidates WHERE rowid > $offset ORDER BY rowid LIMIT $limit";
+        if (IncludesVersions) cmd.Parameters.AddWithValue("$last", Count - offset);
+        else cmd.Parameters.AddWithValue("$offset", offset);
+        cmd.Parameters.AddWithValue("$limit", limit);
         using var rows = cmd.ExecuteReader();
         var page = new List<TransferEntry>();
         while (rows.Read()) page.Add(JsonSerializer.Deserialize<TransferEntry>(rows.GetString(0))!);
@@ -96,6 +107,8 @@ public sealed class CloudPurgePreview : IDisposable
     {
         if (endpoint.Location != Location || Location.Provider == "local" || endpoint is not IConnectorPurgeEndpoint purge)
             throw new InvalidOperationException("Reopen the cloud account and location used for this preview.");
+        var history = endpoint as IConnectorVersionPurgeEndpoint;
+        if (IncludesVersions && history is null) throw new NotSupportedException("Version cleanup is unavailable on this connector.");
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("Preview again before another purge.");
         long removed = 0, retained = 0;
         string? issue = null;
@@ -109,7 +122,8 @@ public sealed class CloudPurgePreview : IDisposable
                 {
                     if (protectedByBackup(entry) || entry.IsFolder && !purge.SupportsFolderMarkers)
                         throw new InvalidOperationException("This item is protected.");
-                    await purge.PurgeAsync(entry, token).ConfigureAwait(false);
+                    if (IncludesVersions) await history!.PurgeVersionAsync(entry, token).ConfigureAwait(false);
+                    else await purge.PurgeAsync(entry, token).ConfigureAwait(false);
                     removed++;
                 }
                 catch (Exception error) when (error is not OperationCanceledException)

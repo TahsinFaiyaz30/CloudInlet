@@ -211,13 +211,14 @@ public sealed class LocalTransferEndpoint : ITransferEndpoint
         destination.SetLength(offset);
         var data = new Dictionary<string, string> { ["destinationVersion"] = expectedVersion, ["destinationId"] = expectedId, ["relativePath"] = request.RelativePath,
             ["operation"] = request.OperationId, ["chunks"] = JsonSerializer.Serialize(hashes) };
+        data["partialId"] = HandleIdentity(destination.SafeFileHandle, partial);
         var unverifiedPrefix = offset > 0 && (savedProof is null || !source.HasContentBoundVersion);
         // A legacy prefix or a source whose version only describes file metadata
         // needs a full source comparison before resumed bytes establish a digest proof.
         if (!unverifiedPrefix) data["sourceProof"] = SerializeSourceProof(source.Entry, null);
         data["requestedPath"] = checkpoint?.Data?.GetValueOrDefault("requestedPath") ?? requestedPath;
         if (expectedVersion != "absent") data["recoveryRelativePath"] = RecoveryRelativePath(request);
-        await saveCheckpoint(new("local", request.OperationId, offset, data), cancellationToken);
+        await saveCheckpoint(new("local", request.OperationId, offset, data), CancellationToken.None);
         progress?.Report(new(offset, source.Entry.Size) { IsBaseline = true });
         var bytes = ArrayPool<byte>.Shared.Rent(256 * 1024);
         try
@@ -286,6 +287,44 @@ public sealed class LocalTransferEndpoint : ITransferEndpoint
             return Receipt(request, source.Entry, final, sha1, data);
         }
         finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+    }
+
+    public async Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token)
+    {
+        var target = SelectedRequest(request, checkpoint);
+        var parent = Path.GetDirectoryName(FullPath(target.RelativePath))!;
+        var partial = Path.Combine(parent, ".CloudBay-transfer-" + request.OperationId + ".part");
+        if (!File.Exists(partial)) return;
+        using var guards = VerifiedCloudCopyCleanup.GuardAncestors(partial);
+        using var handle = CreateFile(WindowsFilePaths.ToExtendedPath(partial), 0x80000000u | 0x00010000u, 0,
+            IntPtr.Zero, 3, 0x40200000u, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException("Could not open the cancelled transfer's partial file.");
+        RejectReparseHandle(handle);
+        await using var stream = new FileStream(handle, FileAccess.Read, 128 * 1024, isAsync: true);
+        if (checkpoint.Data!.TryGetValue("partialId", out var id))
+        {
+            if (HandleIdentity(handle, partial) != id) throw new IOException("The local partial was replaced. Its replacement was retained.");
+        }
+        else
+        {
+            // Early app versions saved range digests but no filesystem identity.
+            var chunks = JsonSerializer.Deserialize<List<DownloadChunk>>(checkpoint.Data["chunks"])!;
+            foreach (var chunk in chunks)
+            {
+                if (chunk.Offset != stream.Position || chunk.Length is <= 0 or > 4 * 1024 * 1024)
+                    throw new InvalidDataException("Invalid saved local file range.");
+                var buffer = new byte[chunk.Length];
+                await stream.ReadExactlyAsync(buffer, token);
+                if (!Convert.ToHexString(SHA1.HashData(buffer)).Equals(chunk.Sha1, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The local partial changed after the transfer stopped.");
+            }
+            if (stream.Position != stream.Length || stream.Length != checkpoint.AcknowledgedBytes)
+                throw new IOException("The local partial has unverified contents.");
+        }
+        token.ThrowIfCancellationRequested();
+        var disposition = new FileDisposition { DeleteFile = true };
+        if (!SetFileInformationByHandle(handle, 4, ref disposition, (uint)Marshal.SizeOf<FileDisposition>()))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 
     private void ValidateCheckpoint(TransferUploadRequest request, TransferCheckpoint checkpoint)

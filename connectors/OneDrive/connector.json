@@ -4,9 +4,9 @@
   "name": "OneDrive",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "sdk": {
-    "min": "1.1.0",
+    "min": "1.2.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Supports previewing and purging matching OneDrive files, with a version check before each deletion.",
+  "releaseNotes": "Skips the destination subtree during nested moves, removes safely verified empty source folders and releases owned upload sessions when a transfer is cancelled.",
   "files": {
     "CloudInlet.Connectors.OneDrive.dll": "",
     "LICENSE.txt": "",

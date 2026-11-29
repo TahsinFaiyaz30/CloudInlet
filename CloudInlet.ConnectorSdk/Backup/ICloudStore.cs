@@ -52,6 +52,22 @@ public interface ICloudStore : IDisposable
         }
     }
     Task HideAsync(string bucketId, string key, CancellationToken cancellationToken = default);
+
+    /// <summary>Retain history and only commit the local deletion baseline after checking the current cloud view.</summary>
+    async Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
+    {
+        async Task<CloudObject?> CurrentAsync()
+        {
+            await foreach (var item in ListCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false))
+                if (item.Key == expected.Key && item.Action == "upload") return item;
+            return null;
+        }
+        var current = await CurrentAsync().ConfigureAwait(false);
+        if (current is null) return;
+        if (current.FileId != expected.FileId) throw new IOException("The cloud version changed before deletion. Review it again.");
+        await HideAsync(bucketId, expected.Key, token).ConfigureAwait(false);
+        if (await CurrentAsync().ConfigureAwait(false) is not null) throw new IOException("The file is still visible in cloud storage. Deletion could not be confirmed.");
+    }
     Task<IReadOnlyList<CloudObject>> VersionsAsync(string bucketId, string key, CancellationToken cancellationToken = default);
     Task<CloudObject> RestoreAsync(string bucketId, CloudObject version, CancellationToken cancellationToken = default);
     /// <summary>Copies an immutable source into a reviewed destination, reconciling a stable operation receipt after interruption.</summary>

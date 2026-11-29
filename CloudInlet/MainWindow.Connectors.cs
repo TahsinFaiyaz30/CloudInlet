@@ -264,7 +264,8 @@ public sealed partial class MainWindow
                     var label = accounts.Count == 0 ? "Connect" : accountSetup ? "Connect another account" : "Manage connection";
                     row.SetPrimary(ConnectorButton(label, async () =>
                     {
-                        if (accountSetup) await ConnectCustomAsync(id);
+                        if (id == "b2" && accountSetup) RequestNavigationRoute("settings/b2-transfer");
+                        else if (accountSetup) await ConnectCustomAsync(id);
                         else if (id == "b2") ShowAccount();
                         else if (id == "onedrive") RequestNavigationRoute("settings/onedrive");
                     }));
@@ -373,10 +374,35 @@ public sealed partial class MainWindow
         await _controller.StartAsync();
         return true;
     }
-    private async Task<bool> ConnectCustomAsync(string id)
+    private FrameworkElement BuildB2TransferAccountPage()
     {
-        var setup = (CloudInlet.Connectors.IConnectorAccountSetup)Manager.Provider(id);
-        var panel = new StackPanel { Spacing = 10 };
+        if (Manager.Issue("b2") is not null || Manager.Provider("b2") is not CloudInlet.Connectors.IConnectorAccountSetup setup)
+            return SourceImportDialog.Text("Install and enable the Backblaze B2 connector to add an account.");
+        var panel = new StackPanel { Spacing = 14 };
+        var fields = AddConnectionFields(setup, panel);
+        var connect = SourceImportDialog.ActionButton("Connect account");
+        var status = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Error };
+        panel.Children.Add(status); panel.Children.Add(connect);
+        connect.Click += async (_, _) =>
+        {
+            connect.IsEnabled = false; status.IsOpen = false;
+            try
+            {
+                await _controller.ConnectCustomAccountAsync("b2", fields.ToDictionary(f => f.Key, f => f.Value()), ConnectorToken);
+                if (!panel.IsLoaded) return;
+                foreach (var secret in panel.Children.OfType<PasswordBox>()) secret.Password = "";
+                if (_returnToTransfer is not null) _returnToTransfer.TrySetResult(true);
+                else RequestNavigationRoute("services");
+            }
+            catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
+            catch (Exception error) { status.Message = error.Message; status.IsOpen = true; }
+            finally { connect.IsEnabled = true; }
+        };
+        return SourceImportDialog.Surface(panel);
+    }
+
+    private static Dictionary<string, Func<string>> AddConnectionFields(CloudInlet.Connectors.IConnectorAccountSetup setup, StackPanel panel)
+    {
         var fields = new Dictionary<string, Func<string>>();
         foreach (var field in setup.Fields)
         {
@@ -391,6 +417,14 @@ public sealed partial class MainWindow
                 panel.Children.Add(text); fields.Add(field.Id, () => text.Text);
             }
         }
+        return fields;
+    }
+
+    private async Task<bool> ConnectCustomAsync(string id)
+    {
+        var setup = (CloudInlet.Connectors.IConnectorAccountSetup)Manager.Provider(id);
+        var panel = new StackPanel { Spacing = 10 };
+        var fields = AddConnectionFields(setup, panel);
         if (!await ConfirmConnectorAsync("Connect " + Manager.Snapshot.Installed[id].Current.Manifest.Name, panel, "Connect")) return false;
         await _controller.ConnectCustomAccountAsync(id, fields.ToDictionary(f => f.Key, f => f.Value()), ConnectorToken);
         return true;

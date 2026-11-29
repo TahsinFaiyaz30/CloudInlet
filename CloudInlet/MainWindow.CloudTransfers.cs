@@ -39,7 +39,7 @@ public sealed partial class MainWindow
             var dialog = await PickCloudTransferAsync(source, destination);
             if (dialog?.Source is null || dialog.Destination is null) return null;
             var id = await _controller.StartCloudTransferAsync(dialog.Source, dialog.Destination, dialog.Operation,
-                dialog.Conflicts, dialog.Exclusions, _backupUiLifetime.Token);
+                dialog.Conflicts, dialog.Exclusions, _backupUiLifetime.Token, dialog.IncludeDestinationContents);
             ShowInfo("Cloud transfer started. View Activity to pause, resume, or cancel it.");
             ShowActivity();
             return id;
@@ -72,7 +72,7 @@ public sealed partial class MainWindow
                     if (!await InstallRequiredAsync(ids)) return null;
                     continue;
                 }
-                if (Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup)
+                if (provider != "b2" && Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup)
                 {
                     if (!await ConnectCustomAsync(provider)) return null;
                     continue;
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
                 _returnToTransfer = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 TransferConnectionBanner.Visibility = Visibility.Visible;
                 TransferConnectionBanner.IsOpen = true;
-                RequestNavigationRoute(provider == "b2" ? "settings/account" : "settings/onedrive");
+                RequestNavigationRoute(provider == "b2" ? (Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup ? "settings/b2-transfer" : "settings/account") : "settings/onedrive");
                 var resume = await _returnToTransfer.Task.WaitAsync(_backupUiLifetime.Token);
                 _returnToTransfer = null;
                 TransferConnectionBanner.IsOpen = false;
@@ -107,7 +107,7 @@ public sealed partial class MainWindow
         CloudTransferAction.IsEnabled = !_busy && _viewModel.Preview is null;
         BackupCloudTransferCard.IsEnabled = CloudTransferAction.IsEnabled;
         var saved = _viewModel.Preview is null ? _controller.CloudTransferJobs : _cloudTransferJobsPreview ?? [];
-        var jobs = saved.Where(job => job.State != TransferJobState.Completed).OrderByDescending(job => job.Plan.CreatedUtc)
+        var jobs = saved.Where(job => job.State is not (TransferJobState.Completed or TransferJobState.Cancelled)).OrderByDescending(job => job.Plan.CreatedUtc)
             .Concat(saved.Where(job => job.State == TransferJobState.Completed).OrderByDescending(job => job.Plan.CreatedUtc).Take(20)).ToArray();
         var ids = jobs.Select(job => job.Plan.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var id in _cloudJobRows.Keys.Where(id => !ids.Contains(id)).ToArray())
@@ -156,7 +156,7 @@ public sealed partial class MainWindow
             row.ProgressDetail.Text = display.Label;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row.Progress, display.Label);
             row.Pause.Visibility = job.State is TransferJobState.Running or TransferJobState.Discovering ? Visibility.Visible : Visibility.Collapsed;
-            row.Resume.Visibility = job.State is TransferJobState.Paused or TransferJobState.Attention or TransferJobState.Cancelled ? Visibility.Visible : Visibility.Collapsed;
+            row.Resume.Visibility = job.State is TransferJobState.Paused or TransferJobState.Attention ? Visibility.Visible : Visibility.Collapsed;
             row.Cancel.Visibility = job.State is not (TransferJobState.Completed or TransferJobState.Cancelled) ? Visibility.Visible : Visibility.Collapsed;
             row.Pause.IsEnabled = row.Resume.IsEnabled = row.Cancel.IsEnabled = _viewModel.Preview is null;
         }

@@ -13,13 +13,29 @@ public sealed class TransferJobEngine : IAsyncDisposable
     private const int PipelineWorkers = 16;
     private readonly ConcurrencyGate _transferAdmission = new();
     private readonly object _gate = new();
+    private readonly SemaphoreSlim _discardGate = new(1, 1);
+    public Func<TransferLocation, CancellationToken, Task<(ITransferEndpoint Endpoint, IDisposable? Owner)>>? OpenDiscardDestination { get; set; }
+    public Action<string>? ForgetActivity { get; set; }
+
+    public async Task ClearCancelledAsync()
+    {
+        foreach (var id in _journal.CancelledJobIds()) await CancelAsync(id).ConfigureAwait(false);
+    }
     private readonly Dictionary<string, RunningJob> _running = new(StringComparer.Ordinal);
     private bool _disposed;
     public event Action<TransferJobSnapshot>? Changed;
     public event Action<ActivityEvent>? Activity;
 
     public TransferJobEngine(TransferJobJournal journal, Func<TransferLocation, ITransferEndpoint> endpointFactory, int workers = 4)
-        : this(journal, (plan, _) => Task.FromResult(new TransferEndpoints(endpointFactory(plan.Source), endpointFactory(plan.Destination))), workers) { }
+        : this(journal, (plan, _) =>
+        {
+            var sameContainer = plan.Source.Provider != "local" && plan.Source.Provider == plan.Destination.Provider &&
+                plan.Source.ContainerId == plan.Destination.ContainerId;
+            var nested = sameContainer && plan.Source.AccountId == plan.Destination.AccountId
+                ? TransferValidation.NestedDestination(plan.Source.Path, plan.Destination.Path, caseSensitive: false) : null;
+            return Task.FromResult(new TransferEndpoints(endpointFactory(plan.Source), endpointFactory(plan.Destination))
+                { DiscoverBeforeWriting = sameContainer, NestedDestination = nested });
+        }, workers) { }
 
     public TransferJobEngine(TransferJobJournal journal, Func<TransferJobPlan, CancellationToken, Task<TransferEndpoints>> openEndpoints, int workers = 4)
     {
@@ -56,9 +72,8 @@ public sealed class TransferJobEngine : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_running.TryGetValue(jobId, out var existing)) return existing.Task;
-            var job = _journal.GetJob(jobId);
-            if (job.State == TransferJobState.Completed) return Task.CompletedTask;
-            if (job.State == TransferJobState.Cancelled && !retryFailures) return Task.CompletedTask;
+            var job = _journal.FindJob(jobId);
+            if (job is null || job.State is TransferJobState.Completed or TransferJobState.Cancelled) return Task.CompletedTask;
             var runtime = new RunningJob(CancellationTokenSource.CreateLinkedTokenSource(cancellationToken));
             _running.Add(jobId, runtime);
             runtime.Task = Task.Run(() => ExecuteAsync(jobId, runtime, retryFailures), CancellationToken.None);
@@ -70,7 +85,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_running.ContainsKey(jobId)) return;
+            if (_running.ContainsKey(jobId) || _journal.FindJob(jobId) is not { State: not (TransferJobState.Completed or TransferJobState.Cancelled) }) return;
             _journal.SetState(jobId, TransferJobState.Paused, TransferJobJournal.WaitingForConnectors);
         }
         Publish(jobId);
@@ -83,8 +98,8 @@ public sealed class TransferJobEngine : IAsyncDisposable
         Task? work;
         lock (_gate)
         {
-            _journal.GetJob(jobId);
-            if (_journal.GetJob(jobId).State == TransferJobState.Completed) return;
+            var job = _journal.FindJob(jobId);
+            if (job is null || job.State == TransferJobState.Completed || (job.State == TransferJobState.Cancelled && state != TransferJobState.Cancelled)) return;
             _journal.SetState(jobId, state);
             work = null;
             if (_running.TryGetValue(jobId, out var runtime))
@@ -94,8 +109,49 @@ public sealed class TransferJobEngine : IAsyncDisposable
                 work = runtime.Task;
             }
         }
-        if (work is not null) await work.ConfigureAwait(false);
         Publish(jobId);
+        if (work is not null) await work.ConfigureAwait(false);
+        if (state != TransferJobState.Cancelled) return;
+        await _discardGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_journal.FindJob(jobId) is not { } job) return;
+            try
+            {
+                var pending = _journal.UnfinishedUploads(jobId);
+                if (pending.Count > 0)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    ITransferEndpoint destination;
+                    IDisposable? owner;
+                    if (OpenDiscardDestination is { } open) (destination, owner) = await open(job.Plan.Destination, timeout.Token).ConfigureAwait(false);
+                    else if (job.Plan.Destination.Provider == "local") (destination, owner) = (new LocalTransferEndpoint(job.Plan.Destination), null);
+                    else
+                    {
+                        var endpoints = await _openEndpoints(job.Plan, timeout.Token).ConfigureAwait(false);
+                        (destination, owner) = (endpoints.Destination, endpoints);
+                    }
+                    using var lifetime = owner;
+                    if (destination.Location != job.Plan.Destination) throw new IOException("The saved upload belongs to a different destination.");
+                    Exception? firstFailure = null;
+                    foreach (var upload in pending)
+                    {
+                        timeout.Token.ThrowIfCancellationRequested();
+                        try { await destination.DiscardUploadAsync(Request(job.Plan, upload.Entry), upload.Entry, upload.Checkpoint!, timeout.Token).ConfigureAwait(false); }
+                        catch (Exception error) when (error is not OperationCanceledException) { firstFailure ??= error; }
+                    }
+                    if (firstFailure is not null) throw new IOException("A provider could not confirm removal of every unfinished upload.", firstFailure);
+                }
+            }
+            catch (Exception error)
+            {
+                Activity?.Invoke(new(DateTimeOffset.UtcNow, ActivityKind.Error, job.Plan.Destination.DisplayName,
+                    "Transfer cancelled. Cleanup of an unfinished upload could not be confirmed: " + error.Message, Completed: false));
+            }
+            ForgetActivity?.Invoke(jobId);
+            lock (_gate) _journal.RemoveCancelled(jobId);
+        }
+        finally { _discardGate.Release(); }
     }
 
     public IReadOnlyList<TransferJobSnapshot> Snapshots() => _journal.Snapshots().Select(ApplyLive).ToArray();
@@ -107,6 +163,8 @@ public sealed class TransferJobEngine : IAsyncDisposable
         {
             var job = _journal.GetJob(jobId);
             using var endpoints = await _openEndpoints(job.Plan, token).ConfigureAwait(false);
+            var ordered = endpoints.NestedDestination is not null && job.Plan.Operation == TransferOperation.Copy && job.Plan.IncludeDestinationContents;
+            if (ordered) _journal.IndexNestedTransfer();
             var source = endpoints.Source;
             var destination = endpoints.Destination;
             if (source.Location != job.Plan.Source || destination.Location != job.Plan.Destination)
@@ -128,8 +186,9 @@ public sealed class TransferJobEngine : IAsyncDisposable
                     while (!saved.DiscoveryComplete)
                     {
                         token.ThrowIfCancellationRequested();
-                        var page = await source.DiscoverAsync(saved.Cursor, job.Plan.Exclusions, token).ConfigureAwait(false);
-                        _journal.SaveDiscovery(jobId, page);
+                        var page = await source.DiscoverAsync(saved.Cursor, job.Plan.Exclusions, ordered ? null : endpoints.NestedDestination, token).ConfigureAwait(false);
+                        token.ThrowIfCancellationRequested();
+                        _journal.SaveDiscovery(jobId, page, endpoints.NestedDestination, endpoints.CaseSensitive);
                         saved = _journal.GetJob(jobId);
                         for (var i = 0; i < PipelineWorkers; i++) wake.Writer.TryWrite(true);
                         Publish(jobId);
@@ -148,7 +207,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
-                    var item = _journal.Claim(jobId);
+                    var item = _journal.Claim(jobId, ordered);
                     if (item is null)
                     {
                         if (Volatile.Read(ref discoveryDone) != 0) return;
@@ -168,7 +227,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
                             if (!TransferConflictNames.IsAllowedTarget(request, item.Receipt.RelativePath, job.Plan.Destination.Provider))
                                 throw new InvalidDataException("The saved receipt points to a different destination path.");
                             live.State = TransferItemState.Verifying;
-                            await verification.Writer.WriteAsync(new(item, file), token).ConfigureAwait(false);
+                            await SubmitVerificationAsync(new(item, file)).ConfigureAwait(false);
                             continue;
                         }
                         TransferReceipt? receipt;
@@ -189,6 +248,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
                                 await TransferResources.RelayTransfers.WaitAsync(token).ConfigureAwait(false);
                                 try
                                 {
+                                    token.ThrowIfCancellationRequested();
                                     live.State = TransferItemState.Transferring;
                                     receipt = await destination.UploadAsync(request, file, item.Checkpoint, (checkpoint, ct) =>
                                     {
@@ -209,7 +269,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
                         _journal.SaveReceipt(jobId, item.Entry, receipt, request.OperationId);
                         live.Bytes = live.AcknowledgedBytes = item.Entry.Size;
                         live.State = TransferItemState.Verifying;
-                        await verification.Writer.WriteAsync(new(item with { Receipt = receipt, Bytes = item.Entry.Size }, file), token).ConfigureAwait(false);
+                        await SubmitVerificationAsync(new(item with { Receipt = receipt, Bytes = item.Entry.Size }, file)).ConfigureAwait(false);
                     }
                     catch (TransferSkippedException)
                     {
@@ -217,51 +277,64 @@ public sealed class TransferJobEngine : IAsyncDisposable
                         runtime.Items.TryRemove(item.Entry.Id, out _);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                    catch (Exception error) { Fail(jobId, item.Entry, error, runtime); }
+                    catch (Exception error) { Fail(jobId, item.Entry, error, runtime); if (ordered) throw; }
                 }
+            }
+
+            async Task SubmitVerificationAsync(VerificationWork work)
+            {
+                // A nested source may be the next item's destination. Verify the original copy before
+                // another write can replace its source.
+                if (ordered) await VerifyItemAsync(work).ConfigureAwait(false);
+                else await verification.Writer.WriteAsync(work, token).ConfigureAwait(false);
             }
 
             async Task VerifyAsync()
             {
                 await foreach (var work in verification.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                    await VerifyItemAsync(work).ConfigureAwait(false);
+            }
+
+            async Task VerifyItemAsync(VerificationWork work)
+            {
+                var item = work.Item;
+                try
                 {
-                    var item = work.Item;
-                    try
+                    var file = work.Source;
+                    if (item.Receipt is null) throw new InvalidDataException("Verification requires a durable destination receipt.");
+                    if (item.DeleteStarted && item.Verified && await source.IsSourceDeletedAsync(item.Entry, token).ConfigureAwait(false))
                     {
-                        var file = work.Source;
-                        if (item.Receipt is null) throw new InvalidDataException("Verification requires a durable destination receipt.");
-                        if (item.DeleteStarted && item.Verified && await source.IsSourceDeletedAsync(item.Entry, token).ConfigureAwait(false))
-                        {
-                            _journal.Finish(jobId, item.Entry);
-                            runtime.Items.TryRemove(item.Entry.Id, out _);
-                            continue;
-                        }
-                        await file.ValidateAsync(token).ConfigureAwait(false);
-                        await TransferResources.Verification.WaitAsync(token).ConfigureAwait(false);
-                        TransferReceipt verifiedReceipt;
-                        try { verifiedReceipt = await destination.VerifyReceiptAsync(item.Receipt, file, token).ConfigureAwait(false); }
-                        finally { TransferResources.Verification.Release(); }
-                        await file.ValidateAsync(token).ConfigureAwait(false);
-                        if (verifiedReceipt != item.Receipt)
-                            _journal.SaveReceipt(jobId, item.Entry, verifiedReceipt, Request(job.Plan,item.Entry).OperationId);
-                        if (job.Plan.Operation == TransferOperation.Move && !item.Entry.IsFolder)
-                        {
-                            _journal.SetItemState(jobId, item.Entry.Id, TransferItemState.DeletingSource);
-                            if (runtime.Items.TryGetValue(item.Entry.Id, out var live)) live.State = TransferItemState.DeletingSource;
-                            await source.DeleteSourceAsync(item.Entry with { Sha1 = item.Entry.Sha1 ?? verifiedReceipt.Sha1 }, token).ConfigureAwait(false);
-                        }
                         _journal.Finish(jobId, item.Entry);
                         runtime.Items.TryRemove(item.Entry.Id, out _);
-                        var message = job.Plan.Operation == TransferOperation.Move ? "Cloud transfer verified; unchanged source file moved" : "Transfer completed and verified";
-                        if (job.Plan.Destination.Provider == "local" && verifiedReceipt.Data?.GetValueOrDefault("recoveryRelativePath") is { } original)
-                            message += ". Previous local copy retained at " + Path.Combine(job.Plan.Destination.Path, original.Replace('/', Path.DirectorySeparatorChar));
-                        Activity?.Invoke(new(DateTimeOffset.UtcNow, job.Plan.Destination.Provider == "local" ? ActivityKind.Download : ActivityKind.Upload, item.Entry.RelativePath,
-                            message,
-                            item.Entry.Size) { TransferJobId = jobId });
+                        return;
                     }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                    catch (Exception error) { Fail(jobId, item.Entry, error, runtime); }
+                    await file.ValidateAsync(token).ConfigureAwait(false);
+                    await TransferResources.Verification.WaitAsync(token).ConfigureAwait(false);
+                    TransferReceipt verifiedReceipt;
+                    try { verifiedReceipt = await destination.VerifyReceiptAsync(item.Receipt, file, token).ConfigureAwait(false); }
+                    finally { TransferResources.Verification.Release(); }
+                    await file.ValidateAsync(token).ConfigureAwait(false);
+                    if (verifiedReceipt != item.Receipt)
+                        _journal.SaveReceipt(jobId, item.Entry, verifiedReceipt, Request(job.Plan,item.Entry).OperationId);
+                    if (job.Plan.Operation == TransferOperation.Move && !item.Entry.IsFolder)
+                    {
+                        _journal.SetItemState(jobId, item.Entry.Id, TransferItemState.DeletingSource);
+                        if (runtime.Items.TryGetValue(item.Entry.Id, out var live)) live.State = TransferItemState.DeletingSource;
+                        token.ThrowIfCancellationRequested();
+                        await source.DeleteSourceAsync(item.Entry with { Sha1 = item.Entry.Sha1 ?? verifiedReceipt.Sha1 }, token).ConfigureAwait(false);
+                    }
+                    _journal.Finish(jobId, item.Entry);
+                    runtime.Items.TryRemove(item.Entry.Id, out _);
+                    var message = item.Entry.IsFolder ? "Destination folder verified" : job.Plan.Operation == TransferOperation.Move
+                        ? "Cloud transfer verified; unchanged source file moved" : "Transfer completed and verified";
+                    if (job.Plan.Destination.Provider == "local" && verifiedReceipt.Data?.GetValueOrDefault("recoveryRelativePath") is { } original)
+                        message += ". Previous local copy retained at " + Path.Combine(job.Plan.Destination.Path, original.Replace('/', Path.DirectorySeparatorChar));
+                    Activity?.Invoke(new(DateTimeOffset.UtcNow, job.Plan.Destination.Provider == "local" ? ActivityKind.Download : ActivityKind.Upload, item.Entry.RelativePath,
+                        message,
+                        item.Entry.Size) { TransferJobId = jobId });
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error) { Fail(jobId, item.Entry, error, runtime); if (ordered) throw; }
             }
 
             async Task ProduceAsync()
@@ -270,7 +343,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
                 {
                     // Freeze the source inventory before writing into a shared container. The journal keeps it off the managed heap.
                     if (endpoints.DiscoverBeforeWriting) await GuardAsync(DiscoverAsync).ConfigureAwait(false);
-                    var transfers = Enumerable.Range(0, PipelineWorkers).Select(_ => GuardAsync(TransferAsync));
+                    var transfers = Enumerable.Range(0, ordered ? 1 : PipelineWorkers).Select(_ => GuardAsync(TransferAsync));
                     await Task.WhenAll(endpoints.DiscoverBeforeWriting ? transfers : transfers.Append(GuardAsync(DiscoverAsync))).ConfigureAwait(false);
                 }
                 catch { runtime.Cancellation.Cancel(); throw; }
@@ -287,8 +360,27 @@ public sealed class TransferJobEngine : IAsyncDisposable
             {
                 var consumers = Enumerable.Range(0, 8).Select(_ => GuardAsync(VerifyAsync)).ToArray();
                 await Task.WhenAll(consumers.Append(ProduceAsync())).ConfigureAwait(false);
-                _journal.SetState(jobId, _journal.HasUnfinished(jobId) ? TransferJobState.Attention : TransferJobState.Completed,
-                    _journal.HasUnfinished(jobId) ? "Some files need attention. Completed copies and checkpoints are retained." : null);
+                token.ThrowIfCancellationRequested();
+                var unfinished = _journal.HasUnfinished(jobId);
+                if (!unfinished && job.Plan.Operation == TransferOperation.Move && source is ITransferFolderCleanup folders)
+                {
+                    var comparison = endpoints.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                    while (_journal.MovedFolders(jobId) is { Count: > 0 } batch)
+                    {
+                        foreach (var folder in batch)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var relative = folder.RelativePath.TrimEnd('/');
+                            if (endpoints.NestedDestination?.StartsWith(relative + "/", comparison) != true &&
+                                !await folders.RemoveMovedFolderAsync(folder, token).ConfigureAwait(false))
+                                Activity?.Invoke(new(DateTimeOffset.UtcNow, ActivityKind.Information, relative,
+                                    "Moved the eligible contents. The source folder was retained because its safe removal could not be confirmed.") { TransferJobId = jobId });
+                            _journal.FinishFolderCleanup(jobId, folder.Id);
+                        }
+                    }
+                }
+                _journal.SetState(jobId, unfinished ? TransferJobState.Attention : TransferJobState.Completed,
+                    unfinished ? "Some files need attention. Completed copies and checkpoints are retained." : null);
             }
             finally { runtime.Cancellation.Cancel(); await refresh.ConfigureAwait(false); }
             async Task GuardAsync(Func<Task> work)
@@ -372,7 +464,14 @@ public sealed class TransferJobEngine : IAsyncDisposable
             BytesPerSecond = liveItems.Any(item => item.State == TransferItemState.Transferring) ? runtime.Speed.BytesPerSecond : 0,
             Items = window.Values.OrderBy(item => item.State == TransferItemState.Queued ? 1 : 0).Take(256).ToArray() };
     }
-    private void Publish(string jobId) => Changed?.Invoke(ApplyLive(_journal.Snapshot(jobId)));
+    private void Publish(string jobId)
+    {
+        lock (_gate)
+        {
+            if (Changed is not null && _journal.FindJob(jobId) is not null)
+                Changed(ApplyLive(_journal.Snapshot(jobId)));
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -391,7 +490,8 @@ public sealed class TransferJobEngine : IAsyncDisposable
             }
         }
         await Task.WhenAll(work).ConfigureAwait(false);
-        _journal.Dispose();
+        await _discardGate.WaitAsync().ConfigureAwait(false);
+        try { _journal.Dispose(); } finally { _discardGate.Release(); }
         // Provider connection pools remain owned by the account controller.
     }
 

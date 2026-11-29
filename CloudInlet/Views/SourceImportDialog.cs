@@ -592,7 +592,7 @@ internal sealed class SourceImportDialog : ContentDialog
         dialog.HorizontalContentAlignment = HorizontalAlignment.Stretch;
     }
 
-    internal static ScrollViewer ScrollContent(FrameworkElement content, double maximumHeight = 600)
+    internal static ScrollViewer ScrollContent(FrameworkElement content, double maximumHeight = 600, double? preferredWidth = null)
     {
         var viewer = new ScrollViewer
         {
@@ -603,7 +603,11 @@ internal sealed class SourceImportDialog : ContentDialog
             Padding = new Thickness(0, 0, 4, 4)
         };
         XamlRoot? observedRoot = null;
-        void ResizeToWindow(XamlRoot root) => viewer.MaxHeight = Math.Min(maximumHeight, Math.Max(80, root.Size.Height - 240));
+        void ResizeToWindow(XamlRoot root)
+        {
+            viewer.MaxHeight = Math.Min(maximumHeight, Math.Max(80, root.Size.Height - 240));
+            if (preferredWidth is { } width) content.Width = Math.Min(width, Math.Max(0, root.Size.Width - 112));
+        }
         void RootChanged(XamlRoot root, XamlRootChangedEventArgs args) => ResizeToWindow(root);
         viewer.Loaded += (_, _) =>
         {

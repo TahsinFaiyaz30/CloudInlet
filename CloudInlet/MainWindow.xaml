@@ -826,6 +826,7 @@
                                 </Grid>
                             </StackPanel>
                             <StackPanel x:Name="SettingsDetail" Spacing="24" Visibility="Collapsed">
+                                <ContentControl x:Name="TransferAccountDetail" HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <ContentControl x:Name="OneDriveSettingsDetail" HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <StackPanel x:Name="AccountSettingsDetail" Spacing="12" Visibility="Collapsed">
                                     <Border

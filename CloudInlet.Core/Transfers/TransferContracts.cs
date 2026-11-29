@@ -2,7 +2,10 @@ namespace CloudInlet.Core.Transfers;
 
 public sealed record TransferJobPlan(string Id, TransferLocation Source, TransferLocation Destination,
     TransferOperation Operation, TransferConflictPolicy ConflictPolicy, IReadOnlyList<string> Exclusions,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc)
+{
+    public bool IncludeDestinationContents { get; init; }
+}
 
 /// <summary>Cloud account sessions opened for this run stay alive until all workers finish.</summary>
 public sealed class TransferEndpoints(ITransferEndpoint source, ITransferEndpoint destination,
@@ -11,6 +14,8 @@ public sealed class TransferEndpoints(ITransferEndpoint source, ITransferEndpoin
     public ITransferEndpoint Source { get; } = source;
     public ITransferEndpoint Destination { get; } = destination;
     public bool DiscoverBeforeWriting { get; init; }
+    public string? NestedDestination { get; init; }
+    public bool CaseSensitive { get; init; }
     public void Dispose()
     {
         try { destinationOwner?.Dispose(); }

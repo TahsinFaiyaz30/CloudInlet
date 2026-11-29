@@ -257,9 +257,9 @@ public sealed class SyncEngine : IAsyncDisposable
                     if (last is not null && cloud.FileId == last.Remote.FileId && !registrationRecovery.Contains("F:" + relative))
                     {
                         // B2 hide markers preserve older versions; never permanently delete B2 versions here.
-                        await _cloud.HideAsync(settings.BucketId, cloud.Key, ct);
+                        await _cloud.HideReviewedAsync(settings.BucketId, cloud, ct);
                         _manifest.Remove(relative);
-                        Record(ActivityKind.Delete, relative, "Moved to B2 version history after local deletion.");
+                        Record(ActivityKind.Delete, relative, "Removed from the current backup. Earlier versions follow your B2 retention settings.");
                     }
                     else downloads.Add((relative, cloud));
                     continue;
@@ -509,9 +509,9 @@ public sealed class SyncEngine : IAsyncDisposable
                     !registrationRecovery.Contains("D:" + relative))
                 {
                     ReportFolderOperation("Syncing deleted folder", relative);
-                    await _cloud.HideAsync(settings.BucketId, cloud.Key, ct);
+                    await _cloud.HideReviewedAsync(settings.BucketId, cloud, ct);
                     _manifest.RemoveDirectory(relative);
-                    Record(ActivityKind.Delete, relative, "Moved the deleted folder marker to B2 version history.");
+                    Record(ActivityKind.Delete, relative, "Confirmed removal of the current cloud folder marker.");
                     continue;
                 }
                 if (File.Exists(path)) throw new IOException($"The cloud folder '{relative}' conflicts with a local file. The local file was retained.");

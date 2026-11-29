@@ -206,6 +206,14 @@ public sealed partial class MainWindow : Window
         FluentIconMotion.PlayEntrance(RootGrid);
     }
 
+    internal async Task<bool> ConfirmQuitAsync() => await ShowModalAsync(new ContentDialog
+    {
+        XamlRoot = RootGrid.XamlRoot, Title = "Quit CloudInlet?",
+        Content = "Backups and transfers will stop until you open CloudInlet again.",
+        PrimaryButtonText = "Quit CloudInlet", CloseButtonText = "Keep running",
+        DefaultButton = ContentDialogButton.Close
+    }) == ContentDialogResult.Primary;
+
     public void ShowSettings()
     {
         RequestNavigationRoute("settings");
@@ -261,7 +269,7 @@ public sealed partial class MainWindow : Window
     private static string NormalizeNavigationRoute(string? route) => route?.Trim() switch
     {
         "activity" => "activity", "backup" => "backup", "files" => "files", "services" or "connectors" => "services", "settings" or "settings/home" => "settings",
-        "settings/account" => "settings/account", "settings/onedrive" => "settings/onedrive", "settings/sync" => "settings/sync",
+        "settings/b2-transfer" => "settings/b2-transfer", "settings/account" => "settings/account", "settings/onedrive" => "settings/onedrive", "settings/sync" => "settings/sync",
         "settings/network" => "settings/network", "settings/appearance" => "settings/appearance",
         "settings/general" => "settings/general", "settings/about" => "settings/about",
         "settings/notifications" => "settings/notifications",
@@ -540,6 +548,7 @@ public sealed partial class MainWindow : Window
             "settings" => _settingsRoute switch
             {
                 "account" => "Account",
+                "b2-transfer" => "Connect Backblaze B2",
                 "onedrive" => "OneDrive",
                 "sync" => "Files and storage",
                 "network" => "Transfers and power",
@@ -1211,7 +1220,7 @@ public sealed partial class MainWindow : Window
                 {
                     SetFolderBackupStatus(name, "Cloud transfer running · see Activity…");
                     var transferId = await _controller.StartCloudTransferAsync(cloudChoice.Source!, cloudChoice.Destination!,
-                        cloudChoice.Operation, cloudChoice.Conflicts, cloudChoice.Exclusions, token);
+                        cloudChoice.Operation, cloudChoice.Conflicts, cloudChoice.Exclusions, token, cloudChoice.IncludeDestinationContents);
                     await _controller.WaitForCloudTransferAsync(transferId, token);
                 }
             }
@@ -1247,7 +1256,7 @@ public sealed partial class MainWindow : Window
                     : null;
                 if (cloudChoice is not null)
                     await _controller.StopBackupAndStartCloudTransferAsync(review, cloudChoice.Source!, cloudChoice.Destination!,
-                        cloudChoice.Operation, cloudChoice.Conflicts, cloudChoice.Exclusions, token);
+                        cloudChoice.Operation, cloudChoice.Conflicts, cloudChoice.Exclusions, token, cloudChoice.IncludeDestinationContents);
                 if (!_closed)
                 {
                     if (warning is not null)
@@ -1755,6 +1764,8 @@ public sealed partial class MainWindow : Window
     {
         // Remove the view on navigation so a device-code poll is cancelled by
         // Unloaded. Visibility.Collapsed alone does not unload a WinUI element.
+        if (route != "b2-transfer") TransferAccountDetail.Content = null;
+        else TransferAccountDetail.Content ??= BuildB2TransferAccountPage();
         if (route != "onedrive") OneDriveSettingsDetail.Content = null;
         else if (OneDriveSettingsDetail.Content is null)
         {
@@ -1765,7 +1776,7 @@ public sealed partial class MainWindow : Window
         }
         var routes = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal)
         {
-            ["account"] = AccountSettingsDetail, ["onedrive"] = OneDriveSettingsDetail, ["sync"] = SyncSettingsDetail,
+            ["b2-transfer"] = TransferAccountDetail, ["account"] = AccountSettingsDetail, ["onedrive"] = OneDriveSettingsDetail, ["sync"] = SyncSettingsDetail,
             ["network"] = NetworkSettingsDetail, ["appearance"] = AppearanceSettingsDetail,
             ["general"] = GeneralSettingsDetail, ["notifications"] = NotificationSettingsDetail, ["about"] = AboutSettingsDetail
         };

@@ -14,6 +14,33 @@ namespace CloudInlet.Tests;
 [TestClass]
 public sealed class OneDriveTransferTests
 {
+    [DataTestMethod]
+    [DataRow(true, false, true)]
+    [DataRow(true, true, false)]
+    [DataRow(false, false, false)]
+    public async Task FolderMoveDeletesOnlyAnEmptySourceWithAContentPrecondition(bool contentTag, bool hasChild, bool removed)
+    {
+        var deletes = 0;
+        using var http = new HttpClient(new DelegateHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Delete)
+            {
+                Assert.AreEqual("children-revision", req.Headers.GetValues("If-Match").Single());
+                deletes++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            }
+            if (req.RequestUri!.AbsolutePath.EndsWith("/children"))
+                return Task.FromResult(Json(new { value = hasChild ? new[] { Item("new", "new.txt", 0, "v", false) } : [] }));
+            var folder = Item("original", "Docs", 0, "metadata", true);
+            if (contentTag) folder["cTag"] = "children-revision";
+            else folder.Remove("cTag");
+            return Task.FromResult(Json(folder));
+        }));
+        var endpoint = new OneDriveTransferEndpoint(Client(http), Location);
+        Assert.AreEqual(removed, await endpoint.RemoveMovedFolderAsync(new("original", "Docs", "v", 0, DateTimeOffset.UnixEpoch, IsFolder: true), default));
+        Assert.AreEqual(removed ? 1 : 0, deletes);
+    }
+
     private const string ClientId = "00000000-0000-0000-0000-000000000001";
     private static readonly TransferLocation Location = new("onedrive", "account", "drive", "root", "", "OneDrive");
 

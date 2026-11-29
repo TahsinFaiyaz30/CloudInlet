@@ -68,11 +68,17 @@ public sealed partial class ClientController
         };
     }
 
-    internal async Task<CloudPurgePreview> PreviewPurgeAsync(TransferLocation scope, IReadOnlyList<CloudPurgeRule> rules, CancellationToken token)
+    internal async Task<bool> SupportsVersionPurgeAsync(TransferLocation scope, CancellationToken token)
+    {
+        var (endpoint, owner) = await OpenPurgeEndpointAsync(scope, token);
+        using (owner) return endpoint is IConnectorVersionPurgeEndpoint;
+    }
+
+    internal async Task<CloudPurgePreview> PreviewPurgeAsync(TransferLocation scope, IReadOnlyList<CloudPurgeRule> rules, CancellationToken token, bool includeVersions = false)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
         var (endpoint, owner) = await OpenPurgeEndpointAsync(scope, linked.Token);
-        using (owner) return await CloudPurgePreview.CreateAsync(endpoint, rules, PurgeBackupProtection(scope), linked.Token).ConfigureAwait(false);
+        using (owner) return await CloudPurgePreview.CreateAsync(endpoint, rules, PurgeBackupProtection(scope), linked.Token, includeVersions).ConfigureAwait(false);
     }
 
     internal async Task<CloudPurgeResult> PurgeReviewedAsync(CloudPurgePreview preview, IProgress<long>? progress, CancellationToken token)

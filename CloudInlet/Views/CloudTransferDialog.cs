@@ -34,6 +34,9 @@ internal sealed class CloudTransferDialog : ContentDialog
     private int _pending;
     internal TransferLocation? Source => _selectedSource?.Location;
     internal TransferLocation? Destination => _selectedDestination?.Location;
+    private readonly CheckBox _includeDestination = new() { Content = "Include files already inside the destination folder once" };
+    private string? _nestedDestination;
+    internal bool IncludeDestinationContents => Operation == TransferOperation.Copy && _nestedDestination is not null && _includeDestination.IsChecked == true;
     internal TransferOperation Operation => _operation.SelectedIndex == 1 ? TransferOperation.Move : TransferOperation.Copy;
     internal TransferConflictPolicy Conflicts => (TransferConflictPolicy)Math.Max(0, _conflicts.SelectedIndex);
     internal IReadOnlyList<string> Exclusions => _exclusions.Patterns;
@@ -68,26 +71,8 @@ internal sealed class CloudTransferDialog : ContentDialog
         options.Children.Add(SourceImportDialog.Heading("Transfer options"));
         options.Children.Add(SourceImportDialog.PairedContent(_operation, _conflicts));
         _options = SourceImportDialog.Surface(options);
-        _scroll = SourceImportDialog.ScrollContent(_body, 660);
+        _scroll = SourceImportDialog.ScrollContent(_body, 660, 940);
         Content = _scroll;
-        // A maximum width alone lets ContentDialog shrink to its shortest labels.
-        // Give the paired pickers room, while following the actual window size.
-        XamlRoot? layoutRoot = null;
-        void ResizeContent(XamlRoot root) => _body.Width = Math.Min(940, Math.Max(0, root.Size.Width - 112));
-        void RootChanged(XamlRoot root, XamlRootChangedEventArgs args) => ResizeContent(root);
-        _body.Loaded += (_, _) =>
-        {
-            if (layoutRoot is not null) layoutRoot.Changed -= RootChanged;
-            layoutRoot = _body.XamlRoot;
-            if (layoutRoot is null) return;
-            layoutRoot.Changed += RootChanged;
-            ResizeContent(layoutRoot);
-        };
-        _body.Unloaded += (_, _) =>
-        {
-            if (layoutRoot is not null) layoutRoot.Changed -= RootChanged;
-            layoutRoot = null;
-        };
         PrimaryButtonClick += Primary_Click;
         SecondaryButtonClick += (_, args) =>
         {
@@ -217,7 +202,8 @@ internal sealed class CloudTransferDialog : ContentDialog
         _working = true; _pending++; SelectionChanged();
         try
         {
-            await _controller.ReviewTransferPlanAsync(new(Guid.NewGuid().ToString("N"), Source, Destination,
+            _includeDestination.IsChecked = false;
+            _nestedDestination = await _controller.ReviewTransferPlanAsync(new(Guid.NewGuid().ToString("N"), Source, Destination,
                 Operation, Conflicts, Exclusions, DateTimeOffset.UtcNow), _lifetime.Token);
             if (!_closed) RenderReview();
         }
@@ -235,6 +221,16 @@ internal sealed class CloudTransferDialog : ContentDialog
         _body.Children.Add(SourceImportDialog.Text(Operation == TransferOperation.Move
             ? "Each destination is verified before CloudInlet deletes the exact, unchanged source file. Changed files stay at the source and need review."
             : "CloudInlet verifies each destination copy. Original source files stay in the selected folder.", true));
+        if (_nestedDestination is not null)
+        {
+            if (Operation == TransferOperation.Move)
+                _body.Children.Add(SourceImportDialog.Text($"Move skips /{_nestedDestination} and everything already inside it.", true));
+            else
+            {
+                _body.Children.Add(SourceImportDialog.Text($"Copy skips /{_nestedDestination} unless you include its existing contents below.", true));
+                _body.Children.Add(_includeDestination);
+            }
+        }
         _body.Children.Add(SourceImportDialog.Text("Conflicts: " + _conflicts.SelectedItem + Environment.NewLine +
             (Exclusions.Count == 0 ? "No exclusions" : "Exclusions: " + string.Join(", ", Exclusions)), true));
         _body.Children.Add(SourceImportDialog.Text("You can pause, resume, or cancel this transfer in Activity.", true));

@@ -33,14 +33,14 @@ public sealed class TrayIcon : IDisposable
     private TrayIconVisualState _visualState = TrayIconVisualState.Disconnected;
     private UIntPtr _animationTimer;
     private UIntPtr _restoreTimer;
-    private int _restoreAttempts;
+    private const uint IdentifyByGuid = 0x20; // NIF_GUID
     private int _frame;
     private bool _version4;
     private bool _shellRegistered;
     private bool _animationEnabled;
     private bool _disposed;
 
-    public TrayIcon(IntPtr window, string iconPath, Action show, Action open, TrayIconActions? actions = null)
+    public TrayIcon(IntPtr window, string iconPath, Action show, Action open, TrayIconActions? actions = null, string? identity = null)
     {
         _window = window; _show = show; _open = open; _actions = actions; _callback = WindowProc;
         _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
@@ -56,7 +56,7 @@ public sealed class TrayIcon : IDisposable
             ReportError(error);
         }
         _data = new NotifyIconData { Size = (uint)Marshal.SizeOf<NotifyIconData>(), Window = window,
-            Id = IconId, Flags = 1 | 2 | 4 | 0x80, Callback = CallbackMessage, Icon = _icon,
+            Id = IconId, Guid = TrayIconPresentation.Identity(identity ?? AppContext.BaseDirectory), Callback = CallbackMessage, Icon = _icon,
             Tip = BuildInfo.ProductName, Info = "", InfoTitle = "" };
         if (!SetWindowSubclass(window, _callback, 0xCB02, UIntPtr.Zero))
         {
@@ -65,7 +65,7 @@ public sealed class TrayIcon : IDisposable
         }
         try
         {
-            if (!Add()) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not add the CloudInlet notification icon.");
+            RestoreRegistration();
         }
         catch
         {
@@ -76,9 +76,21 @@ public sealed class TrayIcon : IDisposable
     public bool IsAnimating => _animationTimer != UIntPtr.Zero;
     public TrayIconVisualState VisualState => _visualState;
 
+    private void RestoreRegistration()
+    {
+        if (!Add())
+        {
+            if (_restoreTimer == UIntPtr.Zero)
+                _restoreTimer = SetTimer(_window, RestoreTimerId, 2000, IntPtr.Zero);
+            return;
+        }
+        if (_restoreTimer != UIntPtr.Zero) KillTimer(_window, _restoreTimer);
+        _restoreTimer = UIntPtr.Zero;
+    }
+
     private bool Add()
     {
-        _data.Flags = 1 | 2 | 4 | 0x80; // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
+        _data.Flags = IdentifyByGuid | 1 | 2 | 4 | 0x80; // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
         if (!ShellNotifyIcon(0, ref _data)) { _shellRegistered = false; return false; }
         _shellRegistered = true;
         _data.Version = 4;
@@ -120,7 +132,7 @@ public sealed class TrayIcon : IDisposable
 
     private void Modify(uint flags)
     {
-        _data.Flags = flags;
+        _data.Flags = IdentifyByGuid | flags;
         if (_shellRegistered) ShellNotifyIcon(1, ref _data);
     }
 
@@ -142,16 +154,7 @@ public sealed class TrayIcon : IDisposable
         if (message == _taskbarCreated)
         {
             _shellRegistered = false;
-            if (Add())
-            {
-                if (_restoreTimer != UIntPtr.Zero) KillTimer(_window, _restoreTimer);
-                _restoreTimer = UIntPtr.Zero;
-            }
-            else
-            {
-                _restoreAttempts = 0;
-                if (_restoreTimer == UIntPtr.Zero) _restoreTimer = SetTimer(_window, RestoreTimerId, 500, IntPtr.Zero);
-            }
+            RestoreRegistration();
             return IntPtr.Zero;
         }
         if (message == TimerMessage)
@@ -164,12 +167,7 @@ public sealed class TrayIcon : IDisposable
             }
             if (_restoreTimer != UIntPtr.Zero && wParam == _restoreTimer)
             {
-                // Explorer may broadcast before its tray is ready. Recover
-                // only for five seconds, without an idle background timer.
-                if (Add() || ++_restoreAttempts >= 10)
-                {
-                    KillTimer(_window, _restoreTimer); _restoreTimer = UIntPtr.Zero;
-                }
+                RestoreRegistration();
                 return IntPtr.Zero;
             }
         }
@@ -212,7 +210,7 @@ public sealed class TrayIcon : IDisposable
     public global::Windows.Graphics.RectInt32? GetBounds()
     {
         if (_disposed || !_shellRegistered) return null;
-        var identifier = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = _window, Id = IconId };
+        var identifier = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = _window, Id = IconId, Guid = _data.Guid };
         if (ShellNotifyIconGetRect(ref identifier, out var rect) < 0 || rect.Right <= rect.Left || rect.Bottom <= rect.Top)
             return null;
         return new global::Windows.Graphics.RectInt32(rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top);
@@ -221,7 +219,7 @@ public sealed class TrayIcon : IDisposable
     private Point ContextMenuPosition()
     {
         var point = new Point();
-        var identifier = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = _window, Id = IconId };
+        var identifier = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = _window, Id = IconId, Guid = _data.Guid };
         var hasPosition = GetCursorPos(out point);
         if (ShellNotifyIconGetRect(ref identifier, out var rect) >= 0)
         {

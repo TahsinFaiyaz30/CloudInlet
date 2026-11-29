@@ -42,6 +42,8 @@ public sealed partial class ClientController
             _transferBandwidth.Configure(Settings.UploadBytesPerSecond, Settings.DownloadBytesPerSecond);
             _cloudTransferEngine = new(journal,
                 OpenTransferEndpointsAsync, Math.Max(limits.Uploads, limits.Downloads));
+            _cloudTransferEngine.ForgetActivity = _storage.ForgetTransferActivity;
+            _cloudTransferEngine.OpenDiscardDestination = OpenDiscardDestinationAsync;
             _cloudTransferEngine.Changed += CloudTransferChanged;
             _cloudTransferEngine.Activity += AddActivity;
             var autoPaused = _storage.LoadPolicyPausedCloudTransfers().Where(id => _cloudTransferEngine.Snapshots()
@@ -98,6 +100,13 @@ public sealed partial class ClientController
         return (session, session as IDisposable);
     }
 
+    private async Task<(ITransferEndpoint Endpoint, IDisposable? Owner)> OpenDiscardDestinationAsync(TransferLocation location, CancellationToken token)
+    {
+        var (session, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, token);
+        try { return (session?.OpenEndpoint(location) ?? new LocalTransferEndpoint(location), owner); }
+        catch { owner?.Dispose(); throw; }
+    }
+
     private async Task<TransferEndpoints> OpenTransferEndpointsAsync(TransferJobPlan plan, CancellationToken ct)
     {
         var (from, fromOwner) = await OpenTransferSessionAsync(plan.Source.Provider, plan.Source.AccountId, ct);
@@ -107,10 +116,11 @@ public sealed partial class ClientController
             var to = from;
             if (plan.Source.Provider != plan.Destination.Provider || plan.Source.AccountId != plan.Destination.AccountId)
                 (to, toOwner) = await OpenTransferSessionAsync(plan.Destination.Provider, plan.Destination.AccountId, ct);
-            var canPipeline = from is null || to is null || await ConnectorTransferRoute.CanPipelineAsync(plan.Source, from, plan.Destination, to, ct);
+            var route = from is null || to is null ? (CanPipeline: true, NestedDestination: (string?)null, CaseSensitive: false)
+                : await ConnectorTransferRoute.InspectAsync(plan.Source, from, plan.Destination, to, ct);
             var source = from is null ? new LocalTransferEndpoint(plan.Source) : from.OpenEndpoint(plan.Source);
             var destination = to is null ? new LocalTransferEndpoint(plan.Destination) : to.OpenEndpoint(plan.Destination);
-            return new(source, destination, fromOwner, toOwner) { DiscoverBeforeWriting = !canPipeline };
+            return new(source, destination, fromOwner, toOwner) { DiscoverBeforeWriting = !route.CanPipeline, NestedDestination = route.NestedDestination, CaseSensitive = route.CaseSensitive };
         }
         catch
         {
@@ -163,14 +173,14 @@ public sealed partial class ClientController
 
     public async Task<string> StartCloudTransferAsync(TransferLocation source, TransferLocation destination,
         TransferOperation operation, TransferConflictPolicy conflicts, IReadOnlyList<string> exclusions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool includeDestinationContents = false)
     {
         EnsureSettingsHealthy();
         var engine = _cloudTransferEngine ?? throw new IOException("Cloud transfer checkpoints need recovery before another job can start.");
         ValidateNativeCloudMove(source, operation);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source, destination, operation, conflicts,
-            exclusions.Where(item => !string.IsNullOrWhiteSpace(item)).Select(item => item.Trim()).Distinct(StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow);
+            exclusions.Where(item => !string.IsNullOrWhiteSpace(item)).Select(item => item.Trim()).Distinct(StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow) { IncludeDestinationContents = operation == TransferOperation.Copy && includeDestinationContents };
         await ReviewTransferPlanAsync(plan, linked.Token);
         if (UsesBackupAccount(source) || UsesBackupAccount(destination)) await GetBackupTransferSessionAsync(linked.Token);
         await engine.CreateAsync(plan, linked.Token);
@@ -178,7 +188,7 @@ public sealed partial class ClientController
         return plan.Id;
     }
 
-    internal async Task ReviewTransferPlanAsync(TransferJobPlan plan, CancellationToken ct)
+    internal async Task<string?> ReviewTransferPlanAsync(TransferJobPlan plan, CancellationToken ct)
     {
         TransferValidation.ValidatePlan(plan);
         if (plan.Source.Provider == "local" && plan.Destination.Provider == "local")
@@ -187,7 +197,9 @@ public sealed partial class ClientController
         if (plan.Source.Provider == plan.Destination.Provider && plan.Source.ContainerId == plan.Destination.ContainerId)
         {
             using var endpoints = await OpenTransferEndpointsAsync(plan, ct);
+            return endpoints.NestedDestination;
         }
+        return null;
     }
 
     private async Task RecoverCloudTransfersAsync(CancellationToken ct)
@@ -195,6 +207,7 @@ public sealed partial class ClientController
         if (_cloudTransferEngine is null || Interlocked.Exchange(ref _recoveringCloudTransfers, 1) != 0) return;
         try
         {
+            await _cloudTransferEngine.ClearCancelledAsync();
             if (_storage.LoadCloudBackupStopIntent() is { } pending)
             {
                 ValidateCloudBackupStopIntent(pending);
@@ -219,7 +232,7 @@ public sealed partial class ClientController
                 try
                 {
                     if (_userPausedCloudTransfers.ContainsKey(id)) continue;
-                    var plan = CloudTransferJobs.Single(job => job.Plan.Id == id).Plan;
+                    if (CloudTransferJobs.SingleOrDefault(job => job.Plan.Id == id)?.Plan is not { } plan) continue;
                     CheckTransferConnectors(plan.Source, plan.Destination, plan.Operation);
                     if (UsesBackupAccount(plan.Source) || UsesBackupAccount(plan.Destination)) await GetBackupTransferSessionAsync(ct);
                     QueueCloudTransferRun(id, resume: true);
@@ -228,7 +241,7 @@ public sealed partial class ClientController
                 catch (ConnectorUnavailableException error)
                 {
                     unfinished.Add(id);
-                    if (CloudTransferJobs.Single(j => j.Plan.Id == id).Error is null)
+                    if (CloudTransferJobs.SingleOrDefault(j => j.Plan.Id == id) is { Error: null })
                     {
                         _cloudTransferEngine.WaitForConnectors(id);
                         AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, id, error.Message));
@@ -249,7 +262,7 @@ public sealed partial class ClientController
 
     public async Task<string> StopBackupAndStartCloudTransferAsync(Windows.BackupRestoreReview reviewed,
         TransferLocation source, TransferLocation destination, TransferOperation operation, TransferConflictPolicy conflicts,
-        IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default)
+        IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default, bool includeDestinationContents = false)
     {
         if (reviewed.TransferMode != Core.Sync.BackupTransferMode.None) throw new ArgumentException("Cloud backup stop changes only the Windows mapping.", nameof(reviewed));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
@@ -257,7 +270,7 @@ public sealed partial class ClientController
         try
         {
             CheckTransferConnectors(source, destination, operation);
-            var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source, destination, operation, conflicts, exclusions.ToArray(), DateTimeOffset.UtcNow);
+            var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source, destination, operation, conflicts, exclusions.ToArray(), DateTimeOffset.UtcNow) { IncludeDestinationContents = operation == TransferOperation.Copy && includeDestinationContents };
             var intent = new ClientStorage.CloudBackupStopIntent(reviewed.Folder.Name, reviewed.DestinationPath, plan);
             ValidateCloudBackupStopIntent(intent);
             using var endpoints = await OpenTransferEndpointsAsync(plan, linked.Token);
@@ -367,18 +380,20 @@ public sealed partial class ClientController
         _globallyPausedCloudTransfers.TryRemove(id, out _);
         return _cloudTransferEngine?.PauseAsync(id) ?? Task.CompletedTask;
     }
-    public Task CancelCloudTransferAsync(string id)
+    public async Task CancelCloudTransferAsync(string id)
     {
         _userPausedCloudTransfers[id] = 0;
         _policyPausedCloudTransfers.TryRemove(id, out _);
         SaveCloudPolicyPauses();
         _globallyPausedCloudTransfers.TryRemove(id, out _);
-        return _cloudTransferEngine?.CancelAsync(id) ?? Task.CompletedTask;
+        try { if (_cloudTransferEngine is not null) await _cloudTransferEngine.CancelAsync(id); }
+        finally { _userPausedCloudTransfers.TryRemove(id, out _); NotifyChanged(force: true); }
     }
     public async Task ResumeCloudTransferAsync(string id, CancellationToken cancellationToken = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        var job = CloudTransferJobs.Single(item => item.Plan.Id == id);
+        var job = CloudTransferJobs.SingleOrDefault(item => item.Plan.Id == id);
+        if (job is null || job.State is TransferJobState.Completed or TransferJobState.Cancelled) return;
         CheckTransferConnectors(job.Plan.Source, job.Plan.Destination, job.Plan.Operation);
         ValidateNativeCloudMove(job.Plan.Source, job.Plan.Operation);
         if (UsesBackupAccount(job.Plan.Source) || UsesBackupAccount(job.Plan.Destination)) await GetBackupTransferSessionAsync(linked.Token);
@@ -397,7 +412,7 @@ public sealed partial class ClientController
         {
         if (_cloudTransferEngine is null || _cloudTransferRuns.ContainsKey(id)) return;
         if (_userPausedCloudTransfers.ContainsKey(id)) return;
-        var plan = CloudTransferJobs.Single(job => job.Plan.Id == id).Plan;
+        if (CloudTransferJobs.SingleOrDefault(job => job.Plan.Id == id)?.Plan is not { } plan) return;
         CheckTransferConnectors(plan.Source, plan.Destination, plan.Operation);
         ValidateNativeCloudMove(plan.Source, plan.Operation);
         var manuallyPaused = Interlocked.Read(ref _manualPauseUntilTicks) > DateTimeOffset.UtcNow.UtcTicks;
@@ -417,7 +432,7 @@ public sealed partial class ClientController
                 else await _cloudTransferEngine.RunAsync(id, _lifetime.Token);
             }
             catch (OperationCanceledException) { }
-            catch (Exception error) { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, id, "Cloud transfer stopped: " + error.Message)); }
+            catch (Exception error) { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, id, "Cloud transfer stopped: " + error.Message) { TransferJobId = id }); }
         });
         _cloudTransferRuns[id] = task;
         if (_policyPausedCloudTransfers.TryRemove(id, out _)) SaveCloudPolicyPauses();

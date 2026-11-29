@@ -113,6 +113,81 @@ public sealed partial class B2CloudStore
         var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
         if (current?.FileId != expected.FileId)
             throw new TransferSourceChangedException("A newer B2 source version exists. The copied version was retained.");
+        await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
+    }
+
+    internal async Task PurgeCurrentAsync(string bucketId, CloudObject expected, CancellationToken token)
+    {
+        ValidateAccess(bucketId, expected.Key, "deleteFiles");
+        var versions = new List<CloudObject>(2);
+        await foreach (var version in ListVersionsAsync(bucketId, expected.Key, token).ConfigureAwait(false))
+        {
+            if (version.Key != expected.Key) break;
+            if (version.Action is "upload" or "hide") versions.Add(version);
+            if (versions.Count == 2) break;
+        }
+        if (versions.FirstOrDefault()?.FileId != expected.FileId)
+            throw new TransferSourceChangedException("The current B2 version changed after the preview.");
+        if (versions.Skip(1).FirstOrDefault()?.Action != "upload")
+        {
+            await DeleteTransferSourceAsync(bucketId, expected, token).ConfigureAwait(false);
+            return;
+        }
+        // Removing only the head upload would make the preceding upload visible again.
+        await HideReviewedAsync(bucketId, expected, token).ConfigureAwait(false);
+        await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
+    }
+
+    internal async Task PurgeOldestAsync(string bucketId, CloudObject expected, CancellationToken token)
+    {
+        ValidateAccess(bucketId, expected.Key, "deleteFiles");
+        // B2 lists newest first. Starting at the immutable reviewed ID only requires checking
+        // the next older entry for this key, even for very long version histories.
+        using var response = await ApiAsync("b2_list_file_versions", new { bucketId, prefix = expected.Key,
+            startFileName = expected.Key, startFileId = expected.FileId, maxFileCount = 2 }, token).ConfigureAwait(false);
+        var root = response.RootElement;
+        var files = root.GetProperty("files").EnumerateArray().ToArray();
+        if (files.Length == 0 || RequiredString(files[0], "fileName") != expected.Key || RequiredString(files[0], "fileId") != expected.FileId ||
+            RequiredString(files[0], "action") is not ("upload" or "hide") ||
+            files.Skip(1).Any(f => RequiredString(f, "fileName") == expected.Key) || OptionalString(root, "nextFileName") == expected.Key)
+            throw new IOException("The version is unavailable or an older version remains. Preview this cloud location again.");
+        await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
+    }
+
+    internal async Task<TransferDiscoveryPage> ListPurgeVersionsAsync(string bucketId, string scope, string? cursor, CancellationToken token)
+    {
+        var prefix = TransferListingPrefix(scope);
+        ValidateAccess(bucketId, prefix, "listFiles");
+        string? name = null, id = null;
+        if (cursor is not null)
+        {
+            var parts = JsonSerializer.Deserialize<string[]>(cursor);
+            if (parts is not { Length: 2 } || !parts[0].StartsWith(prefix, StringComparison.Ordinal) || string.IsNullOrEmpty(parts[1]))
+                throw new InvalidDataException("Invalid B2 version cursor.");
+            name = parts[0]; id = parts[1];
+        }
+        using var response = await ApiAsync("b2_list_file_versions", new { bucketId, prefix, startFileName = name, startFileId = id, maxFileCount = ListPageSize }, token).ConfigureAwait(false);
+        var root = response.RootElement;
+        var entries = new List<TransferEntry>();
+        foreach (var item in root.GetProperty("files").EnumerateArray())
+        {
+            var key = RequiredString(item, "fileName");
+            if (RequiredString(item, "bucketId") != bucketId || !key.StartsWith(prefix, StringComparison.Ordinal))
+                throw new InvalidDataException("A B2 version is outside the reviewed location.");
+            if (key == scope || RequiredString(item, "action") is not ("upload" or "hide")) continue;
+            var version = ParseObject(item);
+            entries.Add(new(version.FileId, key[scope.Length..].TrimEnd('/'), version.FileId, version.Size,
+                version.ModifiedUtc, version.Sha1, key.EndsWith('/')) { VersionLabel = version.Action == "hide" ? "Hide marker" : "File version" });
+        }
+        var nextName = root.GetProperty("nextFileName").GetString();
+        var nextId = root.GetProperty("nextFileId").GetString();
+        if ((nextName is null) != (nextId is null) || nextName is not null && !nextName.StartsWith(prefix, StringComparison.Ordinal))
+            throw new InvalidDataException("Incomplete B2 version listing.");
+        return new(entries, nextName is null ? null : JsonSerializer.Serialize(new[] { nextName, nextId }));
+    }
+
+    private async Task DeleteExactVersionAsync(CloudObject expected, CancellationToken token)
+    {
         using var json = await ApiAsync("b2_delete_file_version", new { fileName = expected.Key, fileId = expected.FileId },
             token, retryNetwork: false, retryTransient: false).ConfigureAwait(false);
         if (RequiredString(json.RootElement, "fileId") != expected.FileId || RequiredString(json.RootElement, "fileName") != expected.Key)
@@ -176,9 +251,9 @@ public sealed partial class B2CloudStore
         throw new HttpRequestException("The B2 source range could not be opened after bounded retries.");
     }
 
-    internal static string TransferSourceId(ITransferSourceFile source) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { source.Entry.Id, source.Entry.Version,
-            source.Entry.Size, source.Entry.ModifiedUtc })))).ToLowerInvariant();
+    internal static string TransferSourceId(ITransferSourceFile source) => TransferSourceId(source.Entry);
+    internal static string TransferSourceId(TransferEntry entry) => Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { entry.Id, entry.Version, entry.Size, entry.ModifiedUtc })))).ToLowerInvariant();
 
     internal async Task<TransferReceipt?> FindTransferReceiptAsync(string bucketId, string key, string operationId,
         ITransferSourceFile source, CancellationToken token)

@@ -5,18 +5,23 @@ namespace CloudInlet.Core.Connectors;
 
 public static class ConnectorTransferRoute
 {
-    /// <summary>Reject overlapping folders. Return true when discovery may safely run alongside writes.</summary>
     public static async Task<bool> CanPipelineAsync(TransferLocation source, IConnectorSession sourceSession,
-        TransferLocation destination, IConnectorSession destinationSession, CancellationToken token)
+        TransferLocation destination, IConnectorSession destinationSession, CancellationToken token) =>
+        (await InspectAsync(source, sourceSession, destination, destinationSession, token).ConfigureAwait(false)).CanPipeline;
+
+    public static async Task<(bool CanPipeline, string? NestedDestination, bool CaseSensitive)> InspectAsync(
+        TransferLocation source, IConnectorSession sourceSession, TransferLocation destination, IConnectorSession destinationSession, CancellationToken token)
     {
-        if (source.Provider != destination.Provider || source.ContainerId != destination.ContainerId) return true;
+        if (source.Provider != destination.Provider || source.ContainerId != destination.ContainerId) return (true, null, false);
         var from = await GetScopeAsync(sourceSession, source, token).ConfigureAwait(false);
         var to = await GetScopeAsync(destinationSession, destination, token).ConfigureAwait(false);
-        if (from.AccountScope.Length > 0 && to.AccountScope.Length > 0 && from.AccountScope != to.AccountScope) return true;
+        if (from.AccountScope.Length > 0 && to.AccountScope.Length > 0 && from.AccountScope != to.AccountScope) return (true, null, false);
+        var sensitive = from.CaseSensitive && to.CaseSensitive;
+        var nested = TransferValidation.NestedDestination(from.Path, to.Path, sensitive);
         if (source.FolderId.Length > 0 && source.FolderId == destination.FolderId ||
-            TransferValidation.FoldersOverlap(from.Path, to.Path, from.CaseSensitive && to.CaseSensitive))
-            throw new InvalidDataException("Choose source and destination folders that do not overlap.");
-        return from.IsFixedPrefix && to.IsFixedPrefix;
+            nested is null && TransferValidation.FoldersOverlap(from.Path, to.Path, sensitive))
+            throw new InvalidDataException("The destination cannot be the source folder or one of its parents.");
+        return (nested is null && from.IsFixedPrefix && to.IsFixedPrefix, nested, sensitive);
     }
 
     public static async Task<TransferFolderScope> GetScopeAsync(IConnectorSession session, TransferLocation location, CancellationToken token)

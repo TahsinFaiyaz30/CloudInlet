@@ -279,11 +279,11 @@ public partial class App : Microsoft.UI.Xaml.Application
                 { _updatesInitialized.TrySetResult(); MainWindow.ShowUpdateInitializationError(error.Message); }
             }
             _startupStage = "Create tray window";
-            _trayWindow = new TrayWindow(_controller, () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = QuitAsync());
+            _trayWindow = new TrayWindow(_controller, () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = RequestQuitAsync());
             _startupStage = "Register notification icon";
             var trayActions = new TrayIconActions(MainWindow.ShowWindow, () => _controller.LaunchFolder(),
                     () => { if (_controller.IsTransferPauseActive) _controller.Resume(); else _controller.Pause(); },
-                    () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = QuitAsync())
+                    () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = RequestQuitAsync())
                 {
                     Availability = () => new(_controller.Settings.IsConfigured, _controller.CanPauseTransfers,
                         _controller.IsTransferPauseActive),
@@ -294,7 +294,8 @@ public partial class App : Microsoft.UI.Xaml.Application
             _trayActions = trayActions;
             _trayIcon = new TrayIcon(WinRT.Interop.WindowNative.GetWindowHandle(MainWindow),
                 Path.Combine(AppContext.BaseDirectory, "Assets", BuildInfo.IconFileName),
-                () => { _trayContextMenu?.Hide(); _trayWindow.ShowAtTray(trayIconBounds: _trayIcon?.GetBounds()); }, MainWindow.ShowWindow, trayActions);
+                () => { _trayContextMenu?.Hide(); _trayWindow.ShowAtTray(trayIconBounds: _trayIcon?.GetBounds()); }, MainWindow.ShowWindow, trayActions,
+                (UpdateInstallation.IsPackaged ? global::Windows.ApplicationModel.Package.Current.Id.FamilyName : AppContext.BaseDirectory) + isolationSuffix);
             _trayIcon.Update(_controller.Snapshot);
             _controller.Changed += Controller_Changed;
             _ = ListenForActivationAsync();
@@ -590,6 +591,22 @@ public partial class App : Microsoft.UI.Xaml.Application
         try { await dialog.ShowAsync(); }
         catch (InvalidOperationException) { /* An existing dialog already owns the window. */ }
     }
+    private bool _confirmingQuit;
+    private async Task RequestQuitAsync()
+    {
+        if (_confirmingQuit || _exiting || MainWindow is null) return;
+        _confirmingQuit = true;
+        try
+        {
+            _trayContextMenu?.Hide();
+            _trayWindow?.AppWindow.Hide();
+            MainWindow.ShowWindow();
+            if (await MainWindow.ConfirmQuitAsync()) await QuitAsync();
+        }
+        catch (OperationCanceledException) when (_exiting) { }
+        finally { _confirmingQuit = false; }
+    }
+
     private async Task QuitAsync()
     {
         if (_exiting) return; _exiting = true;

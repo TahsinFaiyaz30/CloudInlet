@@ -461,7 +461,7 @@ public sealed class ConnectorSystemTests
         to = to with { FolderId = destinationPrefix, Path = destinationPrefix };
         if (target == original && origin.ContainerId == to.ContainerId)
         {
-            foreach (var overlap in new[] { origin, origin with { Path = "", FolderId = "" }, origin with { Path = sourcePrefix + "nested/", FolderId = "" } })
+            foreach (var overlap in new[] { origin, origin with { Path = "", FolderId = "" } })
                 await Assert.ThrowsExceptionAsync<InvalidDataException>(() => controller.StartCloudTransferAsync(origin, overlap, operation, TransferConflictPolicy.Fail, []));
             Assert.AreEqual(0, controller.CloudTransferJobs.Count);
         }
@@ -500,15 +500,47 @@ public sealed class ConnectorSystemTests
         var root = (await controller.GetTransferRootsAsync("b2", connections["origin-key"], default)).Single();
         var targetRoot = (await controller.GetTransferRootsAsync("b2", connections["receiving-key"], default)).Single();
         var destination = targetRoot with { Path = "dest/" };
-        await Assert.ThrowsExceptionAsync<InvalidDataException>(() =>
-            controller.StartCloudTransferAsync(root, destination, TransferOperation.Move, TransferConflictPolicy.Fail, []));
-        var job = await controller.StartCloudTransferAsync(root with { Path = "origin/" }, destination,
-            TransferOperation.Copy, TransferConflictPolicy.Fail, []);
+        var job = await controller.StartCloudTransferAsync(root, destination, TransferOperation.Copy, TransferConflictPolicy.Fail, []);
         await controller.WaitForCloudTransferAsync(job).WaitAsync(TimeSpan.FromSeconds(20));
         Assert.AreEqual(TransferJobState.Completed, controller.CloudTransferJobs.Single().State);
         Assert.AreEqual(restrictDestination ? 0 : 1, server.CopyCalls);
         Assert.AreEqual(restrictDestination ? 1 : 0, server.DownloadCalls);
         Assert.AreEqual(restrictDestination ? 1 : 0, server.UploadCalls);
+    }
+
+    [DataTestMethod]
+    [DataRow(false, TransferOperation.Copy)]
+    [DataRow(true, TransferOperation.Copy)]
+    [DataRow(false, TransferOperation.Move)]
+    [DataRow(true, TransferOperation.Move)]
+    public async Task BucketRootToChildUsesAFrozenInventory(bool includeDestination, TransferOperation operation)
+    {
+        var manager = Manager();
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [Pack<B2Connector>("b2")]));
+        using var server = new B2TransferEndpointTests.Server();
+        var hash = B2TransferEndpointTests.Server.Digest(8);
+        server.Seed("outside", "bucket", "report.bin", 8, hash);
+        server.Seed("inside", "bucket", "archive/existing.bin", 8, hash);
+        server.Seed("sibling", "bucket", "archive-old/file.bin", 8, hash);
+        server.Seed("empty-folder", "bucket", "empty/", 0, B2TransferEndpointTests.Server.Digest(0));
+        await using var controller = new ClientController(new ClientStorage(Path.Combine(_root, "state")), _ => Assert.Fail(), false,
+            _ => null, manager, () => new B2TransferEndpointTests.Handler(server));
+        await controller.ConnectCustomAccountAsync("b2", new Dictionary<string, string> { ["keyId"] = "key", ["applicationKey"] = "fixture" }, default);
+        var root = (await controller.GetTransferRootsAsync("b2", controller.CustomAccounts("b2").Single().Id, default)).First(r => r.ContainerId == "bucket");
+        var destination = root with { Path = "archive/", FolderId = "archive/" };
+        var id = await controller.StartCloudTransferAsync(root, destination, operation, TransferConflictPolicy.Fail, [], includeDestinationContents: includeDestination);
+        await controller.WaitForCloudTransferAsync(id).WaitAsync(TimeSpan.FromSeconds(15));
+        var names = server.Files.Values.Select(v => JsonSerializer.SerializeToElement(v).GetProperty("fileName").GetString()!).ToArray();
+        CollectionAssert.Contains(names, "archive/report.bin");
+        CollectionAssert.Contains(names, "archive/archive-old/file.bin");
+        Assert.IsTrue(server.Files.ContainsKey("inside"), "The existing destination file must retain its identity.");
+        Assert.AreEqual(TransferJobState.Completed, controller.CloudTransferJobs.Single().State);
+        Assert.AreEqual(operation == TransferOperation.Copy && includeDestination, names.Any(n => n.StartsWith("archive/archive/", StringComparison.Ordinal)));
+        Assert.IsFalse(names.Any(n => n.StartsWith("archive/archive/archive/", StringComparison.Ordinal)));
+        Assert.AreEqual(operation == TransferOperation.Copy, server.Files.ContainsKey("outside"));
+        CollectionAssert.Contains(names, "archive/empty/");
+        Assert.AreEqual(operation == TransferOperation.Copy, server.Files.ContainsKey("sibling"));
+        Assert.AreEqual(operation == TransferOperation.Copy, server.Files.ContainsKey("empty-folder"));
     }
 
     private sealed class B2AccountTransport(IReadOnlyDictionary<string, B2TransferEndpointTests.Server> accounts) : HttpMessageHandler

@@ -20,8 +20,16 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
     private readonly InfoBar _message = new() { IsClosable = false, Severity = InfoBarSeverity.Warning };
     private readonly List<CloudPurgeRule> _rules = [];
     private readonly StackPanel _ruleRows = new() { Spacing = 4 };
-    private readonly ComboBox _kind = new() { Header = "Rule type", ItemsSource = new[] { "File path", "Folder path", "File pattern", "Folder pattern", "Regular expression" }, SelectedIndex = 0 };
-    private readonly TextBox _pattern = new() { Header = "Path relative to the selected cloud folder", MaxLength = 4096 };
+    private readonly StackPanel _editor = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly TextBox _pattern = new() { MaxLength = 4096 };
+    private readonly TextBox _sample = new() { Header = "Try a file path", PlaceholderText = "Projects/example/file.txt" };
+    private readonly TextBlock _sampleResult = SourceImportDialog.Text("", true);
+    private readonly CheckBox _history = new() { Content = "Permanently remove matching previous versions and hide markers" };
+    private readonly Button _save = SourceImportDialog.ActionButton("Add rule");
+    private CloudPurgeRule? _editing;
+    private PurgeRuleKind _ruleKind;
+    private ExclusionTarget _target;
+    private bool _supportsHistory;
     private readonly TextBlock _progress = SourceImportDialog.Text("", true);
     private TransferLocation? _scope;
     private CloudPurgePreview? _preview;
@@ -36,16 +44,19 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
         _picker = new(controller, owner, "Cloud location", _lifetime.Token, Buttons, ShowError, _ => { },
             () => ConnectorCapabilities.None, cloudOnly: true, purge: true);
         Title = "Purge cloud files"; CloseButtonText = "Close"; DefaultButton = ContentDialogButton.Close;
-        var content = new StackPanel { Spacing = 12, MaxWidth = 600 };
+        SourceImportDialog.ConfigureLayout(this, 900);
+        var content = new StackPanel { Spacing = 16 };
         _interaction.Content = _body;
         content.Children.Add(_interaction); content.Children.Add(_message); content.Children.Add(_progress);
-        Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 480 };
-        _kind.SelectionChanged += (_, _) => _pattern.Header = _kind.SelectedIndex switch
-        {
-            0 or 1 => "Path relative to the selected cloud folder",
-            4 => "Regular expression for file paths", _ => "Wildcard pattern (*, ?, **)"
-        };
+        Content = SourceImportDialog.ScrollContent(content, 660, 820);
+        _editor.Children.Add(_pattern); _editor.Children.Add(_sample); _editor.Children.Add(_sampleResult);
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var cancel = SourceImportDialog.ActionButton("Cancel edit");
+        cancel.Click += (_, _) => CloseEditor();
+        _save.Click += (_, _) => SaveEdit();
+        controls.Children.Add(_save); controls.Children.Add(cancel); _editor.Children.Add(controls);
+        _sample.TextChanged += (_, _) => UpdateExample();
+        _pattern.TextChanged += (_, _) => UpdateExample();
         PrimaryButtonClick += PrimaryClick;
         SecondaryButtonClick += (_, args) =>
         {
@@ -74,7 +85,7 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
         SecondaryButtonText = _step is Step.Rules or Step.Review ? "Back" : "";
         IsSecondaryButtonEnabled = !_busy;
         IsPrimaryButtonEnabled = !_busy && (_step switch { Step.Account => !_picker.IsWorking && _picker.Location is not null,
-            Step.Rules => _rules.Count > 0 && string.IsNullOrWhiteSpace(_pattern.Text), Step.Review => _preview?.Count > 0, _ => false });
+            Step.Rules => _rules.Count > 0 && _editor.Visibility != Visibility.Visible, Step.Review => _preview?.Count > 0, _ => false });
     }
     private void ShowError(Exception e)
     {
@@ -93,14 +104,16 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
                 if (_scope != scope)
                 {
                     var rules = _controller.LoadPurgeRules(scope);
-                    _scope = scope; _rules.Clear(); _rules.AddRange(rules); _pattern.Text = "";
+                    _supportsHistory = await _controller.SupportsVersionPurgeAsync(scope, _lifetime.Token);
+                    if (_closed) return;
+                    _scope = scope; _rules.Clear(); _rules.AddRange(rules); CloseEditor(); _history.IsChecked = false;
                 }
                 Rules();
             }
             else if (_step == Step.Rules && _scope is not null)
             {
                 _progress.Text = "Finding matching cloud files…";
-                _preview = await _controller.PreviewPurgeAsync(_scope, _rules.ToArray(), _lifetime.Token);
+                _preview = await _controller.PreviewPurgeAsync(_scope, _rules.ToArray(), _lifetime.Token, _history.IsChecked == true);
                 if (!_closed) { _offset = 0; Review(); }
             }
             else if (_step == Step.Review && _preview is { Count: > 0 } preview)
@@ -128,9 +141,22 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
         StartStep(Step.Rules);
         _body.Children.Add(SourceImportDialog.Heading("Matching rules"));
         _body.Children.Add(SourceImportDialog.Text(_scope!.DisplayName + " · /" + _scope.Path.Trim('/'), true));
-        var suggestions = new MenuFlyout();
+        var menu = new MenuFlyout();
+        AddAction(menu, "File path", () => BeginEdit(PurgeRuleKind.Exact, ExclusionTarget.Files));
+        AddAction(menu, "Folder path", () => BeginEdit(PurgeRuleKind.Exact, ExclusionTarget.Folders));
+        AddAction(menu, "File type", () => BeginEdit(PurgeRuleKind.Glob, ExclusionTarget.Files, initial: "**/*.tmp"));
+        AddAction(menu, "Name or file pattern", () => BeginEdit(PurgeRuleKind.Glob, ExclusionTarget.Files));
+        AddAction(menu, "Folder pattern", () => BeginEdit(PurgeRuleKind.Glob, ExclusionTarget.Folders));
+        AddAction(menu, "Regular expression", () => BeginEdit(PurgeRuleKind.Regex, ExclusionTarget.Files));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var presets = new MenuFlyoutSubItem { Text = "Suggestions" };
         foreach (var item in RuleSuggestions.All)
-            AddAction(suggestions, item.Label + "  ·  " + item.Rule.Pattern, () => AddRules([CloudPurgeRule.FromGuided(item.Rule)]));
+        {
+            var suggestion = new MenuFlyoutItem { Text = item.Label + "  ·  " + item.Rule.Pattern };
+            suggestion.Click += (_, _) => AddRules([CloudPurgeRule.FromGuided(item.Rule)]);
+            presets.Items.Add(suggestion);
+        }
+        menu.Items.Add(presets);
         var import = new MenuFlyout();
         AddAction(import, "Rules for all backup folders", () => Import(null));
         var settings = _controller.Settings;
@@ -139,27 +165,48 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
                 settings.GuidedExclusions.Any(r => r.Enabled && string.Equals(r.RootPath, root, StringComparison.OrdinalIgnoreCase)))
                 AddAction(import, "Include rules from " + root, () => Import(root));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var presets = SourceImportDialog.ActionButton("Suggestions"); presets.Flyout = suggestions; actions.Children.Add(presets);
+        var add = SourceImportDialog.ActionButton("Add rule");
+        add.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"];
+        add.Flyout = menu; actions.Children.Add(add);
         var load = SourceImportDialog.ActionButton("Import from exclusions"); load.Flyout = import; actions.Children.Add(load);
         _body.Children.Add(actions);
-        _body.Children.Add(_kind); _body.Children.Add(_pattern);
-        _pattern.TextChanged -= PatternChanged; _pattern.TextChanged += PatternChanged;
-        var add = SourceImportDialog.ActionButton("Add rule");
-        add.Click += (_, _) =>
-        {
-            try
-            {
-                var kind = _kind.SelectedIndex;
-                var rule = new CloudPurgeRule(kind switch { 0 or 1 => PurgeRuleKind.Exact, 4 => PurgeRuleKind.Regex, _ => PurgeRuleKind.Glob },
-                    _pattern.Text.Trim(), kind is 1 or 3 ? ExclusionTarget.Folders : ExclusionTarget.Files);
-                rule.Compile();
-                if (AddRules([rule])) _pattern.Text = "";
-            }
-            catch (Exception error) { ShowError(error); }
-        };
-        _body.Children.Add(add); _body.Children.Add(_ruleRows); RenderRules();
+        _body.Children.Add(_editor); _body.Children.Add(_ruleRows);
+        if (_supportsHistory) _body.Children.Add(_history);
+        RenderRules();
     }
-    private void PatternChanged(object sender, TextChangedEventArgs args) => Buttons();
+
+    private void BeginEdit(PurgeRuleKind kind, ExclusionTarget target, CloudPurgeRule? existing = null, string initial = "")
+    {
+        _editing = existing; _ruleKind = kind; _target = target;
+        _pattern.Header = kind switch
+        {
+            PurgeRuleKind.Exact => target == ExclusionTarget.Folders ? "Folder path" : "File path",
+            PurgeRuleKind.Regex => "Regular expression", _ => "Wildcard pattern"
+        };
+        _save.Content = existing is null ? "Add rule" : "Save changes";
+        _editor.Visibility = Visibility.Visible;
+        _pattern.Text = existing?.Pattern ?? initial; _sample.Text = "";
+        _pattern.Focus(FocusState.Programmatic); Buttons();
+    }
+    private CloudPurgeRule DraftRule() => new(_ruleKind, _pattern.Text.Trim(), _target, _editing?.RelativeDirectory);
+    private void UpdateExample()
+    {
+        try { _sampleResult.Text = string.IsNullOrWhiteSpace(_sample.Text) ? "" :
+            DraftRule().Compile()(_sample.Text.Trim(), false) ? "This file matches." : "This file does not match."; }
+        catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException) { _sampleResult.Text = error.Message; }
+    }
+    private void CloseEditor() { _editor.Visibility = Visibility.Collapsed; _editing = null; _pattern.Text = ""; Buttons(); }
+    private void SaveEdit()
+    {
+        try
+        {
+            var rule = DraftRule(); rule.Compile();
+            var next = _rules.Where(r => r != _editing).Append(rule).Distinct().ToArray();
+            _controller.SavePurgeRules(_scope!, next); _rules.Clear(); _rules.AddRange(next);
+            CloseEditor(); _message.IsOpen = false; RenderRules();
+        }
+        catch (Exception error) { ShowError(error); }
+    }
     private void Import(string? root)
     {
         var rules = CloudPurgeRule.FromExclusions(_controller.Settings, root);
@@ -181,6 +228,7 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
     private void RenderRules()
     {
         _ruleRows.Children.Clear();
+        if (_rules.Count == 0) _ruleRows.Children.Add(SourceImportDialog.Text("Add a rule or import your backup exclusions to preview matching cloud files.", true));
         foreach (var rule in _rules)
         {
             var line = new Grid { ColumnSpacing = 10 };
@@ -193,7 +241,12 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
                 try { _controller.SavePurgeRules(_scope!, _rules.Where(r => r != rule).ToArray()); _rules.Remove(rule); RenderRules(); }
                 catch (Exception error) { ShowError(error); }
             };
-            Grid.SetColumn(remove, 1); line.Children.Add(remove); _ruleRows.Children.Add(line);
+            var edit = SourceImportDialog.ActionButton("Edit");
+            AutomationProperties.SetName(edit, "Edit " + label);
+            edit.Click += (_, _) => BeginEdit(rule.Kind, rule.Target, rule);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            actions.Children.Add(edit); actions.Children.Add(remove);
+            Grid.SetColumn(actions, 1); line.Children.Add(actions); _ruleRows.Children.Add(SourceImportDialog.Surface(line));
         }
         Buttons();
     }
@@ -203,13 +256,15 @@ internal sealed class CloudPurgeDialog : ContentDialog, IDisposable
         var scan = _preview!;
         _body.Children.Add(SourceImportDialog.Heading($"{scan.Count:N0} matching cloud items · {scan.Bytes:N0} bytes"));
         _body.Children.Add(SourceImportDialog.Text(scan.Location.DisplayName + " · /" + scan.Location.Path.Trim('/'), true));
+        if (scan.IncludesVersions) _body.Children.Add(SourceImportDialog.Text("Confirmed versions will be permanently deleted, including matching recovery history.", true));
         if (scan.Count > 0)
             _body.Children.Add(SourceImportDialog.Text("Deletion affects these cloud versions. Other apps that sync this location may reflect those deletions.", true));
         if (scan.Protected > 0)
             _body.Children.Add(SourceImportDialog.Text($"{scan.Protected:N0} additional matches are protected by active CloudInlet folder backups.", true));
         if (scan.Count == 0) { Buttons(); return; }
         var page = scan.Page(_offset);
-        var list = new ListView { MaxHeight = 230, ItemsSource = page.Select(e => e.RelativePath + (e.IsFolder ? "/" : "")).ToArray(),
+        var list = new ListView { MaxHeight = 230, ItemsSource = page.Select(e => e.RelativePath + (e.IsFolder ? "/" : "") +
+                (scan.IncludesVersions ? $"  ·  {e.VersionLabel}  ·  {e.Version}" : "")).ToArray(),
             SelectionMode = ListViewSelectionMode.None };
         AutomationProperties.SetName(list, "Cloud items to delete"); _body.Children.Add(list);
         if (scan.Count > page.Count)

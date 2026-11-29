@@ -54,6 +54,13 @@ public interface IConnectorPurgeEndpoint
     Task PurgeAsync(TransferEntry reviewed, CancellationToken token);
 }
 
+/// <summary>Opt-in permanent removal. List immutable versions newest first per path. Delete only the reviewed version without revealing an older one.</summary>
+public interface IConnectorVersionPurgeEndpoint
+{
+    Task<TransferDiscoveryPage> DiscoverVersionsAsync(string? cursor, CancellationToken token);
+    Task PurgeVersionAsync(TransferEntry reviewed, CancellationToken token);
+}
+
 /// <summary>A component exports a contract agreed with its dependent. Components have no accounts or transfer endpoints.</summary>
 public interface IConnectorComponent { }
 

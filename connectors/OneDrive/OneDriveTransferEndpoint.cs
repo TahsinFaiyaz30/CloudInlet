@@ -9,7 +9,7 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Core.OneDrive;
 
 /// <summary>Replayable Graph source/destination adapter. Only metadata, sessions and receipts are durable.</summary>
-public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Connectors.IConnectorPurgeEndpoint
+public sealed class OneDriveTransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint
 {
     public const int FragmentBytes = 5 * 1024 * 1024; // 16 * 320 KiB; below Graph's 60 MiB fragment maximum.
     public const int SmallFileBytes = 1024 * 1024;
@@ -40,7 +40,10 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Con
     public Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default) =>
         DiscoverAsync(cursor, Array.Empty<string>(), cancellationToken);
 
-    public async Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default)
+    public Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default) =>
+        DiscoverAsync(cursor, exclusions, null, cancellationToken);
+
+    public async Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, string? skippedSubtree, CancellationToken cancellationToken)
     {
         var state = cursor is null ? new(Location.ContainerId, Location.FolderId, new(Location.FolderId, ""), null, [])
             : JsonSerializer.Deserialize<DiscoveryCursor>(cursor) ?? throw new InvalidDataException("The saved OneDrive discovery cursor is invalid.");
@@ -65,6 +68,8 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Con
         {
             ValidateName(item.Name);
             var path = Join(state.Current.Path, item.Name);
+            if (skippedSubtree is not null && (path.Equals(skippedSubtree, StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(skippedSubtree + "/", StringComparison.OrdinalIgnoreCase))) continue;
             if (CloudInlet.Core.Sync.ConnectorPaths.IsExcluded(path, exclusions)) continue;
             entries.Add(new(item.Id, path, item.ETag, item.IsFolder ? 0 : item.Size, item.ModifiedUtc, item.Sha1, item.IsFolder));
             if (item.IsFolder && !state.Pending.Any(folder => folder.Id == item.Id)) state.Pending.Add(new(item.Id, path));
@@ -440,6 +445,19 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Con
         await _client.DeleteUnchangedAsync(Location.ContainerId, ToItem(reviewed), token);
     }
 
+    public async Task<bool> RemoveMovedFolderAsync(TransferEntry folder, CancellationToken token)
+    {
+        var current = await _client.GetByPathAsync(Location.ContainerId, Location.FolderId, folder.RelativePath, token);
+        if (current is null) return true;
+        if (!current.IsFolder || current.Id != folder.Id || string.IsNullOrEmpty(current.CTag)) return false;
+        var children = await _client.ListChildrenPageAsync(Location.ContainerId, current.Id, null, token);
+        if (children.Items.Count != 0 || children.NextLink is not null) return false;
+        // A folder eTag can remain unchanged when children arrive. Graph accepts a content tag
+        // as the deletion precondition on drives that expose one.
+        await _client.DeleteIfTagMatchesAsync(Location.ContainerId, current.Id, current.CTag, token);
+        return true;
+    }
+
     public async Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default)
     {
         if (entry.IsFolder) return; // Never recursively delete a source tree after moving only selected files.
@@ -486,17 +504,31 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint, CloudInlet.Con
         data["itemVersion"] = item.ETag;
         await save(new("onedrive", "", item.Size, new Dictionary<string, string>(data)), CancellationToken.None);
     }
-    private void ValidateCheckpoint(TransferUploadRequest request, ITransferSourceFile source, TransferCheckpoint checkpoint)
+    private void ValidateCheckpoint(TransferUploadRequest request, ITransferSourceFile source, TransferCheckpoint checkpoint) =>
+        ValidateCheckpoint(request, source.Entry, checkpoint);
+
+    public async Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token)
+    {
+        ValidateCheckpoint(request, entry, checkpoint);
+        if (Data(checkpoint, "itemId") is not null) return;
+        if (checkpoint.SessionId.Length > 0) await _client.CancelUploadSessionAsync(checkpoint.SessionId, token);
+        if (Data(checkpoint, "reservationState") != "owned") return;
+        var item = await _client.GetByPathAsync(Location.ContainerId, Location.FolderId, Data(checkpoint, "target")!, token);
+        if (item is { Size: 0, IsFolder: false } && item.Id == Data(checkpoint, "beforeId") && item.ETag == Data(checkpoint, "beforeVersion"))
+            await _client.DeleteUnchangedAsync(Location.ContainerId, item, token);
+    }
+
+    private void ValidateCheckpoint(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint)
     {
         if (checkpoint.Provider != "onedrive" || Data(checkpoint, "drive") != Location.ContainerId || Data(checkpoint, "folder") != Location.FolderId ||
-            Data(checkpoint, "operation") != request.OperationId || Data(checkpoint, "sourceId") != source.Entry.Id ||
-            Data(checkpoint, "sourceVersion") != source.Entry.Version || Data(checkpoint, "sourceSize") != source.Entry.Size.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            Data(checkpoint, "operation") != request.OperationId || Data(checkpoint, "sourceId") != entry.Id ||
+            Data(checkpoint, "sourceVersion") != entry.Version || Data(checkpoint, "sourceSize") != entry.Size.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
             string.IsNullOrEmpty(Data(checkpoint, "target")) || !IsCheckpointTarget(request, Data(checkpoint, "target")!))
             throw new InvalidDataException("The saved OneDrive upload session does not match its reviewed source and destination.");
-        if (checkpoint.AcknowledgedBytes < 0 || checkpoint.AcknowledgedBytes > source.Entry.Size ||
+        if (checkpoint.AcknowledgedBytes < 0 || checkpoint.AcknowledgedBytes > entry.Size ||
             (Data(checkpoint, "itemId") is not null && string.IsNullOrEmpty(Data(checkpoint, "itemVersion"))) ||
             Data(checkpoint, "reservationState") is { } reservation &&
-                (source.Entry.IsFolder || source.Entry.Size <= SmallFileBytes || reservation is not ("creating" or "owned") ||
+                (entry.IsFolder || entry.Size <= SmallFileBytes || reservation is not ("creating" or "owned") ||
                     reservation == "owned" && (string.IsNullOrEmpty(Data(checkpoint, "beforeId")) || string.IsNullOrEmpty(Data(checkpoint, "beforeVersion"))) ||
                     reservation == "creating" && (checkpoint.AcknowledgedBytes != 0 || checkpoint.SessionId.Length != 0 ||
                         Data(checkpoint, "beforeId") is not null || Data(checkpoint, "beforeVersion") is not null)))

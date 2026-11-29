@@ -1078,6 +1078,38 @@ public sealed class B2TransferEndpointTests
         Assert.AreEqual(large.Entry.Size, saved!.AcknowledgedBytes);
     }
 
+    [TestMethod]
+    public async Task HistoryPurgeRemovesReviewedVersionsOldestFirstAndKeepsNewArrivals()
+    {
+        using var server = new Server();
+        const string key = "dest/junk.bin";
+        void Add(string id, long timestamp, string action) => server.Files[id] = new
+        {
+            bucketId = "bucket", fileId = id, fileName = key, action, uploadTimestamp = timestamp,
+            contentLength = 0, contentSha1 = "none", fileInfo = new { }
+        };
+        Add("old", 1000, "upload"); Add("hidden", 2000, "hide");
+        server.VersionListOverride = body =>
+        {
+            var versions = server.Files.Values.Select(x => JsonSerializer.SerializeToElement(x))
+                .OrderByDescending(x => x.GetProperty("uploadTimestamp").GetInt64()).AsEnumerable();
+            if (body.TryGetProperty("startFileId", out var start) && start.ValueKind == JsonValueKind.String)
+                versions = versions.SkipWhile(x => x.GetProperty("fileId").GetString() != start.GetString());
+            var page = versions.Take(body.GetProperty("maxFileCount").GetInt32()).ToArray();
+            return Json(new { files = page, nextFileName = (string?)null, nextFileId = (string?)null });
+        };
+        using var store = await ConnectAsync(server);
+        var endpoint = new B2TransferEndpoint(store, Location);
+        using var preview = await CloudPurgePreview.CreateAsync(endpoint,
+            [new(PurgeRuleKind.Exact, "junk.bin", ExclusionTarget.Files)], _ => false, default, includeVersions: true);
+        CollectionAssert.AreEqual(new[] { "old", "hidden" }, preview.Page(0).Select(e => e.Id).ToArray());
+        await Assert.ThrowsExceptionAsync<IOException>(() => endpoint.PurgeVersionAsync(preview.Page(1).Single(), default));
+        Add("arrived", 3000, "upload");
+        var result = await preview.ExecuteAsync(endpoint, _ => false, null, default);
+        Assert.AreEqual(2L, result.Removed, result.FirstIssue);
+        CollectionAssert.AreEquivalent(new[] { "arrived" }, server.Files.Keys.ToArray());
+    }
+
     private static async Task<B2CloudStore> ConnectAsync(Server server)
     {
         var store = new B2CloudStore(new Handler(server));
@@ -1319,7 +1351,7 @@ public sealed class B2TransferEndpointTests
         public string RejectSmallCode = "service_unavailable";
         public bool BreakErrorBody, MalformedErrorBody, NonObjectErrorBody, RejectOnlyOnce, MalformedSmallAcknowledgment,
             BreakSmallAcknowledgmentBody, NonObjectSmallAcknowledgment;
-        public Func<JsonElement, HttpResponseMessage>? ListOverride;
+        public Func<JsonElement, HttpResponseMessage>? ListOverride, VersionListOverride;
         public HttpRequestException? SmallTransportFailure;
         public Action? UploadUrlObserver;
         public Func<Task>? BeforePayloadCopy;
@@ -1430,6 +1462,7 @@ public sealed class B2TransferEndpointTests
                     return Json(new { files = listed.Take(body.GetProperty("maxFileCount").GetInt32()).ToArray(), nextFileName = (string?)null });
                 case "b2_list_file_versions":
                     Interlocked.Increment(ref VersionListCalls);
+                    if (VersionListOverride is not null) return VersionListOverride(body);
                     var starts = IncludeStartsInVersionListing ? _starts.Select(s => (object)new { accountId = "account", bucketId = "bucket", fileId = s.Key,
                         fileName = s.Value.Key, action = "start", contentLength = 0, contentSha1 = "none", uploadTimestamp = 0, fileInfo = s.Value.Info }).ToArray() : [];
                     var versions = Files.Values.Concat(starts).Select(f => JsonSerializer.SerializeToElement(f)).Where(f =>

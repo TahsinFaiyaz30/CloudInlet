@@ -59,6 +59,26 @@ public sealed class FolderSyncTests
     }
 
     [TestMethod]
+    public async Task DeletedLocalTreeIsRetriedWhenTheCloudStillListsIt()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Desktop/old"));
+        File.WriteAllText(h.Path("Desktop/old/file.txt"), "fixture");
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("Desktop/old"), true);
+        h.Cloud.IgnoreHide = true;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.IsTrue(h.Manifest.ReadAll().ContainsKey("Desktop/old/file.txt"));
+        h.Cloud.IgnoreHide = false;
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.IsFalse(h.Cloud.Keys.Any(k => k.StartsWith("CloudInlet/Desktop/old/", StringComparison.Ordinal)));
+        Assert.IsFalse(Directory.Exists(h.Path("Desktop/old")));
+        Assert.IsTrue(h.Cloud.VersionKeys.Contains("CloudInlet/Desktop/old/file.txt"));
+    }
+
+    [TestMethod]
     public async Task RemoteDeletionRemovesOnlyEmptyNestedDirectories()
     {
         await using var h = new Harness();
@@ -206,6 +226,7 @@ public sealed class FolderSyncTests
 
     private sealed class MarkerCloud : ICloudStore
     {
+        public bool IgnoreHide;
         private readonly object _gate = new();
         private readonly Dictionary<string, (CloudObject File, byte[] Bytes)> _latest = new(StringComparer.Ordinal);
         private readonly HashSet<string> _versionKeys = new(StringComparer.Ordinal);
@@ -245,7 +266,7 @@ public sealed class FolderSyncTests
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length - offset)), cancellationToken);
         }
         public Task HideAsync(string bucket, string key, CancellationToken ct = default)
-        { lock (_gate) { Hidden.Add(key); _latest.Remove(key); } return Task.CompletedTask; }
+        { lock (_gate) { Hidden.Add(key); if (!IgnoreHide) _latest.Remove(key); } return Task.CompletedTask; }
         public Task<CloudAccount> ConnectAsync(B2Credentials credentials, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<CloudBucket>> ListBucketsAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<CloudObject>> VersionsAsync(string bucket, string key, CancellationToken ct = default) => throw new NotSupportedException();

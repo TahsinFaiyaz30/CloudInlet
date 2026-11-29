@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "sdk": {
-    "min": "1.1.0",
+    "min": "1.2.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Copy or move between B2 folders, bucket roots and accounts. Eligible transfers run on B2, including resumable large files. Connect additional transfer accounts and purge reviewed junk file versions.",
+  "releaseNotes": "Cancels unfinished multipart uploads, verifies removal from current backups, moves folder markers and supports reviewed cleanup of older versions and hide markers.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

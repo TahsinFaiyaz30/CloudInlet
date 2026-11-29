@@ -11,7 +11,10 @@ public enum TransferItemState { Queued, Transferring, Verifying, Verified, Delet
 
 /// <summary>Saved source identity and version. RelativePath is relative to the selected folder.</summary>
 public sealed record TransferEntry(string Id, string RelativePath, string Version, long Size,
-    DateTimeOffset ModifiedUtc, string? Sha1 = null, bool IsFolder = false);
+    DateTimeOffset ModifiedUtc, string? Sha1 = null, bool IsFolder = false)
+{
+    public string? VersionLabel { get; init; }
+}
 public sealed record TransferDiscoveryPage(IReadOnlyList<TransferEntry> Entries, string? NextCursor);
 public sealed record TransferFolder(string Id, string Name, string Path);
 public sealed record TransferFolderPage(IReadOnlyList<TransferFolder> Folders, string? NextCursor);
@@ -46,6 +49,9 @@ public interface ITransferEndpoint
     Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default);
     Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default) =>
         DiscoverAsync(cursor, cancellationToken);
+    /// <summary>The destination subtree can be skipped during traversal. The host also filters every returned entry.</summary>
+    Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, string? skippedSubtree, CancellationToken token) =>
+        DiscoverAsync(cursor, exclusions, token);
     ITransferSourceFile OpenSource(TransferEntry entry);
     Task<TransferReceipt?> ReconcileAsync(TransferUploadRequest request, ITransferSourceFile source,
         TransferCheckpoint? checkpoint, CancellationToken cancellationToken = default);
@@ -60,9 +66,17 @@ public interface ITransferEndpoint
         await VerifyAsync(receipt, source, cancellationToken).ConfigureAwait(false);
         return receipt;
     }
+    /// <summary>Discard only this operation's unfinished destination upload. Completed files must be retained.</summary>
+    Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token) => Task.CompletedTask;
     Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default);
     /// <summary>Reconciles an interrupted exact-version deletion; absence must never refer to a replacement at the same path.</summary>
     Task<bool> IsSourceDeletedAsync(TransferEntry entry, CancellationToken cancellationToken = default) => Task.FromResult(false);
+}
+
+/// <summary>Remove an empty, verified cloud source folder without recursively deleting unrelated contents.</summary>
+public interface ITransferFolderCleanup
+{
+    Task<bool> RemoveMovedFolderAsync(TransferEntry folder, CancellationToken token);
 }
 
 public sealed class TransferConflictException(string message) : IOException(message);

@@ -440,6 +440,21 @@ public sealed partial class B2CloudStore : ICloudStore
         using var _ = await ApiAsync("b2_hide_file", new { bucketId, fileName = key }, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
+    {
+        var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
+        if (current is null) return;
+        if (current.FileId != expected.FileId) throw new IOException("The B2 version changed before deletion. Review it again.");
+        ValidateAccess(bucketId, expected.Key, "writeFiles");
+        using var reply = await ApiAsync("b2_hide_file", new { bucketId, fileName = expected.Key }, token,
+            retryNetwork: false, retryTransient: false).ConfigureAwait(false);
+        if (RequiredString(reply.RootElement, "fileName") != expected.Key || RequiredString(reply.RootElement, "action") != "hide" ||
+            RequiredString(reply.RootElement, "bucketId") != bucketId)
+            throw new InvalidDataException("Backblaze did not confirm hiding the reviewed name.");
+        if (await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false) is not null)
+            throw new IOException("The file is still visible in B2. Deletion could not be confirmed.");
+    }
+
     public async Task<IReadOnlyList<CloudObject>> VersionsAsync(string bucketId, string key, CancellationToken cancellationToken = default)
     {
         ValidateAccess(bucketId, key, "listFiles");

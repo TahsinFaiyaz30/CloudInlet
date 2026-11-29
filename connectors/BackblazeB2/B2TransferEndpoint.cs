@@ -3,7 +3,7 @@ using CloudInlet.Core.B2;
 namespace CloudInlet.Core.Transfers;
 
 /// <summary>B2 Native API adapter. All file payloads remain in bounded RAM and HTTPS streams.</summary>
-public sealed class B2TransferEndpoint : ITransferEndpoint, CloudInlet.Connectors.IConnectorPurgeEndpoint
+public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint, CloudInlet.Connectors.IConnectorVersionPurgeEndpoint
 {
     private readonly B2CloudStore _store;
     private readonly string _prefix;
@@ -153,10 +153,32 @@ public sealed class B2TransferEndpoint : ITransferEndpoint, CloudInlet.Connector
         return receipt with { Sha1 = hash };
     }
     public Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default) =>
-        _store.DeleteTransferSourceAsync(Location.ContainerId, ToObject(entry), cancellationToken);
+        _store.PurgeCurrentAsync(Location.ContainerId, ToObject(entry), cancellationToken);
+    public async Task<bool> RemoveMovedFolderAsync(TransferEntry folder, CancellationToken token)
+    {
+        var marker = ToObject(folder);
+        var current = await _store.FindTransferCurrentAsync(Location.ContainerId, marker.Key, token);
+        if (current is null) return true;
+        if (current.FileId != marker.FileId) return false;
+        await _store.PurgeCurrentAsync(Location.ContainerId, marker, token);
+        return true;
+    }
+    public Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token)
+    {
+        if (checkpoint.Data?.GetValueOrDefault("kind") != "large") return Task.CompletedTask;
+        _ = CheckpointKey(request, checkpoint);
+        if (checkpoint.Data.GetValueOrDefault("operation_id") != request.OperationId ||
+            checkpoint.Data.GetValueOrDefault("source_id") != B2CloudStore.TransferSourceId(entry))
+            throw new InvalidDataException("The unfinished B2 upload belongs to a different transfer.");
+        return _store.CancelTransferUploadAsync(Location.ContainerId, checkpoint, token);
+    }
     public bool SupportsFolderMarkers => true;
     public Task PurgeAsync(TransferEntry reviewed, CancellationToken token) =>
-        _store.DeleteTransferSourceAsync(Location.ContainerId, ToObject(reviewed), token);
+        _store.PurgeCurrentAsync(Location.ContainerId, ToObject(reviewed), token);
+    public Task<TransferDiscoveryPage> DiscoverVersionsAsync(string? cursor, CancellationToken token) =>
+        _store.ListPurgeVersionsAsync(Location.ContainerId, _prefix, cursor, token);
+    public Task PurgeVersionAsync(TransferEntry reviewed, CancellationToken token) =>
+        _store.PurgeOldestAsync(Location.ContainerId, ToObject(reviewed), token);
     public Task<bool> IsSourceDeletedAsync(TransferEntry entry, CancellationToken cancellationToken = default) =>
         _store.IsTransferSourceDeletedAsync(Location.ContainerId, ToObject(entry), cancellationToken);
 

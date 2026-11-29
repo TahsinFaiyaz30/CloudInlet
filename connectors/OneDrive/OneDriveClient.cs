@@ -190,10 +190,15 @@ public sealed partial class OneDriveClient
     public async Task DeleteUnchangedAsync(string driveId, OneDriveItem saved, CancellationToken cancellationToken = default)
     {
         await ValidateAsync(driveId, saved, cancellationToken);
+        await DeleteIfTagMatchesAsync(driveId, saved.Id, saved.ETag, cancellationToken);
+    }
+
+    internal async Task DeleteIfTagMatchesAsync(string driveId, string itemId, string tag, CancellationToken cancellationToken)
+    {
         using var result = await SendGraphAsync(() =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Delete, GraphUri($"drives/{Segment(driveId)}/items/{Segment(saved.Id)}"));
-            request.Headers.TryAddWithoutValidation("If-Match", saved.ETag);
+            var request = new HttpRequestMessage(HttpMethod.Delete, GraphUri($"drives/{Segment(driveId)}/items/{Segment(itemId)}"));
+            request.Headers.TryAddWithoutValidation("If-Match", tag);
             return request;
         }, cancellationToken);
         if (result.StatusCode == HttpStatusCode.PreconditionFailed)
@@ -238,7 +243,7 @@ public sealed partial class OneDriveClient
         }
     }
 
-    /// <summary>Explicit provider-session cleanup. Normal pause/cancel retains the session for recovery.</summary>
+    /// <summary>Explicit provider-session cleanup. Pausing retains the session for recovery.</summary>
     public async Task CancelUploadSessionAsync(string uploadUrl, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Delete, SecureContentUri(uploadUrl));

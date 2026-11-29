@@ -56,6 +56,28 @@ public sealed class ClientStorageTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [TestMethod]
+    public void CancellingRemovesOnlyThatTransfersHistoryFromBothLogGenerations()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "activity.jsonl");
+            var target = new ActivityEvent(DateTimeOffset.UtcNow, ActivityKind.Error, "shared.txt", "Retry") { TransferJobId = "cancelled-job" };
+            var keep = target with { TransferJobId = "other-job", Kind = ActivityKind.Download, Message = "Verified" };
+            var lines = new[] { JsonSerializer.Serialize(target), JsonSerializer.Serialize(keep) };
+            File.WriteAllLines(path, lines);
+            File.WriteAllLines(path + ".previous", lines);
+            var storage = new ClientStorage(directory);
+            storage.ForgetTransferActivity(target.TransferJobId!);
+            CollectionAssert.AreEqual(new[] { keep }, storage.Activity.ToArray());
+            CollectionAssert.AreEqual(new[] { keep }, new ClientStorage(directory).Activity.ToArray());
+            foreach (var file in new[] { path, path + ".previous" })
+                CollectionAssert.AreEqual(new[] { JsonSerializer.Serialize(keep) }, File.ReadAllLines(file));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     private static string NewDirectory()
     {
         var directory = Path.Combine(Path.GetTempPath(), "CloudInlet.StorageTests", Guid.NewGuid().ToString("N"));

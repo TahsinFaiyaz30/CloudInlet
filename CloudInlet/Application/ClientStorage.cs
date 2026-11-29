@@ -147,6 +147,32 @@ public sealed partial class ClientStorage
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
     public IReadOnlyList<ActivityEvent> Activity { get { lock (_logGate) return _activity.AsEnumerable().Reverse().ToArray(); } }
+    internal void ForgetTransferActivity(string jobId)
+    {
+        lock (_logGate)
+        {
+            foreach (var path in new[] { DiagnosticsPath, DiagnosticsPath + ".previous" })
+            {
+                if (!File.Exists(path)) continue;
+                var lines = File.ReadAllLines(path);
+                bool Keep(string line)
+                {
+                    if (!line.Contains(jobId, StringComparison.Ordinal)) return true;
+                    try { return JsonSerializer.Deserialize<ActivityEvent>(line)?.TransferJobId != jobId; }
+                    catch (JsonException) { return true; }
+                }
+                var retained = lines.Where(Keep).ToArray();
+                if (retained.Length == lines.Length) continue;
+                var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try { File.WriteAllLines(temporary, retained, Encoding.UTF8); File.Replace(temporary, path, null); }
+                finally { File.Delete(temporary); }
+            }
+            _activity.RemoveAll(e => e.TransferJobId == jobId);
+            foreach (var key in _lastErrors.Where(e => e.Value.TransferJobId == jobId).Select(e => e.Key).ToArray())
+                _lastErrors.Remove(key);
+        }
+    }
+
     public bool Log(ActivityEvent value)
     {
         lock (_logGate)
