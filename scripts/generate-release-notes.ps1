@@ -77,8 +77,7 @@ foreach ($link in @($notes.validation.links)) {
 }
 if ($null -ne $notes.storeStatus) { Assert-Text $notes.storeStatus 'Store status' }
 $storeText = "Version $Version`r`n`r`n$($notes.summary.Trim())"
-$storeLink = "`r`n`r`nFull changelog: $repositoryUrl/releases/tag/v$Version"
-if ($storeText.Length + $storeLink.Length -gt 1500) { throw 'Shorten the curated summary to fit the 1,500-character Microsoft Store listing.' }
+if ($storeText.Length -gt 1500) { throw 'Shorten the curated summary to fit the 1,500-character Microsoft Store listing.' }
 if ($ValidateOnly) {
     Write-Output "Validated curated release notes for $Version."
     return
@@ -90,10 +89,10 @@ if ($StoreListing) {
         if ($category.collapsed) { continue }
         foreach ($item in $category.items) {
             $bullet = "`r`n• $($item.text.Trim())"
-            if ($storeText.Length + $bullet.Length + $storeLink.Length -le 1500) { $storeText += $bullet }
+            if ($storeText.Length + $bullet.Length -le 1500) { $storeText += $bullet }
         }
     }
-    return $storeText + $storeLink
+    return $storeText
 }
 if (!$AssetDirectory -or !$OutputPath) { throw 'Rendering release notes requires AssetDirectory and OutputPath.' }
 $assetsRoot = [IO.Path]::GetFullPath($AssetDirectory)

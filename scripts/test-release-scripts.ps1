@@ -450,7 +450,7 @@ try {
     } 'Renaming a local Store sample cannot bypass the actual embedded identity check.' '^Provide the production Store package matching'
 
     $expectedNotes = & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') -Version '1.0.0' -RepositoryRoot $fixture -ExpectedRevision $revision -StoreListing
-    Assert-True ($expectedNotes.StartsWith('Version 1.0.0') -and $expectedNotes.Contains($notesSource.summary) -and $expectedNotes.Contains('• Recover interrupted transfers safely.') -and $expectedNotes.EndsWith('/releases/tag/v1.0.0')) 'Store customers see the tagged version, summary, complete changes and full changelog link.'
+    Assert-True ($expectedNotes -ceq "Version 1.0.0`r`n`r`n$($notesSource.summary)`r`n• Recover interrupted transfers safely.") 'Store customers see the tagged version, summary and complete change bullets.'
     $longNotes = $notesSource | ConvertTo-Json -Depth 8 | ConvertFrom-Json -AsHashtable
     $longNotes.summary = 'Summary from later main.'
     $longNotes.categories[0].items = @(@{ text=('a' * 1500); commits=@($featureRevision) }, @{ text='A small change that fits.'; commits=@($featureRevision) })
@@ -458,7 +458,7 @@ try {
     $longNotes | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $notesSourcePath -Encoding utf8NoBOM
     Invoke-TestGit -Arguments @('-C', $fixture, 'commit', '-qam', 'Exercise long and collapsed Store note sections')
     $preview = & (Join-Path $PSScriptRoot 'generate-release-notes.ps1') -Version '1.0.0' -RepositoryRoot $fixture -ExpectedRevision (git -C $fixture rev-parse HEAD) -StoreListing
-    Assert-True ($preview.Length -le 1500 -and $preview.Contains('A small change that fits.') -and !$preview.Contains('aaaa') -and !$preview.Contains('Internal detail.') -and $preview.EndsWith('/releases/tag/v1.0.0')) 'Store rendering skips oversized or collapsed items and preserves short complete bullets and the release link.'
+    Assert-True ($preview.Length -le 1500 -and $preview.EndsWith('• A small change that fits.') -and !$preview.Contains('aaaa') -and !$preview.Contains('Internal detail.')) 'Store rendering skips oversized or collapsed items and preserves short complete bullets.'
 
     # A message handler replaces HTTPS transport so the complete Store request graph can be tested without credentials or network access.
     if (!('CloudInlet.ReleaseTests.StoreHandler' -as [type])) {
