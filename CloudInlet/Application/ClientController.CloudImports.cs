@@ -136,7 +136,7 @@ public sealed partial class ClientController
                 { Location = MainActivityLocation(targetKey[Settings.Prefix.Length..]) });
             }
             journal.Save(record with { State = "Completed" });
-            AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Backup,
+            AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information,
                 Path.GetRelativePath(Settings.RootPath, plan.DestinationPath).Replace('\\', '/'),
                 $"Cloud import completed: {plan.FileCount:N0} files. They will appear in your native CloudInlet folder.", plan.TotalBytes)
             { Location = MainActivityLocation(Path.GetRelativePath(Settings.RootPath, plan.DestinationPath).Replace('\\', '/')) });

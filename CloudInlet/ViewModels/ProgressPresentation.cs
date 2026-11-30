@@ -25,7 +25,9 @@ public static class ProgressPresentation
 
     public static ProgressDisplay ForTransfer(TransferSnapshot transfer)
     {
-        if (transfer.Phase is TransferPhase.Queued or TransferPhase.Hashing or TransferPhase.Verifying or TransferPhase.Retrying)
+        if (transfer.Phase == TransferPhase.Retrying)
+            return new(transfer.TotalBytes > 0 ? Math.Clamp(100d * transfer.Bytes / transfer.TotalBytes, 0, 100) : 0, false, "");
+        if (transfer.Phase is TransferPhase.Queued or TransferPhase.Hashing or TransferPhase.Verifying)
             return new(0, true, "");
         return ForBytes(transfer.Bytes, transfer.TotalBytes);
     }

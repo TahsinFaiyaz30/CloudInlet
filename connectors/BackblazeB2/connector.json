@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "sdk": {
     "min": "1.2.0",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Cancels unfinished multipart uploads, verifies removal from current backups, moves folder markers and supports reviewed cleanup of older versions and hide markers.",
+  "releaseNotes": "Keeps each connected backup account tied to its own transfer locations, including when you rotate its B2 key.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

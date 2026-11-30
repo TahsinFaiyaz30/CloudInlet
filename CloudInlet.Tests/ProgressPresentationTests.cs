@@ -64,12 +64,16 @@ public sealed class ProgressPresentationTests
     [TestMethod]
     public void PreparationVerificationAndRetryDoNotPretendToMeasureTheirCompletion()
     {
-        foreach (var phase in new[] { TransferPhase.Queued, TransferPhase.Hashing, TransferPhase.Verifying, TransferPhase.Retrying })
+        foreach (var phase in new[] { TransferPhase.Queued, TransferPhase.Hashing, TransferPhase.Verifying })
         {
             var progress = ProgressPresentation.ForTransfer(new("id", "root", "file", ActivityKind.Upload, phase, 1024, 1024));
             Assert.IsTrue(progress.IsIndeterminate, phase.ToString());
             Assert.AreEqual("", progress.Label, phase.ToString());
         }
+        var retry = ProgressPresentation.ForTransfer(new("id", "root", "file", ActivityKind.Upload, TransferPhase.Retrying, 512, 1024));
+        Assert.IsFalse(retry.IsIndeterminate);
+        Assert.AreEqual(50d, retry.Value);
+        Assert.AreEqual("", retry.Label);
         var paused = ProgressPresentation.ForTransfer(new("id", "root", "file", ActivityKind.Upload, TransferPhase.Paused, 1024, 2048));
         Assert.AreEqual("50% · 1 KiB of 2 KiB", paused.Label);
     }

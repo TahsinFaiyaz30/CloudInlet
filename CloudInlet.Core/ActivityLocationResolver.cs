@@ -26,7 +26,7 @@ public static class ActivityLocationResolver
                 return null;
             }
             if (!MatchesCurrentRoot(location, settings)) return null;
-            var folder = activity.Kind == ActivityKind.Backup;
+            var folder = activity.Kind is ActivityKind.Backup or ActivityKind.FolderSync;
             if (!folder || location.RelativePath.Length > 0)
             {
                 PathRules.ValidateRelative(location.RelativePath);
@@ -48,6 +48,8 @@ public static class ActivityLocationResolver
             if (transfer.RootName is "CloudInlet" or "CloudBay" && settings.CustomBackups.Any(item => item.Name == transfer.RootName)) return null;
             var folder = settings.CustomBackups.SingleOrDefault(item => item.Name.Equals(transfer.RootName, StringComparison.Ordinal));
             if (folder is null && transfer.RootName is not ("" or "CloudInlet" or "CloudBay")) return null;
+            if (transfer.LocalRoot is not null && !NormalizeRoot(transfer.LocalRoot).Equals(NormalizeRoot(folder?.SourcePath ?? settings.RootPath), StringComparison.OrdinalIgnoreCase))
+                return null;
             var location = new ActivityLocation(folder?.SourcePath ?? settings.RootPath, folder?.Name,
                 transfer.RelativePath, settings.BucketId, folder?.Prefix ?? settings.Prefix);
             PathRules.ValidateRelative(location.RelativePath);

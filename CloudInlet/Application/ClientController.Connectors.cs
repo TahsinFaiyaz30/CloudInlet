@@ -36,21 +36,21 @@ public sealed partial class ClientController
         return new(folder, File.Exists(source) ? ConnectorFormat.Parse<ConnectorSource>(File.ReadAllBytes(source)) : null);
     }
 
-    internal static IBackupSession OpenBackup(ConnectorManager connectors, TransferBandwidthBudget? bandwidth = null) =>
-        connectors.Provider("b2").Open(new("", bandwidth ?? new())) as IBackupSession ??
+    internal static IBackupSession OpenBackup(ConnectorManager connectors, TransferBandwidthBudget? bandwidth = null, string? accountId = null, Func<HttpMessageHandler>? transport = null) =>
+        connectors.Provider("b2").Open(new(accountId ?? "", bandwidth ?? new()) { CreateHttpHandler = transport }) as IBackupSession ??
         throw new InvalidDataException("The installed Backblaze connector lacks the folder backup contract.");
 
     public string[] RequiredConnectors(params string[] additional)
     {
         var ids = new HashSet<string>(additional);
-        if (Settings.IsConfigured || File.Exists(Path.Combine(_storage.DirectoryPath, "credentials.dpapi"))) ids.Add("b2");
+        if (BackupProfiles.Any(p => p.Settings.IsConfigured || File.Exists(Path.Combine(p._storage.DirectoryPath, "credentials.dpapi")))) ids.Add("b2");
         try { if (OneDriveAccounts.Count > 0) ids.Add("onedrive"); }
         catch (Exception e) when (e is CryptographicException or IOException or JsonException)
         { ids.Add("onedrive"); }
         var custom = Path.Combine(_storage.DirectoryPath, "ConnectorAccounts");
         if (Directory.Exists(custom))
             foreach (var file in Directory.EnumerateFiles(custom, "*.dpapi")) ids.Add(Path.GetFileNameWithoutExtension(file));
-        foreach (var job in CloudTransferJobs.Where(j => j.State is not (TransferJobState.Completed or TransferJobState.Cancelled)))
+        foreach (var job in CloudTransferJobs.Where(j => j.Plan.IsFolderBackup || j.State is not (TransferJobState.Completed or TransferJobState.Cancelled)))
         { ids.Add(job.Plan.Source.Provider); ids.Add(job.Plan.Destination.Provider); }
         if (_storage.LoadCloudBackupStopIntent() is { } stop)
         { ids.Add(stop.Plan.Source.Provider); ids.Add(stop.Plan.Destination.Provider); }
@@ -61,9 +61,11 @@ public sealed partial class ClientController
     {
         if (id == "b2" && (_operations.CurrentCount == 0 || _cloudTransferProviderGate.CurrentCount == 0))
             return "Wait for the current connection or folder operation to finish.";
-        if (id == "b2" && (_cloud is not null || _placeholders is not null || Settings.IsConfigured && HasRegisteredBackupRoot() ||
+        if (id == "b2" && (_backupProfiles.Values.Any(p => p.Settings.IsConfigured) || _cloud is not null || _placeholders is not null || Settings.IsConfigured && HasRegisteredBackupRoot() ||
             Settings.Backups.Count > 0 || Settings.CustomBackups.Count > 0))
             return "This connector owns a configured Windows sync root. Review the folder backup and disconnect the root before removing or disabling its connector.";
+        if (CloudTransferJobs.Any(j => j.Plan.IsFolderBackup && j.Plan.Destination.Provider == id))
+            return "Stop the scheduled folder backups using this connector before disabling or removing it.";
         if (_cloudTransferRuns.Keys.Any(key => CloudTransferJobs.Any(j => j.Plan.Id == key &&
             (j.Plan.Source.Provider == id || j.Plan.Destination.Provider == id))))
             return "Pause the transfers using this connector before changing it.";
@@ -81,7 +83,7 @@ public sealed partial class ClientController
     public void ChangeConnector(string id, string action)
     {
         Connectors.Change(id, action, ConnectorInUse);
-        NotifyChanged();
+        AccountsChanged();
     }
     private void CheckTransferConnectors(TransferLocation source, TransferLocation destination, TransferOperation operation)
     {
@@ -164,6 +166,11 @@ public sealed partial class ClientController
         lock (_connectorVaultGate)
         {
             var accounts = ReadAccounts(id).Where(a => a.Id != account.Id).Append(account).ToArray();
+            WriteAccounts(id, accounts);
+        }
+    }
+    private void WriteAccounts(string id, ConnectorAccount[] accounts)
+    {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(accounts);
             try
             {
@@ -172,15 +179,17 @@ public sealed partial class ClientController
                 ClientStorage.AtomicWrite(path, ProtectedData.Protect(bytes, AccountEntropy(id), DataProtectionScope.CurrentUser));
             }
             finally { CryptographicOperations.ZeroMemory(bytes); }
-        }
     }
     public IReadOnlyList<(string Id, string Name)> CustomAccounts(string id)
     {
         lock (_connectorVaultGate) return ReadAccounts(id).Select(a => (a.Id, a.Name)).ToArray();
     }
-    internal IReadOnlyList<(string Id, string Name)> ServiceAccounts(ConnectorManifest manifest) => manifest.Id switch
+    internal IReadOnlyList<(string Id, string Name)> ServiceAccounts(ConnectorManifest manifest) => AvailableAccounts(manifest)
+        .Select(a => (a.Id, Name: AccountLabel(manifest.Id, a.Id, a.Name)))
+        .OrderByDescending(a => a.Id == DefaultAccount(manifest.Id)).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    private IReadOnlyList<(string Id, string Name)> AvailableAccounts(ConnectorManifest manifest) => manifest.Id switch
     {
-        "b2" => (Settings.IsConfigured ? new[] { (Id: Settings.AccountId, Name: Settings.BucketName) } : [])
+        "b2" => BackupProfiles.Where(p => p.Settings.IsConfigured).Select(p => (Id: p.BackupAccountId, Name: p.Settings.BucketName))
             .Concat(manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup) ? CustomAccounts(manifest.Id) : [])
             .DistinctBy(a => a.Id).ToArray(),
         "onedrive" => OneDriveAccounts.Select(a => (a.Id, a.Name)).ToArray(),
@@ -193,8 +202,32 @@ public sealed partial class ClientController
         var account = await setup.ConnectAsync(values, new("", _transferBandwidth) { CreateHttpHandler = _connectorTransport }, token);
         token.ThrowIfCancellationRequested();
         SaveAccount(id, account);
-        NotifyChanged();
+        AccountsChanged();
     }
+    internal async Task SaveB2TransferAccountAsync(string? existingId, string keyId, string key, CancellationToken token)
+    {
+        var fields = new Dictionary<string, string> { ["keyId"] = keyId, ["applicationKey"] = key };
+        if (existingId is null) { await ConnectCustomAccountAsync("b2", fields, token); return; }
+        await _accountEdit.WaitAsync(token);
+        try
+        {
+            var setup = (IConnectorAccountSetup)Connectors.Provider("b2");
+            var verified = await setup.ConnectAsync(fields, new("", _transferBandwidth) { CreateHttpHandler = _connectorTransport }, token);
+            lock (_connectorVaultGate)
+            {
+                var saved = ReadAccounts("b2").Single(a => a.Id == existingId);
+                if (saved.PhysicalAccountId != verified.PhysicalAccountId || string.IsNullOrWhiteSpace(verified.PhysicalAccountId))
+                    throw new IOException("This key belongs to a different account. Use Add another account.");
+                if (saved.Id != verified.Id && ConnectorFormat.VersionOf(Connectors.Snapshot.Installed["b2"].Current.Manifest.Version) < new Version(1, 0, 4))
+                    throw new IOException("Update the B2 connector to rotate the key for this saved transfer account.");
+                token.ThrowIfCancellationRequested();
+                SaveAccount("b2", verified with { Id = saved.Id, Name = saved.Name });
+            }
+            AccountsChanged();
+        }
+        finally { _accountEdit.Release(); }
+    }
+
     private Task<IConnectorSession> OpenConnectorAccountAsync(string id, string account, CancellationToken token)
     {
         var connector = Connectors.Provider(id);
@@ -205,9 +238,17 @@ public sealed partial class ClientController
         return connector.OpenAsync(new(account, _transferBandwidth, saved?.Credential, (value, ct) =>
         {
             ct.ThrowIfCancellationRequested();
-            SaveAccount(id, new(account, saved?.Name ?? account, value) { PhysicalAccountId = saved?.PhysicalAccountId });
+            lock (_connectorVaultGate)
+            {
+                var current = ReadAccounts(id).SingleOrDefault(a => a.Id == account);
+                if (current != saved) throw new IOException("This connection changed. Open the account again.");
+                var refreshed = new ConnectorAccount(account, saved?.Name ?? account, value) { PhysicalAccountId = saved?.PhysicalAccountId };
+                SaveAccount(id, refreshed);
+                saved = refreshed;
+            }
             return Task.CompletedTask;
-        }) { CreateHttpHandler = _connectorTransport }, token);
+        }, id == "b2" && saved?.PhysicalAccountId is { } physical ? new Dictionary<string, string> { ["physicalAccountId"] = physical } : null)
+        { CreateHttpHandler = _connectorTransport }, token);
     }
     public Task<IReadOnlyList<TransferLocation>> CustomRootsAsync(string id, string account, CancellationToken ct) =>
         GetTransferRootsAsync(id, account, ct);

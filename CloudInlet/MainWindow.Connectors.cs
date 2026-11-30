@@ -23,6 +23,7 @@ public sealed partial class MainWindow
     {
         if (_closed || _connectorBusy) return;
         RefreshCloudServices();
+        _renderedAccountsVersion = -1;
         if (CurrentRoute == "services") RenderConnectors();
         if (_settingsRoute == "about") RenderConnectorUpdates();
         RefreshConnectorRecovery();
@@ -260,17 +261,12 @@ public sealed partial class MainWindow
                 {
                     var accounts = _controller.ServiceAccounts(provider);
                     row.SetStatus(accounts.Count == 0 ? "No account connected" : string.Join(" · ", accounts.Select(a => a.Name)));
-                    var accountSetup = provider.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup);
-                    var label = accounts.Count == 0 ? "Connect" : accountSetup ? "Connect another account" : "Manage connection";
-                    row.SetPrimary(ConnectorButton(label, async () =>
+
+                    row.SetPrimary(ConnectorButton(accounts.Count == 0 ? "Connect account" : "Manage accounts", () =>
                     {
-                        if (id == "b2" && accountSetup) RequestNavigationRoute("settings/b2-transfer");
-                        else if (accountSetup) await ConnectCustomAsync(id);
-                        else if (id == "b2") ShowAccount();
-                        else if (id == "onedrive") RequestNavigationRoute("settings/onedrive");
+                        RequestNavigationRoute(ServiceRoute(id));
+                        return Task.CompletedTask;
                     }));
-                    if (id == "b2" && accountSetup)
-                        row.AddOption("Folder backup connection", () => { ShowAccount(); return Task.CompletedTask; });
                 }
                 else
                 {
@@ -374,33 +370,6 @@ public sealed partial class MainWindow
         await _controller.StartAsync();
         return true;
     }
-    private FrameworkElement BuildB2TransferAccountPage()
-    {
-        if (Manager.Issue("b2") is not null || Manager.Provider("b2") is not CloudInlet.Connectors.IConnectorAccountSetup setup)
-            return SourceImportDialog.Text("Install and enable the Backblaze B2 connector to add an account.");
-        var panel = new StackPanel { Spacing = 14 };
-        var fields = AddConnectionFields(setup, panel);
-        var connect = SourceImportDialog.ActionButton("Connect account");
-        var status = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Error };
-        panel.Children.Add(status); panel.Children.Add(connect);
-        connect.Click += async (_, _) =>
-        {
-            connect.IsEnabled = false; status.IsOpen = false;
-            try
-            {
-                await _controller.ConnectCustomAccountAsync("b2", fields.ToDictionary(f => f.Key, f => f.Value()), ConnectorToken);
-                if (!panel.IsLoaded) return;
-                foreach (var secret in panel.Children.OfType<PasswordBox>()) secret.Password = "";
-                if (_returnToTransfer is not null) _returnToTransfer.TrySetResult(true);
-                else RequestNavigationRoute("services");
-            }
-            catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
-            catch (Exception error) { status.Message = error.Message; status.IsOpen = true; }
-            finally { connect.IsEnabled = true; }
-        };
-        return SourceImportDialog.Surface(panel);
-    }
-
     private static Dictionary<string, Func<string>> AddConnectionFields(CloudInlet.Connectors.IConnectorAccountSetup setup, StackPanel panel)
     {
         var fields = new Dictionary<string, Func<string>>();
@@ -420,14 +389,46 @@ public sealed partial class MainWindow
         return fields;
     }
 
-    private async Task<bool> ConnectCustomAsync(string id)
+    private static string ServiceRoute(string id) => id switch
     {
-        var setup = (CloudInlet.Connectors.IConnectorAccountSetup)Manager.Provider(id);
-        var panel = new StackPanel { Spacing = 10 };
-        var fields = AddConnectionFields(setup, panel);
-        if (!await ConfirmConnectorAsync("Connect " + Manager.Snapshot.Installed[id].Current.Manifest.Name, panel, "Connect")) return false;
-        await _controller.ConnectCustomAccountAsync(id, fields.ToDictionary(f => f.Key, f => f.Value()), ConnectorToken);
-        return true;
+        "b2" => "settings/account", "onedrive" => "settings/onedrive", _ => "settings/provider-" + id
+    };
+
+    private void RenderProviderAccounts(string id, bool add = false)
+    {
+        var body = new StackPanel { Spacing = 12 };
+        TransferAccountDetail.Content = body;
+        if (!Manager.Snapshot.Installed.TryGetValue(id, out var installed) || Manager.Issue(id) is not null ||
+            Manager.Provider(id) is not IConnectorAccountSetup setup)
+        {
+            body.Children.Add(SourceImportDialog.Text("Enable this connector in Cloud services to manage its accounts."));
+            return;
+        }
+        var accounts = _controller.ServiceAccounts(installed.Current.Manifest);
+        foreach (var account in accounts)
+            body.Children.Add(AccountManagementRow.Create(_controller, id, account.Id, account.Name,
+                () => RenderProviderAccounts(id), e => ShowError(e)));
+        if (accounts.Count > 0 && !add)
+        {
+            var another = SourceImportDialog.ActionButton("Add another account");
+            another.Click += (_, _) => RenderProviderAccounts(id, true);
+            body.Children.Add(another); return;
+        }
+        var fields = AddConnectionFields(setup, body);
+        var connect = SourceImportDialog.ActionButton("Connect account");
+        connect.Click += async (_, _) =>
+        {
+            connect.IsEnabled = false;
+            try
+            {
+                await _controller.ConnectCustomAccountAsync(id, fields.ToDictionary(f => f.Key, f => f.Value()), ConnectorToken);
+                if (_settingsRoute == "provider-" + id) RenderProviderAccounts(id);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { if (!_closed) ShowError(error); }
+            finally { connect.IsEnabled = true; }
+        };
+        body.Children.Add(connect);
     }
     private async Task ImportConnectorsAsync()
     {

@@ -109,10 +109,10 @@ public sealed partial class ClientController
             await _cloudTransferProviderGate.WaitAsync(cancellationToken);
             try { _cloudTransferB2?.Dispose(); _cloudTransferB2 = null; }
             finally { _cloudTransferProviderGate.Release(); }
-            Settings = Settings with { KeyId = "", AccountId = "", BucketId = "", BucketName = "", Backups = [], CustomBackups = [] };
+            Settings = Settings with { PreviousBackupAccountId = Settings.AccountId, KeyId = "", AccountId = "", BucketId = "", BucketName = "", Backups = [], CustomBackups = [] };
             _storage.SaveSettings(Settings);
             _storage.ClearCredentials();
-            await ConfigureStartupAsync(false);
+            if (_accountOwner is null && !_backupProfiles.Values.Any(p => p.Settings.IsConfigured)) await ConfigureStartupAsync(false);
             _storage.ClearAccountDisconnectIntent(); _pendingDisconnectMode = null;
             var message = mode switch
             {

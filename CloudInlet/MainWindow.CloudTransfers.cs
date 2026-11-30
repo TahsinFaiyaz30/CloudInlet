@@ -48,7 +48,7 @@ public sealed partial class MainWindow
         catch (Exception error) { if (!_closed) ShowError(error); return null; }
     }
 
-    private async Task<CloudTransferDialog?> PickCloudTransferAsync(TransferLocation? source = null, TransferLocation? destination = null, bool cloudDestinationOnly = false)
+    private async Task<CloudTransferDialog?> PickCloudTransferAsync(TransferLocation? source = null, TransferLocation? destination = null, bool cloudDestinationOnly = false, bool folderBackup = false)
     {
         await _transferChoiceQueue.WaitAsync(_backupUiLifetime.Token);
         try
@@ -57,7 +57,7 @@ public sealed partial class MainWindow
             var origin = CurrentRoute;
             while (!_closed)
             {
-                var dialog = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), source, destination, draft, cloudDestinationOnly)
+                var dialog = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), source, destination, draft, cloudDestinationOnly, folderBackup)
                 { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
                 var result = await ShowModalAsync(dialog);
                 if (dialog.RequestedConnectionProvider is not { } provider)
@@ -72,15 +72,11 @@ public sealed partial class MainWindow
                     if (!await InstallRequiredAsync(ids)) return null;
                     continue;
                 }
-                if (provider != "b2" && Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup)
-                {
-                    if (!await ConnectCustomAsync(provider)) return null;
-                    continue;
-                }
                 _returnToTransfer = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 TransferConnectionBanner.Visibility = Visibility.Visible;
                 TransferConnectionBanner.IsOpen = true;
-                RequestNavigationRoute(provider == "b2" ? (Manager.Provider(provider) is CloudInlet.Connectors.IConnectorAccountSetup ? "settings/b2-transfer" : "settings/account") : "settings/onedrive");
+                RequestNavigationRoute(ServiceRoute(provider));
+                if (provider == "b2" && _controller.BackupProfiles.Any(p => p.Settings.IsConfigured)) EditB2Profile(null);
                 var resume = await _returnToTransfer.Task.WaitAsync(_backupUiLifetime.Token);
                 _returnToTransfer = null;
                 TransferConnectionBanner.IsOpen = false;
@@ -107,6 +103,7 @@ public sealed partial class MainWindow
         CloudTransferAction.IsEnabled = !_busy && _viewModel.Preview is null;
         BackupCloudTransferCard.IsEnabled = CloudTransferAction.IsEnabled;
         var saved = _viewModel.Preview is null ? _controller.CloudTransferJobs : _cloudTransferJobsPreview ?? [];
+        RenderScheduledBackups(saved);
         var jobs = saved.Where(job => job.State is not (TransferJobState.Completed or TransferJobState.Cancelled)).OrderByDescending(job => job.Plan.CreatedUtc)
             .Concat(saved.Where(job => job.State == TransferJobState.Completed).OrderByDescending(job => job.Plan.CreatedUtc).Take(20)).ToArray();
         var ids = jobs.Select(job => job.Plan.Id).ToHashSet(StringComparer.Ordinal);
@@ -137,7 +134,7 @@ public sealed partial class MainWindow
             if (!CloudTransferJobRows.Children.Contains(row.Card)) CloudTransferJobRows.Children.Insert(position, row.Card);
             else if (CloudTransferJobRows.Children.IndexOf(row.Card) != position)
             { CloudTransferJobRows.Children.Remove(row.Card); CloudTransferJobRows.Children.Insert(position, row.Card); }
-            row.Card.Header = job.Plan.Source.DisplayName + " → " + job.Plan.Destination.DisplayName + " · " + job.Plan.Operation;
+            row.Card.Header = job.Plan.Source.DisplayName + " → " + job.Plan.Destination.DisplayName + " · " + (job.Plan.IsFolderBackup ? "Folder backup" : job.Plan.Operation.ToString());
             row.Card.Description = (job.Plan.Source.Path.Length == 0 ? "Root" : job.Plan.Source.Path) + " → " +
                 (job.Plan.Destination.Path.Length == 0 ? "Root" : job.Plan.Destination.Path);
             row.Detail.Text = string.Join(" · ", new[]

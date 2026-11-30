@@ -14,13 +14,15 @@ public sealed class LocalTransferEndpoint : ITransferEndpoint
 {
     public TransferLocation Location { get; }
     private readonly string _root;
-    public LocalTransferEndpoint(TransferLocation location)
+    private readonly bool _folderBackup;
+    public LocalTransferEndpoint(TransferLocation location, bool folderBackup = false)
     {
         TransferValidation.ValidateLocation(location);
         if (location.Provider != "local" || !Path.IsPathFullyQualified(location.Path)) throw new ArgumentException("An absolute local folder is required.");
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(location.Path));
         if (_root == Path.GetPathRoot(_root)) throw new ArgumentException("Choose a dedicated local folder.");
         Location = location;
+        _folderBackup = folderBackup;
         CheckRoot();
     }
     public static TransferLocation ForFolder(string path, string? name = null)
@@ -67,22 +69,32 @@ public sealed class LocalTransferEndpoint : ITransferEndpoint
         var directory = current.Length == 0 ? _root : FullPath(current);
         // Resume only the current directory; completed subtrees are recorded in the durable cursor.
         // File-system enumeration has no stable provider cursor, so ordering this one directory is necessary.
-        var entries = Directory.EnumerateFileSystemEntries(directory).Select(path => new FileInfo(path))
-            .Where(info => saved.After is null || string.CompareOrdinal(info.Name, saved.After) > 0)
-            .OrderBy(info => info.Name, StringComparer.Ordinal).Take(201).ToArray();
+        FileInfo[] entries;
+        try
+        {
+            entries = Directory.EnumerateFileSystemEntries(directory).Select(path => new FileInfo(path))
+                .Where(info => saved.After is null || string.CompareOrdinal(info.Name, saved.After) > 0)
+                .OrderBy(info => info.Name, StringComparer.Ordinal).Take(201).ToArray();
+        }
+        catch (DirectoryNotFoundException) when (_folderBackup && current.Length > 0) { entries = []; }
         var items = new List<TransferEntry>();
         var pending = saved.Folders.ToList();
         foreach (var info in entries.Take(200))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked files cannot be transferred as local source files.");
             var relative = current.Length == 0 ? info.Name : current + "/" + info.Name;
             if (PathRules.IsExcluded(relative, exclusions)) continue;
-            var isFolder = (info.Attributes & FileAttributes.Directory) != 0;
-            var size = isFolder ? 0 : info.Length;
-            var version = Version(info.FullName, size, isFolder);
-            items.Add(new(Identity(info.FullName), relative, version, size, new DateTimeOffset(info.LastWriteTimeUtc), IsFolder: isFolder));
-            if (isFolder) pending.Add(relative);
+            try
+            {
+                var attributes = File.GetAttributes(info.FullName);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked files cannot be transferred as local source files.");
+                var isFolder = (attributes & FileAttributes.Directory) != 0;
+                var size = isFolder ? 0 : info.Length;
+                var version = Version(info.FullName, size, isFolder);
+                items.Add(new(Identity(info.FullName), relative, version, size, new DateTimeOffset(info.LastWriteTimeUtc), IsFolder: isFolder));
+                if (isFolder) pending.Add(relative);
+            }
+            catch (IOException error) when (_folderBackup && error is FileNotFoundException or DirectoryNotFoundException) { }
         }
         string? next;
         if (entries.Length > 200) next = JsonSerializer.Serialize(new LocalCursor(pending, entries[199].Name));
@@ -554,7 +566,12 @@ public sealed class LocalTransferEndpoint : ITransferEndpoint
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = owner.FullPath(Entry.RelativePath);
-            if (Entry.IsFolder ? !Directory.Exists(path) : !File.Exists(path)) throw new TransferSourceChangedException("The local source no longer exists.");
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            { throw new TransferSourceChangedException("The local source no longer exists."); }
+            if (attributes.HasFlag(FileAttributes.Directory) != Entry.IsFolder)
+                throw new TransferSourceChangedException("The local source was replaced since it was discovered.");
             var size = Entry.IsFolder ? 0 : new FileInfo(path).Length;
             if (Identity(path) != Entry.Id || !SourceVersionMatches(path, Entry, size))
                 throw new TransferSourceChangedException("The local source changed since it was discovered.");

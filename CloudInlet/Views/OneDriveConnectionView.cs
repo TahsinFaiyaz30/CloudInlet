@@ -53,6 +53,7 @@ internal sealed class OneDriveConnectionView : UserControl
     private CancellationTokenSource? _signInOperation;
     private bool _subscribed;
     private bool _hasAccounts;
+    private long _accountsVersion = -1;
     private Uri? _verificationUri;
     private DateTimeOffset _codeExpiresUtc;
 
@@ -194,17 +195,16 @@ internal sealed class OneDriveConnectionView : UserControl
     {
         try
         {
+            var version = _controller.AccountsVersion;
+            if (version == _accountsVersion) return;
             var accounts = _controller.OneDriveAccounts;
             _accounts.Children.Clear();
             foreach (var account in accounts)
-            {
-                _accounts.Children.Add(new SettingsCard
-                {
-                    Header = account.Name, Description = "Microsoft OneDrive",
-                    HeaderIcon = FluentIcons.Create("person"),
-                    Content = SourceImportDialog.Text("Connected", true)
-                });
-            }
+                _accounts.Children.Add(AccountManagementRow.Create(_controller, "onedrive", account.Id,
+                    _controller.AccountLabel("onedrive", account.Id, account.Name), RefreshAccounts,
+                    error => ShowNotice(InfoBarSeverity.Error, "Couldn't update this account", error.Message)));
+            _accountsVersion = version;
+            if (accounts.Count == 0 && _signInOperation is null) ShowForm();
             _hasAccounts = accounts.Count > 0;
             _connectedSection.Visibility = _hasAccounts ? Visibility.Visible : Visibility.Collapsed;
             _cancel.Visibility = _hasAccounts || _signInOperation is not null ? Visibility.Visible : Visibility.Collapsed;

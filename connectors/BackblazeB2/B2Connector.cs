@@ -36,7 +36,12 @@ public sealed class B2Connector : IProviderConnector, IConnectorAccountSetup
     private static string ConnectionId(string account, string keyId) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + ":" + keyId))).ToLowerInvariant();
 
-    public IConnectorSession Open(ConnectorContext context) => new B2CloudStore(context.CreateHttpHandler?.Invoke(), bandwidthBudget: context.Bandwidth);
+    public IConnectorSession Open(ConnectorContext context)
+    {
+        var store = new B2CloudStore(context.CreateHttpHandler?.Invoke(), bandwidthBudget: context.Bandwidth);
+        if (!string.IsNullOrEmpty(context.AccountId)) store.BindTransferConnection(context.AccountId);
+        return store;
+    }
 
     public async Task<IConnectorSession> OpenAsync(ConnectorContext context, CancellationToken token)
     {
@@ -46,9 +51,10 @@ public sealed class B2Connector : IProviderConnector, IConnectorAccountSetup
         try
         {
             var account = await store.ConnectAsync(credentials, token).ConfigureAwait(false);
-            if (context.AccountId != ConnectionId(account.AccountId, credentials.KeyId) && context.AccountId != account.AccountId)
+            if (context.Options?.GetValueOrDefault("physicalAccountId") is { } expected
+                ? expected != account.AccountId
+                : context.AccountId != ConnectionId(account.AccountId, credentials.KeyId) && context.AccountId != account.AccountId)
                 throw new IOException("The saved key belongs to a different Backblaze B2 connection.");
-            store.BindTransferConnection(context.AccountId);
             return store;
         }
         catch { store.Dispose(); throw; }

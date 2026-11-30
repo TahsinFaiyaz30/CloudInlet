@@ -20,6 +20,16 @@ public sealed class SyncEngine : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _cycleCancellation;
     private FileSystemWatcher? _watcher;
+    private HashSet<string>? _scannedDirectories;
+    private readonly ConcurrentDictionary<string, byte> _removedDuringPass = new(StringComparer.OrdinalIgnoreCase);
+    private static IEnumerable<string> Ancestors(string relative)
+    {
+        for (int end = relative.LastIndexOf('/'); end > 0; end = relative.LastIndexOf('/', end - 1))
+            yield return relative[..end];
+    }
+    private bool WasRemovedDuringPass(string relative) => _removedDuringPass.ContainsKey(relative) || Ancestors(relative).Any(_removedDuringPass.ContainsKey);
+
+    private int _folderRemovedDuringScan;
     private Task? _background;
     private AppSettings _settings;
     private volatile bool _paused;
@@ -48,9 +58,20 @@ public sealed class SyncEngine : IAsyncDisposable
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
             InternalBufferSize = 64 * 1024 };
         _watcher.Changed += (_, _) => Wake(); _watcher.Created += (_, _) => Wake();
-        _watcher.Deleted += (_, _) => Wake(); _watcher.Renamed += (_, _) => Wake();
+        _watcher.Deleted += (_, e) => LocalPathRemoved(e.FullPath);
+        _watcher.Renamed += (_, e) => LocalPathRemoved(e.OldFullPath);
         _watcher.Error += (_, _) => Wake(); _watcher.EnableRaisingEvents = true;
         _background = Task.Run(BackgroundAsync);
+        Wake();
+    }
+
+    private void LocalPathRemoved(string path)
+    {
+        var relative = Path.GetRelativePath(_settings.RootPath, path).Replace('\\', '/');
+        _removedDuringPass.TryAdd(relative, 0);
+        var directory = Volatile.Read(ref _scannedDirectories)?.Contains(relative) == true;
+        if (directory) Interlocked.Exchange(ref _folderRemovedDuringScan, 1);
+        if (_transfers.DiscardRemovedUploads(relative, directory)) SetStatus(_snapshot);
         Wake();
     }
 
@@ -97,10 +118,21 @@ public sealed class SyncEngine : IAsyncDisposable
         SetStatus(_snapshot with { State = ClientState.Paused, Message = "Sync paused" });
     }
     public void Resume() { lock (_stateGate) { _paused = false; _resumeAt = null; } Wake(); }
-    public void ApproveDeletions()
+    public sealed record DeletionReview(IReadOnlySet<string> Versions, string Description);
+    private string _reviewDescription = "";
+    public DeletionReview? CaptureDeletionReview()
+    {
+        lock (_stateGate) return _pendingDeletionReview is { } paths ? new(new HashSet<string>(paths, StringComparer.Ordinal), _reviewDescription) : null;
+    }
+
+    public void ApproveDeletions(DeletionReview? reviewed = null)
     {
         lock (_stateGate)
-            _approvedDeletionReview = _pendingDeletionReview is null ? null : new(_pendingDeletionReview, StringComparer.OrdinalIgnoreCase);
+        {
+            if (reviewed is not null && _pendingDeletionReview?.SetEquals(reviewed.Versions) != true)
+                throw new IOException("The files awaiting deletion changed. Review them again.");
+            _approvedDeletionReview = _pendingDeletionReview is null ? null : new(_pendingDeletionReview, StringComparer.Ordinal);
+        }
         Wake();
     }
     private void Wake()
@@ -167,7 +199,10 @@ public sealed class SyncEngine : IAsyncDisposable
         var baseline = _manifest.ReadAll();
         var directoryBaseline = _manifest.ReadDirectories();
         var registrationRecovery = _manifest.ReadRegistrationRecovery();
+        _removedDuringPass.Clear();
+        Interlocked.Exchange(ref _folderRemovedDuringScan, 0);
         var localSnapshot = await Task.Run(() => ScanLocal(settings, ct, "Checking local files"), ct);
+        Volatile.Write(ref _scannedDirectories, localSnapshot.Directories);
         var scanIssues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void ReportScanIssues(LocalSnapshot snapshot)
         {
@@ -204,19 +239,67 @@ public sealed class SyncEngine : IAsyncDisposable
                 !(registrationRecovery.Contains("D:" + p) && !localSnapshot.Directories.Contains(p) && remoteDirectories.ContainsKey(p)) &&
                 (!localSnapshot.Directories.Contains(p) || !remoteDirectories.ContainsKey(p))).Select(p => "D:" + p)).ToList();
         var massDelete = deletions.Count >= 10 && deletions.Count > (baseline.Count + directoryBaseline.Count) / 4;
-        var review = deletions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A cloud-only child must not resurrect an entire locally deleted directory.
+        // Only infer a removed subtree from a previously verified entry, outside registration recovery.
+        var missingFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void TrackMissingAncestors(string path)
+        {
+            foreach (var folder in Ancestors(path))
+            {
+                if (localSnapshot.Directories.Contains(folder) || !missingFolders.Add(folder)) break;
+            }
+        }
+        foreach (var p in deletions)
+        {
+            var path = p[2..];
+            if (p[0] == 'D' && !localSnapshot.Directories.Contains(path)) missingFolders.Add(path);
+            if (!local.ContainsKey(path) && !localSnapshot.Directories.Contains(path)) TrackMissingAncestors(path);
+        }
+        var residuals = remote.Where(it => !local.ContainsKey(it.Key) && !registrationRecovery.Contains("F:" + it.Key) &&
+            (!baseline.TryGetValue(it.Key, out var prior) || prior.Remote.FileId != it.Value.FileId) &&
+            Ancestors(it.Key).Any(missingFolders.Contains))
+            .Concat(remoteDirectories.Where(it => !localSnapshot.Directories.Contains(it.Key) && !registrationRecovery.Contains("D:" + it.Key) &&
+            (!directoryBaseline.TryGetValue(it.Key, out var prior) || prior.Remote.FileId != it.Value.FileId) &&
+            (missingFolders.Contains(it.Key) || Ancestors(it.Key).Any(missingFolders.Contains)))).ToArray();
+        var review = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in deletions)
+        {
+            var key = item[2..];
+            var version = item[0] == 'D' ? remoteDirectories.GetValueOrDefault(key)?.FileId : remote.GetValueOrDefault(key)?.FileId;
+            review.Add(item + "\0" + (version ?? "<absent>"));
+        }
+        foreach (var (path, file) in residuals)
+            review.Add((file.Key.EndsWith('/') ? "D:" : "F:") + path + "\0" + file.FileId);
+        var needsReview = massDelete || residuals.Length > 0;
         bool approved;
         lock (_stateGate)
         {
             approved = _approvedDeletionReview?.SetEquals(review) == true;
-            _pendingDeletionReview = massDelete ? review : null;
+            _pendingDeletionReview = needsReview ? review : null;
+            if (needsReview)
+            {
+                var label = residuals.Length > 0 ? $"{residuals.Length:N0} current B2 items are new or changed inside a locally deleted folder. Approving also hides these items." : "Changes apply to the other side of sync.";
+                _reviewDescription = settings.RootPath + " — " + label + Environment.NewLine +
+                    string.Join(Environment.NewLine, residuals.Select(r => r.Key).Concat(deletions.Select(d => d[2..])).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
+            }
             _approvedDeletionReview = null;
         }
-        if (massDelete && !approved)
+        if (needsReview && !approved)
         {
             SetStatus(_snapshot with { State = ClientState.Attention,
-                Message = $"Review required: {deletions.Count} items disappeared. Deletion sync is paused.", Pending = deletions.Count });
+                Message = $"Review required: {review.Count} pending deletions. Deletion sync is paused.", Pending = review.Count });
             return;
+        }
+        // Settle explicitly reviewed cloud-only children before dropping any baseline evidence.
+        foreach (var (relative, file) in residuals)
+        {
+            ct.ThrowIfCancellationRequested();
+            var root = Ancestors(relative).Prepend(relative).Last(missingFolders.Contains);
+            if (!IsAbsent(PathRules.FullPath(settings.RootPath, root))) { Wake(); return; }
+            await _cloud.HideReviewedAsync(settings.BucketId, file, ct);
+            if (file.Key.EndsWith('/')) remoteDirectories.Remove(relative);
+            else remote.Remove(relative);
+            Record(ActivityKind.Delete, relative, "Confirmed removal of the reviewed item from the current B2 backup.");
         }
         var uploads = new List<string>();
         var downloads = new List<(string Relative, CloudObject File)>();
@@ -257,6 +340,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     if (last is not null && cloud.FileId == last.Remote.FileId && !registrationRecovery.Contains("F:" + relative))
                     {
                         // B2 hide markers preserve older versions; never permanently delete B2 versions here.
+                        if (!IsAbsent(path)) { Wake(); continue; }
                         await _cloud.HideReviewedAsync(settings.BucketId, cloud, ct);
                         _manifest.Remove(relative);
                         Record(ActivityKind.Delete, relative, "Removed from the current backup. Earlier versions follow your B2 retention settings.");
@@ -326,7 +410,14 @@ public sealed class SyncEngine : IAsyncDisposable
         {
             lock (_progressGate)
             {
-                if (error is null) _transfers.Complete(relative, kind);
+                if (error is not null && kind == ActivityKind.Upload && (error is FileNotFoundException or DirectoryNotFoundException ||
+                    WasRemovedDuringPass(relative)) && IsAbsent(PathRules.FullPath(settings.RootPath, relative)))
+                {
+                    _transfers.DiscardRemovedUploads(relative, false);
+                    error = null;
+                    Wake();
+                }
+                else if (error is null) _transfers.Complete(relative, kind);
                 else { Interlocked.Increment(ref errors); _transfers.Phase(relative, kind, TransferPhase.Retrying); }
                 var left = Interlocked.Decrement(ref remaining);
                 SetStatus(_snapshot with { Pending = Math.Max(0, left) });
@@ -336,8 +427,8 @@ public sealed class SyncEngine : IAsyncDisposable
         await Task.WhenAll(
             UploadPipelineAsync(scheduledUploads, settings, limits.Uploads, FinishTransfer, ct),
             DownloadPipelineAsync(downloads, settings, limits.Downloads, FinishTransfer, ct));
-        errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, settings, ct);
         var final = _manifest.ReadAll();
+        errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), settings, ct);
         var finalSnapshot = await Task.Run(() => ScanLocal(settings, ct, "Checking Windows file status"), ct);
         var previousScanIssues = scanIssues.Count;
         ReportScanIssues(finalSnapshot);
@@ -442,19 +533,34 @@ public sealed class SyncEngine : IAsyncDisposable
         return snapshot;
     }
 
+    private static bool IsAbsent(string path)
+    {
+        try { _ = File.GetAttributes(path); return false; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+    }
+
     private static bool IsUnavailableScanError(Exception error) => error is IOException or UnauthorizedAccessException or
         System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
 
     private async Task<int> ReconcileDirectoriesAsync(LocalSnapshot snapshot, Dictionary<string, CloudObject> remote,
-        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, AppSettings settings, CancellationToken ct)
+        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, IEnumerable<string> verifiedFiles, AppSettings settings, CancellationToken ct)
     {
         var errors = 0;
         var local = snapshot.Directories;
+        // B2 already exposes every ancestor of a current file as a folder. Explicit
+        // markers are only needed when files do not already represent the path.
+        var impliedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in verifiedFiles)
+            for (var i = file.LastIndexOf('/'); i > 0 && impliedFolders.Add(file[..i]); i = file.LastIndexOf('/', i - 1)) { }
+        int createdMarkers = 0;
+        string lastMarker = "";
         var registrationRecovery = _manifest.ReadRegistrationRecovery();
         // Children first: remote folder removal only removes truly empty directories, never their data.
         var paths = local.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(p => !PathRules.IsExcluded(p, settings, isDirectory: true) && !snapshot.IsUnavailable(p))
-            .OrderByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+            .OrderBy(p => local.Contains(p) || !baseline.ContainsKey(p))
+            .ThenByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         var checkedFolders = 0;
         long reportedAt = 0;
         void ReportProgress(bool force = false)
@@ -481,6 +587,7 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 var path = PathRules.FullPath(settings.RootPath, relative);
                 var existedInSnapshot = local.Contains(relative);
+                if (WasRemovedDuringPass(relative) || existedInSnapshot && IsAbsent(path)) { Wake(); continue; }
                 if (cloud is null)
                 {
                     if (last is not null)
@@ -492,7 +599,7 @@ public sealed class SyncEngine : IAsyncDisposable
                         }
                         _manifest.RemoveDirectory(relative);
                     }
-                    else if (existedInSnapshot && Directory.Exists(path))
+                    else if (existedInSnapshot && !impliedFolders.Contains(relative) && Volatile.Read(ref _folderRemovedDuringScan) == 0)
                     {
                         // Trailing-slash B2 markers retain otherwise invisible empty folders.
                         ReportFolderOperation("Backing up folder", relative);
@@ -501,11 +608,12 @@ public sealed class SyncEngine : IAsyncDisposable
                         var marker = await _cloud.UploadAsync(settings.BucketId, settings.Prefix + relative + "/", empty, 0,
                             "da39a3ee5e6b4b0d3255bfef95601890afd80709", modified, cancellationToken: ct);
                         _manifest.PutDirectory(new(relative, marker));
-                        Record(ActivityKind.Backup, relative, "Folder backed up to B2, including empty folders.");
+                        createdMarkers++;
+                        lastMarker = relative;
                     }
                     continue;
                 }
-                if (!existedInSnapshot && last is not null && cloud.FileId == last.Remote.FileId && !Directory.Exists(path) &&
+                if (!existedInSnapshot && last is not null && cloud.FileId == last.Remote.FileId && IsAbsent(path) &&
                     !registrationRecovery.Contains("D:" + relative))
                 {
                     ReportFolderOperation("Syncing deleted folder", relative);
@@ -526,6 +634,9 @@ public sealed class SyncEngine : IAsyncDisposable
             catch (Exception error) { errors++; Record(ActivityKind.Error, relative, error.Message); }
             finally { checkedFolders++; ReportProgress(); }
         }
+        if (createdMarkers > 0)
+            Record(ActivityKind.FolderSync, createdMarkers == 1 ? lastMarker : "",
+                createdMarkers == 1 ? "Saved the folder in B2." : $"Saved {createdMarkers:N0} folder markers in B2.");
         ReportProgress(force: true);
         return errors;
     }
@@ -765,6 +876,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     PendingRemote? remote = null;
                     try
                     {
+                        if (WasRemovedDuringPass(item.Relative)) { Wake(); finish(item.Relative, ActivityKind.Download, null); return; }
                         remote = await PrepareRemoteAsync(item.Relative, item.File, settings, ct);
                         if (remote.Transfer is not null) await remote.Transfer.PayloadCompleted.WaitAsync(ct);
                         await pending.Writer.WriteAsync(remote, ct);
@@ -786,7 +898,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 {
                     try
                     {
-                        await ApplyPreparedRemoteAsync(remote, settings, token);
+                        if (WasRemovedDuringPass(remote.Relative)) Wake();
+                        else await ApplyPreparedRemoteAsync(remote, settings, token);
                         finish(remote.Relative, ActivityKind.Download, null);
                     }
                     catch (OperationCanceledException) { throw; }

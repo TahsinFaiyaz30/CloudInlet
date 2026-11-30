@@ -335,6 +335,53 @@ public sealed class TransferJobEngineTests
         public async ValueTask DisposeAsync() { await Engine.DisposeAsync(); if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath,true); }
     }
 
+    [TestMethod]
+    public async Task ScheduledBackupRetainsVerifiedBaselineAcrossRestartAndCanBeStoppedBetweenPasses()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "CloudInlet-backup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var source = new TestEndpoint(LocalTransferEndpoint.ForFolder(directory)) { OnePage = true };
+            var destination = new TestEndpoint(new("b2", "selected-account", "bucket", "", "backup/", "Backup"));
+            var database = Path.Combine(directory, "backup.sqlite");
+            TransferJobEngine Open() => new(new TransferJobJournal(database, new ProtectedCheckpoint()),
+                location => location.Provider == "local" ? source : destination, 1);
+            var plan = new TransferJobPlan(Guid.NewGuid().ToString("N"), source.Location, destination.Location,
+                TransferOperation.Copy, TransferConflictPolicy.Replace, [], DateTimeOffset.UtcNow) { IsFolderBackup = true };
+            await using (var first = Open())
+            {
+                await first.CreateAsync(plan);
+                await first.RunAsync(plan.Id);
+                Assert.AreEqual(TransferJobState.Completed, first.Snapshots().Single().State);
+            }
+            await using var reopened = Open();
+            Assert.IsTrue(reopened.BeginBackupPass(plan.Id));
+            await reopened.RunAsync(plan.Id);
+            Assert.AreEqual(1, destination.Uploads["first"]);
+            source.Revision = "changed";
+            Assert.IsTrue(reopened.BeginBackupPass(plan.Id));
+            await reopened.RunAsync(plan.Id);
+            Assert.AreEqual(2, destination.Uploads["first"]);
+            source.Revision = "removed-during-backup";
+            destination.OnUploaded = () => source.Changed = true;
+            Assert.IsTrue(reopened.BeginBackupPass(plan.Id));
+            await reopened.RunAsync(plan.Id);
+            Assert.AreEqual(TransferJobState.Completed, reopened.Snapshots().Single().State);
+            source.Changed = false;
+            destination.OnUploaded = null;
+            source.Revision = "recreated";
+            Assert.IsTrue(reopened.BeginBackupPass(plan.Id));
+            await reopened.RunAsync(plan.Id);
+            Assert.AreEqual(4, destination.Uploads["first"]);
+            await reopened.CancelAsync(plan.Id);
+            Assert.AreEqual(0, reopened.Snapshots().Count);
+            Assert.IsFalse(reopened.BeginBackupPass(plan.Id));
+            Assert.IsTrue(source.Deleted.IsEmpty);
+        }
+        finally { SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
+    }
+
     private sealed class ProtectedCheckpoint : ITransferCheckpointProtector
     {
         public byte[] Protect(byte[] plaintext) => System.Security.Cryptography.ProtectedData.Protect(plaintext, "test-checkpoints"u8.ToArray(), DataProtectionScope.CurrentUser);
@@ -346,6 +393,7 @@ public sealed class TransferJobEngineTests
         public TransferLocation Location { get; } = location;
         public byte[] Payload = "abcdef"u8.ToArray();
         public bool OnePage, HoldSecondPage, HoldAfterCheckpoint, HoldVerification, BadIntegrity, Changed, LoseDeleteAcknowledgment, ReplayFirstOnSecondPage, SkipUploads;
+        public string Revision = "version";
         public bool ReturnRenamedReceipt;
         public string? UnexpectedReceiptPath;
         public ConcurrentQueue<string> Discarded { get; } = new();
@@ -375,7 +423,7 @@ public sealed class TransferJobEngineTests
             }
             return new([Entry("first")],OnePage ? null : "page-2");
         }
-        private TransferEntry Entry(string id) => new(id,id+".txt","version-"+id,Payload.Length,DateTimeOffset.UnixEpoch,
+        private TransferEntry Entry(string id) => new(id,id+".txt",Revision+"-"+id,Payload.Length,DateTimeOffset.UnixEpoch,
             Convert.ToHexString(SHA1.HashData(Payload)).ToLowerInvariant());
         public ITransferSourceFile OpenSource(TransferEntry entry) => new TestSource(this,entry);
         public Task<TransferReceipt?> ReconcileAsync(TransferUploadRequest request,ITransferSourceFile source,TransferCheckpoint? checkpoint,CancellationToken cancellationToken=default) => Task.FromResult<TransferReceipt?>(null);

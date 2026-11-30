@@ -343,6 +343,36 @@ public sealed class CloudTransferControllerTests
         finally { SqliteConnection.ClearAllPools(); Directory.Delete(state, true); }
     }
 
+    [TestMethod]
+    public async Task MultipleBackupAccountsKeepTheirFoldersLabelsAndDefaultAcrossRestarts()
+    {
+        var state = NewState();
+        var id = Guid.NewGuid().ToString("N");
+        try
+        {
+            var storage = new ClientStorage(state);
+            var a = new AppSettings { KeyId = "A", AccountId = "physical-a", BucketId = "bucket-a", BucketName = "First", RootPath = Path.Combine(state, "first") };
+            storage.SaveSettings(a);
+            new ClientStorage(Path.Combine(state, "BackupAccounts", id)).SaveSettings(a with
+            { KeyId = "B", AccountId = "physical-b", BucketId = "bucket-b", BucketName = "Second", RootPath = Path.Combine(state, "second"), Prefix = "" });
+            await using (var host = new ClientController(storage, manageStartup: false))
+            {
+                Assert.AreEqual(2, host.BackupProfiles.Count());
+                var second = host.FindBackupProfile(id)!;
+                Assert.AreEqual("", second.Settings.Prefix);
+                Assert.AreEqual(id, second.GetB2TransferRoot("bucket-b", "Second").AccountId);
+                host.UpdateAccountLabel("b2", id, "Work backup", true);
+                await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveBackupAccountAsync(second, "fake", "fake", "Second", a.RootPath, "", CancellationToken.None));
+            }
+            await using var reopened = new ClientController(storage, manageStartup: false);
+            Assert.AreEqual(id, reopened.DefaultAccount("b2"));
+            Assert.AreEqual("Work backup", reopened.AccountLabel("b2", id, "Second"));
+            Assert.AreEqual(a.RootPath, reopened.Settings.RootPath);
+            Assert.AreEqual(Path.Combine(state, "second"), reopened.FindBackupProfile(id)!.Settings.RootPath);
+        }
+        finally { SqliteConnection.ClearAllPools(); Directory.Delete(state, true); }
+    }
+
     private static string NewState()
     {
         var path = Path.Combine(Path.GetTempPath(), "CloudInlet-cloud-controller-" + Guid.NewGuid().ToString("N"));

@@ -543,6 +543,51 @@ public sealed class ConnectorSystemTests
         Assert.AreEqual(operation == TransferOperation.Copy, server.Files.ContainsKey("empty-folder"));
     }
 
+    [TestMethod]
+    public async Task EachSavedBackupAccountOpensOnlyItsOwnB2RootsWithItsStableId()
+    {
+        var manager = Manager();
+        var pack = Pack<B2Connector>("b2", "1.0.4");
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [pack]));
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        var alias = Guid.NewGuid().ToString("N");
+        var second = new ClientStorage(Path.Combine(storage.DirectoryPath, "BackupAccounts", alias));
+        var settings = new AppSettings { KeyId = "first-key", AccountId = "first", BucketId = "home", BucketName = "home",
+            RootPath = Path.Combine(_root, "first") };
+        storage.SaveSettings(settings); storage.SaveCredentials(new("first-key", "fixture"));
+        second.SaveSettings(settings with { KeyId = "second-key", AccountId = "second", BucketId = "work", BucketName = "work", RootPath = Path.Combine(_root, "second") });
+        second.SaveCredentials(new("second-key", "fixture"));
+        using var home = new B2TransferEndpointTests.Server("first", "home");
+        using var work = new B2TransferEndpointTests.Server("second", "work");
+        var endpoints = new Dictionary<string, B2TransferEndpointTests.Server> { ["first-key"] = home, ["second-key"] = work };
+        await using var host = new ClientController(storage, manageStartup: false, connectors: manager,
+            connectorTransport: () => new B2AccountTransport(endpoints));
+        var personal = (await host.GetTransferRootsAsync("b2", "first", default)).Single();
+        var business = (await host.GetTransferRootsAsync("b2", alias, default)).Single();
+        Assert.AreEqual(("first", "home"), (personal.AccountId, personal.ContainerId));
+        Assert.AreEqual((alias, "work"), (business.AccountId, business.ContainerId));
+        Assert.AreEqual("work", host.FindBackupProfile(alias)!.Settings.BucketId);
+    }
+
+    [TestMethod]
+    public async Task TransferOnlyKeyRotationKeepsTheSavedAccountAndRejectsAnotherBucketOwner()
+    {
+        var manager = Manager();
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [Pack<B2Connector>("b2", "1.0.4")]));
+        using var first = new B2TransferEndpointTests.Server("first", "bucket");
+        using var second = new B2TransferEndpointTests.Server("second", "other");
+        var accounts = new Dictionary<string, B2TransferEndpointTests.Server> { ["old"] = first, ["new"] = first, ["other"] = second };
+        await using var host = new ClientController(new ClientStorage(Path.Combine(_root, "state")), manageStartup: false,
+            connectors: manager, connectorTransport: () => new B2AccountTransport(accounts));
+        await host.SaveB2TransferAccountAsync(null, "old", "fixture", default);
+        var id = host.CustomAccounts("b2").Single().Id;
+        await host.SaveB2TransferAccountAsync(id, "new", "fixture", default);
+        await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveB2TransferAccountAsync(id, "other", "fixture", default));
+        Assert.AreEqual(id, host.CustomAccounts("b2").Single().Id);
+        Assert.AreEqual("bucket", (await host.GetTransferRootsAsync("b2", id, default)).Single().ContainerId);
+        Assert.IsFalse(host.Settings.IsConfigured);
+    }
+
     private sealed class B2AccountTransport(IReadOnlyDictionary<string, B2TransferEndpointTests.Server> accounts) : HttpMessageHandler
     {
         private B2TransferEndpointTests.Server? _server;

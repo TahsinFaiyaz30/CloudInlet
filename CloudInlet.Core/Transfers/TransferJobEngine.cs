@@ -81,6 +81,11 @@ public sealed class TransferJobEngine : IAsyncDisposable
         }
     }
 
+    public bool BeginBackupPass(string jobId)
+    {
+        lock (_gate) return !_running.ContainsKey(jobId) && _journal.BeginBackupPass(jobId);
+    }
+
     public void WaitForConnectors(string jobId)
     {
         lock (_gate)
@@ -99,7 +104,7 @@ public sealed class TransferJobEngine : IAsyncDisposable
         lock (_gate)
         {
             var job = _journal.FindJob(jobId);
-            if (job is null || job.State == TransferJobState.Completed || (job.State == TransferJobState.Cancelled && state != TransferJobState.Cancelled)) return;
+            if (job is null || (job.State == TransferJobState.Completed && !(job.Plan.IsFolderBackup && state == TransferJobState.Cancelled)) || (job.State == TransferJobState.Cancelled && state != TransferJobState.Cancelled)) return;
             _journal.SetState(jobId, state);
             work = null;
             if (_running.TryGetValue(jobId, out var runtime))
@@ -277,7 +282,12 @@ public sealed class TransferJobEngine : IAsyncDisposable
                         runtime.Items.TryRemove(item.Entry.Id, out _);
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                    catch (Exception error) { Fail(jobId, item.Entry, error, runtime); if (ordered) throw; }
+                    catch (Exception error)
+                    {
+                        if (await SkipChangedBackupItemAsync(item, error).ConfigureAwait(false)) continue;
+                        Fail(jobId, item.Entry, error, runtime);
+                        if (ordered) throw;
+                    }
                 }
             }
 
@@ -334,7 +344,29 @@ public sealed class TransferJobEngine : IAsyncDisposable
                         item.Entry.Size) { TransferJobId = jobId });
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch (Exception error) { Fail(jobId, item.Entry, error, runtime); if (ordered) throw; }
+                catch (Exception error)
+                {
+                    if (await SkipChangedBackupItemAsync(item, error).ConfigureAwait(false)) return;
+                    Fail(jobId, item.Entry, error, runtime);
+                    if (ordered) throw;
+                }
+            }
+
+            async Task<bool> SkipChangedBackupItemAsync(JournalItem item, Exception error)
+            {
+                if (!job.Plan.IsFolderBackup || error is not IOException) return false;
+                // Only the local source can establish that the saved revision has disappeared.
+                try { await source.OpenSource(item.Entry).ValidateAsync(token).ConfigureAwait(false); }
+                catch (TransferSourceChangedException)
+                {
+                    var checkpoint = _journal.UnfinishedUpload(jobId, item.Entry.Id);
+                    if (checkpoint is not null)
+                        await destination.DiscardUploadAsync(Request(job.Plan, item.Entry), item.Entry, checkpoint, token).ConfigureAwait(false);
+                    _journal.Finish(jobId, item.Entry, skipped: true);
+                    runtime.Items.TryRemove(item.Entry.Id, out _);
+                    return true;
+                }
+                return false;
             }
 
             async Task ProduceAsync()
@@ -416,7 +448,9 @@ public sealed class TransferJobEngine : IAsyncDisposable
 
     public static TransferUploadRequest Request(TransferJobPlan plan, TransferEntry entry)
     {
-        var operation = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(plan.Id + "|" + entry.Id + "|" + entry.Version))).ToLowerInvariant();
+        var identity = plan.Id + "|" + entry.Id + "|" + entry.Version;
+        if (plan.IsFolderBackup) identity += "|" + entry.RelativePath;
+        var operation = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
         var path = entry.RelativePath.TrimEnd('/');
         var policy = plan.ConflictPolicy;
         // Adapters select a stable alternate name only when the original is

@@ -52,6 +52,9 @@ public sealed class TransferJobJournal : IDisposable
                 checkpoint BLOB, receipt TEXT, error TEXT, verified INTEGER NOT NULL DEFAULT 0, delete_started INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(job_id,id), UNIQUE(job_id,path));
             CREATE INDEX IF NOT EXISTS transfer_queue ON transfer_items(job_id,state);
+            CREATE TABLE IF NOT EXISTS backup_baseline(
+                job_id TEXT NOT NULL, path TEXT NOT NULL, source_id TEXT NOT NULL, version TEXT NOT NULL,
+                PRIMARY KEY(job_id,path));
             PRAGMA user_version=1;
             """);
         using (var columns = Command("PRAGMA table_info(transfer_jobs)"))
@@ -103,6 +106,28 @@ public sealed class TransferJobJournal : IDisposable
         }
     }
 
+    internal bool BeginBackupPass(string jobId)
+    {
+        lock (_gate)
+        {
+            if (FindJob(jobId) is not { Plan.IsFolderBackup: true, State: TransferJobState.Completed }) return false;
+            using var transaction = _connection.BeginTransaction();
+            using var reset = Command("""
+                INSERT OR REPLACE INTO backup_baseline(job_id,path,source_id,version)
+                    SELECT job_id,path,id,json_extract(entry,'$.Version') FROM transfer_items
+                    WHERE job_id=$id AND state=$complete AND verified=1;
+                DELETE FROM transfer_items WHERE job_id=$id;
+                UPDATE transfer_jobs SET state=$ready, discovery_complete=0, cursor=NULL, error=NULL,
+                    file_count=0,total_bytes=0,completed_files=0,skipped_files=0,transferred_bytes=0,settled_bytes=0,skipped_bytes=0
+                    WHERE id=$id;
+                """, ("$id", jobId), ("$complete", (int)TransferItemState.Completed), ("$ready", (int)TransferJobState.Discovering));
+            reset.Transaction = transaction;
+            reset.ExecuteNonQuery();
+            transaction.Commit();
+            return true;
+        }
+    }
+
     internal void SaveDiscovery(string jobId, TransferDiscoveryPage page, string? nestedDestination = null, bool caseSensitive = false)
     {
         lock (_gate)
@@ -122,6 +147,13 @@ public sealed class TransferJobJournal : IDisposable
                 if (nestedDestination is not null && (relative.Equals(nestedDestination, comparison) ||
                     (job.Plan.Operation == TransferOperation.Move || !job.Plan.IncludeDestinationContents) && relative.StartsWith(nestedDestination + "/", comparison))) continue;
                 if (PathRules.IsExcluded(entry.RelativePath.TrimEnd('/'), job.Plan.Exclusions)) continue;
+                if (job.Plan.IsFolderBackup)
+                {
+                    using var unchanged = Command("SELECT 1 FROM backup_baseline WHERE job_id=$job AND path=$path AND source_id=$id AND version=$version",
+                        ("$job", jobId), ("$path", relative), ("$id", entry.Id), ("$version", entry.Version));
+                    unchanged.Transaction = transaction;
+                    if (unchanged.ExecuteScalar() is not null) continue;
+                }
                 using var command = Command("INSERT INTO transfer_items(job_id,id,path,entry,state) VALUES($job,$id,$path,$entry,$state)",
                     ("$job", jobId), ("$id", entry.Id), ("$path", entry.RelativePath.TrimEnd('/')),
                     ("$entry", JsonSerializer.Serialize(entry)), ("$state", (int)TransferItemState.Queued));
@@ -179,6 +211,17 @@ public sealed class TransferJobJournal : IDisposable
             var list = new List<JournalItem>();
             while (reader.Read()) list.Add(ReadItem(reader));
             return list;
+        }
+    }
+
+    internal TransferCheckpoint? UnfinishedUpload(string jobId, string entryId)
+    {
+        lock (_gate)
+        {
+            using var cmd = Command("SELECT entry,state,bytes,checkpoint,receipt,error,verified,delete_started FROM transfer_items " +
+                "WHERE job_id=$job AND id=$id AND checkpoint IS NOT NULL AND receipt IS NULL", ("$job", jobId), ("$id", entryId));
+            using var row = cmd.ExecuteReader();
+            return row.Read() ? ReadItem(row).Checkpoint : null;
         }
     }
 
@@ -276,6 +319,10 @@ public sealed class TransferJobJournal : IDisposable
                 ("$cancelled", (int)TransferJobState.Cancelled), ("$id", jobId));
             items.Transaction = transaction;
             items.ExecuteNonQuery();
+            using var baseline = Command("DELETE FROM backup_baseline WHERE job_id IN (SELECT id FROM transfer_jobs WHERE " + cancelled + ")",
+                ("$cancelled", (int)TransferJobState.Cancelled), ("$id", jobId));
+            baseline.Transaction = transaction;
+            baseline.ExecuteNonQuery();
             using var jobs = Command("DELETE FROM transfer_jobs WHERE " + cancelled, ("$cancelled", (int)TransferJobState.Cancelled), ("$id", jobId));
             jobs.Transaction = transaction;
             jobs.ExecuteNonQuery();
@@ -424,6 +471,9 @@ public static class TransferValidation
             plan.Exclusions.Any(value => value is null || value.Length > 4096 || value.Contains("..") || value.Contains(':')))
             throw new InvalidDataException("The transfer plan has an invalid identity, operation, or exclusions.");
         ValidateLocation(plan.Source); ValidateLocation(plan.Destination);
+        if (plan.IsFolderBackup && (plan.Operation != TransferOperation.Copy || plan.Source.Provider != "local" ||
+            plan.Destination.Provider == "local" || plan.ConflictPolicy != TransferConflictPolicy.Replace))
+            throw new InvalidDataException("A folder backup copies a local folder to a selected cloud destination.");
         if (plan.Source.Provider == plan.Destination.Provider && plan.Source.AccountId == plan.Destination.AccountId &&
             plan.Source.ContainerId == plan.Destination.ContainerId)
         {

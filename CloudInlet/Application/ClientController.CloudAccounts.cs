@@ -44,7 +44,7 @@ public sealed partial class ClientController
             _oneDriveClients.TryRemove(id, out _);
         }
         AddActivity(new(DateTimeOffset.UtcNow, Core.ActivityKind.Information, "", "Connected OneDrive · " + profile.Name));
-        NotifyChanged();
+        AccountsChanged();
         return profile;
     }
 
@@ -112,7 +112,7 @@ public sealed partial class ClientController
     }
 
     public TransferLocation GetB2TransferRoot(string bucketId, string bucketName, string prefix = "") =>
-        new("b2", Settings.AccountId, bucketId, "", Core.Sync.PathRules.NormalizePrefix(prefix), "Backblaze B2 · " + bucketName);
+        new("b2", BackupAccountId, bucketId, "", Core.Sync.PathRules.NormalizePrefix(prefix), "Backblaze B2 · " + bucketName);
 
     public TransferLocation GetBackupTransferLocation(string name)
     {

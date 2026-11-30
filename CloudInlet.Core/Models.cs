@@ -5,9 +5,10 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
     ActivityKind Kind, TransferPhase Phase, long Bytes, long TotalBytes)
 {
     public double BytesPerSecond { get; init; }
+    public string? LocalRoot { get; init; }
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
-public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error }
+public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync }
 /// <summary>The exact root and B2 namespace that produced an event. Contains no credentials.</summary>
 public sealed record ActivityLocation(string RootPath, string? BackupName, string RelativePath, string BucketId, string Prefix);
 public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, string Path, string Message,
@@ -48,6 +49,7 @@ public sealed record AppSettings
     public string BucketId { get; init; } = "";
     public string BucketName { get; init; } = "";
     public string AccountId { get; init; } = "";
+    public string? PreviousBackupAccountId { get; init; }
     public string RootPath { get; init; } = BuildInfo.DefaultRootPath;
     public string Prefix { get; init; } = "CloudInlet/";
     public bool StartAtSignIn { get; init; } = true;

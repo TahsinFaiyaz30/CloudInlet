@@ -269,7 +269,8 @@ public sealed partial class MainWindow : Window
     private static string NormalizeNavigationRoute(string? route) => route?.Trim() switch
     {
         "activity" => "activity", "backup" => "backup", "files" => "files", "services" or "connectors" => "services", "settings" or "settings/home" => "settings",
-        "settings/b2-transfer" => "settings/b2-transfer", "settings/account" => "settings/account", "settings/onedrive" => "settings/onedrive", "settings/sync" => "settings/sync",
+        string custom when custom.StartsWith("settings/provider-", StringComparison.Ordinal) && CloudInlet.Core.Connectors.ConnectorFormat.ValidId(custom[18..]) => custom,
+        "settings/b2-transfer" => "settings/account", "settings/account" => "settings/account", "settings/onedrive" => "settings/onedrive", "settings/sync" => "settings/sync",
         "settings/network" => "settings/network", "settings/appearance" => "settings/appearance",
         "settings/general" => "settings/general", "settings/about" => "settings/about",
         "settings/notifications" => "settings/notifications",
@@ -403,6 +404,7 @@ public sealed partial class MainWindow : Window
     private void Refresh()
     {
         if (_closed) return;
+        RefreshAccountChoices();
         _viewModel.Refresh();
         var settings = DisplaySettings;
         var snapshot = DisplaySnapshot;
@@ -422,8 +424,8 @@ public sealed partial class MainWindow : Window
         var hasService = canPauseTransfers || HasConnectedService;
         WelcomePanel.Visibility = hasService ? Visibility.Collapsed : Visibility.Visible;
         ConnectedOverview.Visibility = hasService ? Visibility.Visible : Visibility.Collapsed;
-        FilesConnectPanel.Visibility = settings.IsConfigured ? Visibility.Collapsed : Visibility.Visible;
-        FilesConnectedPanel.Visibility = settings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        FilesConnectPanel.Visibility = BackupSettings.IsConfigured ? Visibility.Collapsed : Visibility.Visible;
+        FilesConnectedPanel.Visibility = BackupSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         RecentActivitySection.Visibility = canPauseTransfers && _viewModel.HasActivity ? Visibility.Visible : Visibility.Collapsed;
         ActivityEmpty.Visibility = _viewModel.HasActivityRows ? Visibility.Collapsed : Visibility.Visible;
         ActivityQueueCoverage.Visibility = _viewModel.HasQueueCoverage ? Visibility.Visible : Visibility.Collapsed;
@@ -432,14 +434,14 @@ public sealed partial class MainWindow : Window
         OverviewLastSync.Visibility = _viewModel.HasLastSync ? Visibility.Visible : Visibility.Collapsed;
         UpdatePageHeader();
         BackupSuggestion.Visibility = settings.IsConfigured && settings.Backups.Count + settings.CustomBackups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        BackupConnectInfo.IsOpen = !settings.IsConfigured;
-        CancelConnectionButton.Visibility = settings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        BackupConnectInfo.IsOpen = !BackupSettings.IsConfigured;
+        CancelConnectionButton.Visibility = EditorSettings.IsConfigured || _newBackup is not null ? Visibility.Visible : Visibility.Collapsed;
         TransferProgressPanel.Visibility = _viewModel.IsProgressVisible ? Visibility.Visible : Visibility.Collapsed;
         TransferProgress.IsIndeterminate = _viewModel.IsProgressIndeterminate;
         ReviewDeletionsButton.Visibility = snapshot.State == ClientState.Attention && snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
         OpenFolderButton.Style = snapshot.State == ClientState.Attention ? null : _openFolderAccentStyle;
-        DisconnectButton.Visibility = settings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
-        DisconnectAccountCard.Visibility = settings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        DisconnectButton.Visibility = EditorSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        DisconnectAccountCard.Visibility = EditorSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         RefreshStartupAvailability(HasConnectedService);
         SettingsAccountHeading.Text = "Cloud services";
         SettingsAccountAction.Content = HasConnectedService ? "Manage services" : "Choose service";
@@ -455,7 +457,7 @@ public sealed partial class MainWindow : Window
         RefreshBackups();
         RefreshCustomBackups();
         RefreshFileScopes();
-        if (_versionLocation is { } versionLocation && !ActivityLocationResolver.MatchesCurrentRoot(versionLocation, settings))
+        if (_versionLocation is { } versionLocation && !ActivityLocationResolver.MatchesCurrentRoot(versionLocation, BackupSettings))
         {
             _activityCloudRevision++;
             _versionLocation = null;
@@ -466,7 +468,7 @@ public sealed partial class MainWindow : Window
         RefreshProtectedFolders();
         ApplyTheme(settings.Theme);
         UpdateFluentLayout();
-        if (!ReferenceEquals(_loadedSettings, settings) && !_busy) LoadSettings();
+        if ((!ReferenceEquals(_loadedSettings, settings) || !ReferenceEquals(_loadedEditor, EditorSettings)) && !_busy) LoadSettings();
     }
 
     private void Navigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -547,6 +549,7 @@ public sealed partial class MainWindow : Window
             "services" => "Cloud services",
             "settings" => _settingsRoute switch
             {
+                var route when route.StartsWith("provider-", StringComparison.Ordinal) => Manager.Snapshot.Installed.GetValueOrDefault(route[9..])?.Current.Manifest.Name ?? "Connector accounts",
                 "account" => "Account",
                 "b2-transfer" => "Connect Backblaze B2",
                 "onedrive" => "OneDrive",
@@ -583,10 +586,13 @@ public sealed partial class MainWindow : Window
         // Backup changes, reconnection, and tray quick settings also replace the
         // settings object. Refresh untouched fields while preserving edits the
         // user has made in this window until their own save succeeds.
-        if (reloadAccount || previous is null || BucketNameBox.Text == previous.BucketName) BucketNameBox.Text = settings.BucketName;
-        if (reloadAccount || previous is null || KeyIdBox.Text == previous.KeyId) KeyIdBox.Text = settings.KeyId;
-        if (reloadAccount || previous is null || RootPathBox.Text == previous.RootPath) RootPathBox.Text = settings.RootPath;
-        if (reloadAccount || previous is null || PrefixBox.Text == previous.Prefix) PrefixBox.Text = settings.Prefix;
+        var editor = EditorSettings;
+        var priorEditor = _loadedEditor;
+        _loadedEditor = editor;
+        if (reloadAccount || priorEditor is null || BucketNameBox.Text == priorEditor.BucketName) BucketNameBox.Text = editor.BucketName;
+        if (reloadAccount || priorEditor is null || KeyIdBox.Text == priorEditor.KeyId) KeyIdBox.Text = editor.KeyId;
+        if (reloadAccount || priorEditor is null || RootPathBox.Text == priorEditor.RootPath) RootPathBox.Text = editor.RootPath;
+        if (reloadAccount || priorEditor is null || PrefixBox.Text == priorEditor.Prefix) PrefixBox.Text = editor.Prefix;
         _loadingPreferences = true;
         try
         {
@@ -607,11 +613,16 @@ public sealed partial class MainWindow : Window
         }
         finally { _loadingPreferences = false; }
         AccountHeading.Text = "Backblaze B2";
-        AccountDescription.Text = settings.IsConfigured ? "Replace your application key or review connection options." : "Enter your private bucket and application key.";
-        ConnectButton.Content = settings.IsConfigured ? "Update connection" : "Connect account";
+        AccountDescription.Text = editor.IsConfigured ? "Replace your application key or review connection options." : "Enter your private bucket and application key.";
+        if (editor.IsConfigured) UseBackupFolder.IsChecked = true;
+        else if (reloadAccount) UseBackupFolder.IsChecked = _editingTransferAccount is null;
+        UseBackupFolder.IsEnabled = !editor.IsConfigured;
+        UseBackupFolder_Changed(this, new RoutedEventArgs());
+        LocationLockedHint.Visibility = editor.Backups.Count + editor.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectButton.Content = editor.IsConfigured || _editingTransferAccount is not null ? "Update connection" : "Connect account";
         // The sync root identity and key namespace are fixed once registered with
         // Windows. A credential refresh must not silently start another tree.
-        BucketNameBox.IsReadOnly = RootPathBox.IsReadOnly = PrefixBox.IsReadOnly = settings.Backups.Count + settings.CustomBackups.Count > 0;
+        BucketNameBox.IsReadOnly = RootPathBox.IsReadOnly = PrefixBox.IsReadOnly = editor.Backups.Count + editor.CustomBackups.Count > 0;
     }
 
     private void UpdateResponsiveLayout()
@@ -748,7 +759,7 @@ public sealed partial class MainWindow : Window
             RefreshBackupMetadata();
             _cloudImportRevision = "";
         }
-        var settings = DisplaySettings;
+        var settings = BackupSettings;
         var revision = $"{settings.RootPath}|{settings.IsConfigured}|{_busy}|{_backupMetadataRevision}|" +
             string.Join('|', settings.Backups.Select(folder => $"{folder.Name}:{folder.DestinationPath}")) + "|" +
             string.Join('|', _viewModel.Preview?.WindowsFolderPaths?.Select(folder => $"{folder.Key}:{folder.Value}") ?? []) + "|" +
@@ -762,7 +773,7 @@ public sealed partial class MainWindow : Window
         {
             foreach (var (name, toggle) in _backupSwitches)
             {
-                var backup = DisplaySettings.Backups.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                var backup = BackupSettings.Backups.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 var card = _backupCards[name];
                 var primary = CommonBackups.Contains(name) || backup is not null;
                 if (primary != BackupRows.Children.Contains(card))
@@ -809,8 +820,8 @@ public sealed partial class MainWindow : Window
 
     private void RefreshCloudImportSources()
     {
-        foreach (var card in CloudImportRows.Children.OfType<SettingsCard>()) card.IsEnabled = DisplaySettings.IsConfigured && !_busy && !_importInProgress;
-        var settings = DisplaySettings;
+        foreach (var card in CloudImportRows.Children.OfType<SettingsCard>()) card.IsEnabled = BackupSettings.IsConfigured && !_busy && !_importInProgress;
+        var settings = BackupSettings;
         var revision = $"{settings.IsConfigured}|{settings.RootPath}|{_viewModel.Preview is not null}|" +
             string.Join('|', settings.CustomBackups.Select(folder => folder.SourcePath));
         if (revision == _cloudImportRevision) return;
@@ -865,7 +876,7 @@ public sealed partial class MainWindow : Window
                 Description = CreateFolderDescription(candidate.ProviderName, candidate.Path),
                 HeaderIcon = FluentIcons.Create("cloud", 28),
                 IsClickEnabled = true,
-                IsEnabled = DisplaySettings.IsConfigured && !_busy && !_importInProgress,
+                IsEnabled = BackupSettings.IsConfigured && !_busy && !_importInProgress,
                 MinHeight = 88,
                 Padding = new Thickness(20, 14, 20, 14),
                 Tag = candidate.Path
@@ -882,7 +893,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshCustomBackups()
     {
-        var settings = DisplaySettings;
+        var settings = BackupSettings;
         var revision = string.Join("|", settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}:{folder.Prefix}")) + $"|{_busy}|" +
             string.Join('|', _backupJobs.Where(job => job.Key.StartsWith("custom:", StringComparison.Ordinal)).Select(job => $"{job.Key}:{job.Value.Status}"));
         AddCustomBackupButton.IsEnabled = settings.IsConfigured && !_busy && !_backupJobs.ContainsKey(CustomAddJobKey);
@@ -940,7 +951,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshProtectedFolders()
     {
-        var settings = DisplaySettings;
+        var settings = BackupSettings;
         var revision = $"{settings.IsConfigured}|{_busy}|" + string.Join('|', settings.Backups.Select(folder => $"{folder.Name}:{folder.DestinationPath}")) +
             string.Join('|', settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}"));
         ProtectedFoldersSection.Visibility = settings.IsConfigured && settings.Backups.Count + settings.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -979,8 +990,8 @@ public sealed partial class MainWindow : Window
         {
             // Resolve against the latest settings; the folder list can change
             // after the shortcut was rendered. Opening does not hydrate files.
-            var path = folder.Custom ? _controller.Settings.CustomBackups.FirstOrDefault(item => item.Name == folder.Name)?.SourcePath :
-                _controller.Settings.Backups.FirstOrDefault(item => item.Name == folder.Name)?.DestinationPath;
+            var path = folder.Custom ? BackupController.Settings.CustomBackups.FirstOrDefault(item => item.Name == folder.Name)?.SourcePath :
+                BackupController.Settings.Backups.FirstOrDefault(item => item.Name == folder.Name)?.DestinationPath;
             if (path is null) throw new InvalidOperationException("This folder is no longer backed up. Review Folder backup to choose a current folder.");
             SystemIntegration.OpenFolder(path);
         }
@@ -1018,7 +1029,7 @@ public sealed partial class MainWindow : Window
 
     private ImageSource? GetKnownFolderVisual(string name, int pixels)
     {
-        var backup = DisplaySettings.Backups.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var backup = BackupSettings.Backups.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         var path = backup is not null && Directory.Exists(backup.OriginalPath) ? backup.OriginalPath
             : _backupMetadataPaths.GetValueOrDefault(name) ?? backup?.DestinationPath;
         return GetFolderVisual(path, pixels, name);
@@ -1035,7 +1046,7 @@ public sealed partial class MainWindow : Window
             if (GetFolderVisual(card.Tag as string, pixels) is { } source) card.HeaderIcon = new ImageIcon { Source = source, Width = 40, Height = 40, Tag = "folder" };
         foreach (var button in ProtectedFolderRows.Children.OfType<Button>())
             if (button.Tag is ProtectedFolderLink folder && button.Content is StackPanel panel && panel.Children[0] is ImageIcon image)
-                image.Source = folder.Custom ? GetFolderVisual(DisplaySettings.CustomBackups.FirstOrDefault(item => item.Name == folder.Name)?.SourcePath, pixels)
+                image.Source = folder.Custom ? GetFolderVisual(BackupSettings.CustomBackups.FirstOrDefault(item => item.Name == folder.Name)?.SourcePath, pixels)
                     : GetKnownFolderVisual(folder.Name, pixels);
         UpdateFileScopeLabels();
     }
@@ -1062,11 +1073,11 @@ public sealed partial class MainWindow : Window
         });
 
     private string? SelectedBackupName => (FileScopeBox.SelectedItem as SyncFolderItem)?.BackupName;
-    private string SelectedFileRoot => (FileScopeBox.SelectedItem as SyncFolderItem)?.RootPath ?? _controller.Settings.RootPath;
+    private string SelectedFileRoot => (FileScopeBox.SelectedItem as SyncFolderItem)?.RootPath ?? BackupController.Settings.RootPath;
 
     private void RefreshFileScopes()
     {
-        var settings = DisplaySettings;
+        var settings = BackupSettings;
         FileScopeBox.Visibility = settings.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var revision = settings.RootPath + "|" + string.Join("|", settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}"));
         if (_fileScopesRevision == revision) return;
@@ -1103,7 +1114,7 @@ public sealed partial class MainWindow : Window
         if (FileScopeBox.SelectedItem is not SyncFolderItem scope) return;
         FileFolderName.Text = scope.BackupName is null ? "CloudInlet folder" : scope.Name;
         FileFolderPath.Text = scope.RootPath;
-        var knownFolderName = DisplaySettings.Backups.FirstOrDefault(folder => SameFolderPath(folder.DestinationPath, scope.RootPath))?.Name;
+        var knownFolderName = BackupSettings.Backups.FirstOrDefault(folder => SameFolderPath(folder.DestinationPath, scope.RootPath))?.Name;
         FileLocationCard.HeaderIcon = GetFolderVisual(scope.RootPath, IconPixels(48), knownFolderName) is { } folderIcon
             ? new ImageIcon { Source = folderIcon, Width = 48, Height = 48, Tag = "folder" } : FluentIcons.Create("folder", 48);
     }
@@ -1111,7 +1122,7 @@ public sealed partial class MainWindow : Window
     private void OpenFileFolder_Click(object sender, RoutedEventArgs args)
     {
         if (_viewModel.Preview is not null) return;
-        try { _controller.LaunchFolder(SelectedBackupName); }
+        try { BackupController.LaunchFolder(SelectedBackupName); }
         catch (Exception error) { ShowError(error); }
     }
 
@@ -1125,7 +1136,7 @@ public sealed partial class MainWindow : Window
             if (name.Length == 0) name = new DirectoryInfo(source).Name;
             if (name.Length == 0 || name.Length > 64 || name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.EndsWith('.') || name.EndsWith(' '))
                 throw new InvalidOperationException("Choose a backup name up to 64 characters without slashes or Windows filename symbols.");
-            await _controller.AddCustomBackupAsync(source, name, token);
+            await BackupController.AddCustomBackupAsync(source, name, token);
             if (!_closed)
             {
                 // The user can prepare the next folder while this one waits.
@@ -1139,7 +1150,7 @@ public sealed partial class MainWindow : Window
     private async void RemoveCustomBackup_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _closed || _viewModel.Preview is not null || sender is not FrameworkElement { Tag: string name } || _backupJobs.ContainsKey(CustomStopJobKey(name))) return;
-        var folder = _controller.Settings.CustomBackups.SingleOrDefault(item => item.Name == name);
+        var folder = BackupController.Settings.CustomBackups.SingleOrDefault(item => item.Name == name);
         if (folder is null) return;
         await RunFolderJobAsync(CustomStopJobKey(name), false, "Waiting for stop review…", async token =>
         {
@@ -1156,7 +1167,7 @@ public sealed partial class MainWindow : Window
             if (await ShowModalAsync(dialog, () => SetFolderBackupStatus(CustomStopJobKey(name), "Reviewing the stop choice…")) != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
             SetFolderBackupStatus(CustomStopJobKey(name), "Preparing local files; starts when ready…");
-            await _controller.RemoveCustomBackupAsync(name, token);
+            await BackupController.RemoveCustomBackupAsync(name, token);
             if (!_closed) ShowInfo($"{name} backup stopped. Your local files and B2 files were retained.");
         });
     }
@@ -1202,7 +1213,7 @@ public sealed partial class MainWindow : Window
         {
             // Only this folder is busy. Other folders can be selected while the
             // controller serializes reviewed file transfers in the background.
-            var setup = new BackupSetupDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), name, stopping: !enabling)
+            var setup = new BackupSetupDialog(BackupController, WinRT.Interop.WindowNative.GetWindowHandle(this), name, stopping: !enabling)
             { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
             if (await ShowModalAsync(setup, () => SetFolderBackupStatus(name, "Choosing files and location…")) != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
@@ -1211,8 +1222,8 @@ public sealed partial class MainWindow : Window
             if (setup.DirectCloudTransferRequested)
             {
                 var endpoint = enabling
-                    ? _controller.GetB2TransferRoot(DisplaySettings.BucketId, DisplaySettings.BucketName, DisplaySettings.Prefix + name + "/")
-                    : _controller.GetBackupTransferLocation(name);
+                    ? BackupController.GetB2TransferRoot(BackupSettings.BucketId, BackupSettings.BucketName, BackupSettings.Prefix + name + "/")
+                    : BackupController.GetBackupTransferLocation(name);
                 cloudChoice = await PickCloudTransferAsync(enabling ? null : endpoint, enabling ? endpoint : null,
                     cloudDestinationOnly: !enabling);
                 if (cloudChoice is null) return;
@@ -1226,13 +1237,13 @@ public sealed partial class MainWindow : Window
             }
             if (enabling)
             {
-                var review = await _controller.PreviewBackupAsync(name, setup.SourcePath, setup.TransferMode, setup.IncludeCurrentFiles, token);
+                var review = await BackupController.PreviewBackupAsync(name, setup.SourcePath, setup.TransferMode, setup.IncludeCurrentFiles, token);
                 token.ThrowIfCancellationRequested();
                 var dialog = new BackupReviewDialog(review) { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
                 SetFolderBackupStatus(name, "Waiting for review…");
                 if (await ShowModalAsync(dialog, () => SetFolderBackupStatus(name, "Reviewing the backup choice…")) != ContentDialogResult.Primary) return;
                 SetFolderBackupStatus(name, "Queued to turn backup on…");
-                var warning = await _controller.EnableReviewedBackupAsync(review, token, BackupProgress(name));
+                var warning = await BackupController.EnableReviewedBackupAsync(review, token, BackupProgress(name));
                 if (!_closed)
                 {
                     if (warning is not null)
@@ -1245,17 +1256,17 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                var review = await _controller.PreviewStopBackupAsync(name, setup.DestinationPath, setup.TransferMode, token);
+                var review = await BackupController.PreviewStopBackupAsync(name, setup.DestinationPath, setup.TransferMode, token);
                 token.ThrowIfCancellationRequested();
                 var dialog = new BackupReviewDialog(review, setup.FreeLocalSpace) { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
                 SetFolderBackupStatus(name, "Waiting for review…");
                 if (await ShowModalAsync(dialog, () => SetFolderBackupStatus(name, "Reviewing the stop choice…")) != ContentDialogResult.Primary) return;
                 SetFolderBackupStatus(name, "Queued to turn backup off…");
                 var warning = cloudChoice is null
-                    ? await _controller.DisableReviewedBackupAsync(review, token, BackupProgress(name), setup.FreeLocalSpace)
+                    ? await BackupController.DisableReviewedBackupAsync(review, token, BackupProgress(name), setup.FreeLocalSpace)
                     : null;
                 if (cloudChoice is not null)
-                    await _controller.StopBackupAndStartCloudTransferAsync(review, cloudChoice.Source!, cloudChoice.Destination!,
+                    await BackupController.StopBackupAndStartCloudTransferAsync(review, cloudChoice.Source!, cloudChoice.Destination!,
                         cloudChoice.Operation, cloudChoice.Conflicts, cloudChoice.Exclusions, token, cloudChoice.IncludeDestinationContents);
                 if (!_closed)
                 {
@@ -1265,7 +1276,7 @@ public sealed partial class MainWindow : Window
                         ShowWarning($"{name} backup is off", warning);
                     }
                     else ShowInfo(cloudChoice is null ? $"{name} backup is off. Windows now uses the reviewed location."
-                        : $"{name} backup is off. The B2 → OneDrive transfer is running; view Activity for its progress.");
+                        : $"{name} backup is off. The transfer to your chosen cloud destination is running; view Activity for its progress.");
                 }
             }
         }
@@ -1358,7 +1369,7 @@ public sealed partial class MainWindow : Window
         var directCloudTransferRequested = false;
         try
         {
-            var dialog = new SourceImportDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this), initialSourcePath: sourcePath)
+            var dialog = new SourceImportDialog(BackupController, WinRT.Interop.WindowNative.GetWindowHandle(this), initialSourcePath: sourcePath)
             { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
             if (await ShowModalAsync(dialog, () =>
             {
@@ -1374,9 +1385,9 @@ public sealed partial class MainWindow : Window
             {
                 _importStatus = "Import in progress; transfers start when ready.";
                 UpdateBackupBusyFooter();
-                if (dialog.ResumeCloudId is { } id) await _controller.ResumeCloudImportAsync(id, token);
-                else if (dialog.CloudPlan is { } cloud) await _controller.ImportCloudAsync(cloud, token);
-                else if (dialog.FolderPlan is { } folder) await _controller.ImportFolderAsync(folder, token);
+                if (dialog.ResumeCloudId is { } id) await BackupController.ResumeCloudImportAsync(id, token);
+                else if (dialog.CloudPlan is { } cloud) await BackupController.ImportCloudAsync(cloud, token);
+                else if (dialog.FolderPlan is { } folder) await BackupController.ImportFolderAsync(folder, token);
                 else return;
                 if (!_closed) ShowInfo("Import completed. The original source files were retained.");
             }
@@ -1409,13 +1420,29 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (_controller.Connectors.Issue("b2") is not null && !await InstallRequiredAsync("b2")) return;
+        var syncFolder = UseBackupFolder.IsChecked == true;
         await RunAsync("Connecting securely to Backblaze B2…", async () =>
         {
             if (string.IsNullOrWhiteSpace(ApplicationKeyBox.Password)) throw new InvalidOperationException("Enter your B2 application key to connect.");
-            await _controller.ConnectAsync(KeyIdBox.Text.Trim(), ApplicationKeyBox.Password, BucketNameBox.Text.Trim(), RootPathBox.Text.Trim(), PrefixBox.Text.Trim());
+            if (!syncFolder)
+            {
+                await _controller.SaveB2TransferAccountAsync(_editingTransferAccount, KeyIdBox.Text.Trim(), ApplicationKeyBox.Password, ConnectorToken);
+                ApplicationKeyBox.Password = "";
+                _editingTransferAccount = null; _editingBackup = null; _newBackup = null;
+                LoadSettings(reloadAccount: true);
+                if (_returnToTransfer is null) RequestNavigationRoute("services");
+                return;
+            }
+            var selected = _newBackup is not null ? null : _editingBackup ?? BackupController;
+            _editingBackup = await _controller.SaveBackupAccountAsync(selected, KeyIdBox.Text.Trim(), ApplicationKeyBox.Password,
+                BucketNameBox.Text.Trim(), RootPathBox.Text.Trim(), PrefixBox.Text.Trim(), ConnectorToken, _editingTransferAccount);
+            _editingTransferAccount = null;
+            _newBackup = null;
+            _selectedBackup = _editingBackup;
+            _accountsRevision = null;
             ApplicationKeyBox.Password = "";
             LoadSettings(reloadAccount: true);
-        }, "Your Backblaze B2 bucket is connected. CloudInlet is running in the background.");
+        }, syncFolder ? "Your Backblaze B2 bucket is connected." : "This B2 account is ready for cloud transfers.");
     }
 
     private async void Preference_Toggled(object sender, RoutedEventArgs args)
@@ -1529,8 +1556,11 @@ public sealed partial class MainWindow : Window
             };
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary) return;
             var selectedMode = dialog.Mode;
-            var outcome = await _controller.DisconnectAsync(selectedMode);
+            var account = _editingBackup ?? BackupController;
+            var outcome = await _controller.DisconnectBackupAccountAsync(account, selectedMode, ConnectorToken);
+            _accountsRevision = null; _editingBackup = null; _newBackup = null; _editingTransferAccount = null;
             ApplicationKeyBox.Password = "";
+            RefreshAccountChoices();
             LoadSettings(reloadAccount: true, reloadPreferences: true);
             RefreshBackups(refreshMetadata: true);
             if (outcome?.RetentionWarning is { } retained) ShowWarning("Account disconnected", retained);
@@ -1572,7 +1602,7 @@ public sealed partial class MainWindow : Window
     private void OpenFolder_Click(object sender, RoutedEventArgs args)
     {
         if (_viewModel.Preview is not null) return;
-        try { _controller.LaunchFolder(); }
+        try { BackupController.LaunchFolder(); }
         catch (Exception error) { ShowError(error); }
     }
 
@@ -1638,8 +1668,9 @@ public sealed partial class MainWindow : Window
         if (_viewModel.Preview is not null || sender is not FrameworkElement { DataContext: IActivityActionRow row } || row.Actions.Target is not { } target) return;
         try
         {
-            var folder = await ActivityRowNavigation.ResolveFolderAsync(target, _controller.Settings);
-            if (!_closed && ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings)) SystemIntegration.OpenFolder(folder);
+            var profile = AccountForLocation(target.Location) ?? throw new IOException("This backup account is no longer connected.");
+            var folder = await ActivityRowNavigation.ResolveFolderAsync(target, profile.Settings);
+            if (!_closed && AccountForLocation(target.Location) == profile) SystemIntegration.OpenFolder(folder);
         }
         catch (Exception error) { ShowError(error); }
     }
@@ -1651,11 +1682,18 @@ public sealed partial class MainWindow : Window
         catch (Exception error) { ShowError(error); }
     }
 
+    private ClientController? AccountForLocation(ActivityLocation location) =>
+        _controller.BackupProfiles.FirstOrDefault(p => ActivityLocationResolver.MatchesCurrentRoot(location, p.Settings));
+
     public async Task ShowActivityCloudAsync(ActivityActionTarget target)
     {
         if (_viewModel.Preview is not null || _closed) return;
-        if (!target.CanViewCloud || !ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings))
+        var profile = AccountForLocation(target.Location);
+        if (!target.CanViewCloud || profile is null)
             throw new IOException("This activity belongs to a backup location that is no longer connected.");
+        _selectedBackup = profile;
+        _renderedAccountsVersion = -1; _accountsRevision = null;
+        RefreshAccountChoices();
         var request = ++_activityCloudRevision;
         RefreshFileScopes();
         if (FileScopeBox.ItemsSource is not IEnumerable<SyncFolderItem> scopes ||
@@ -1679,9 +1717,9 @@ public sealed partial class MainWindow : Window
         // Independent requests keep navigation and folder choices responsive.
         try
         {
-            var versions = await _controller.GetVersionsAsync(target.Location.RelativePath, target.Location.BackupName);
+            var versions = await profile.GetVersionsAsync(target.Location.RelativePath, target.Location.BackupName);
             if (_closed || request != _activityCloudRevision ||
-                !ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings) ||
+                !ActivityLocationResolver.MatchesCurrentRoot(target.Location, BackupController.Settings) ||
                 SelectedBackupName != target.Location.BackupName || FilePathBox.Text.Trim().Replace('\\', '/') != target.Location.RelativePath) return;
             VersionsList.ItemsSource = versions.OrderByDescending(item => item.ModifiedUtc).Select(item => new VersionItem(item)).ToList();
             VersionsEmptyLabel.Text = "No retained versions found.";
@@ -1691,7 +1729,7 @@ public sealed partial class MainWindow : Window
         catch
         {
             if (_closed || request != _activityCloudRevision ||
-                !ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings) ||
+                !ActivityLocationResolver.MatchesCurrentRoot(target.Location, BackupController.Settings) ||
                 SelectedBackupName != target.Location.BackupName || FilePathBox.Text.Trim().Replace('\\', '/') != target.Location.RelativePath) return;
             if (!_closed && request == _activityCloudRevision)
                 VersionsEmptyLabel.Text = "Cloud versions could not be loaded. Try Version history again.";
@@ -1703,7 +1741,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (_closed || request != _activityCloudRevision || CurrentRoute != "files" ||
-                !ActivityLocationResolver.MatchesCurrentRoot(location, _controller.Settings) ||
+                !ActivityLocationResolver.MatchesCurrentRoot(location, BackupController.Settings) ||
                 SelectedBackupName != location.BackupName || FilePathBox.Text.Trim().Replace('\\', '/') != location.RelativePath) return;
             RootGrid.UpdateLayout();
             VersionPathLabel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true });
@@ -1764,8 +1802,7 @@ public sealed partial class MainWindow : Window
     {
         // Remove the view on navigation so a device-code poll is cancelled by
         // Unloaded. Visibility.Collapsed alone does not unload a WinUI element.
-        if (route != "b2-transfer") TransferAccountDetail.Content = null;
-        else TransferAccountDetail.Content ??= BuildB2TransferAccountPage();
+        if (route == "b2-transfer") route = "account";
         if (route != "onedrive") OneDriveSettingsDetail.Content = null;
         else if (OneDriveSettingsDetail.Content is null)
         {
@@ -1776,10 +1813,16 @@ public sealed partial class MainWindow : Window
         }
         var routes = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal)
         {
-            ["b2-transfer"] = TransferAccountDetail, ["account"] = AccountSettingsDetail, ["onedrive"] = OneDriveSettingsDetail, ["sync"] = SyncSettingsDetail,
+            ["account"] = AccountSettingsDetail, ["onedrive"] = OneDriveSettingsDetail, ["sync"] = SyncSettingsDetail,
             ["network"] = NetworkSettingsDetail, ["appearance"] = AppearanceSettingsDetail,
             ["general"] = GeneralSettingsDetail, ["notifications"] = NotificationSettingsDetail, ["about"] = AboutSettingsDetail
         };
+        if (route.StartsWith("provider-", StringComparison.Ordinal))
+        {
+            routes[route] = TransferAccountDetail;
+            RenderProviderAccounts(route[9..]);
+        }
+        else { TransferAccountDetail.Content = null; TransferAccountDetail.Visibility = Visibility.Collapsed; }
         _settingsRoute = routes.ContainsKey(route) ? route : "home";
         foreach (var panel in routes.Values) panel.Visibility = Visibility.Collapsed;
         SettingsHub.Visibility = _settingsRoute == "home" ? Visibility.Visible : Visibility.Collapsed;
@@ -1795,15 +1838,15 @@ public sealed partial class MainWindow : Window
 
     private void CancelConnection_Click(object sender, RoutedEventArgs args)
     {
+        _newBackup = null; _editingBackup = null; _editingTransferAccount = null;
         ApplicationKeyBox.Password = "";
         LoadSettings(reloadAccount: true);
         Refresh();
-        NavigateToParent();
     }
 
     private async void ChooseRoot_Click(object sender, RoutedEventArgs args)
     {
-        if (_controller.Settings.Backups.Count + _controller.Settings.CustomBackups.Count > 0)
+        if (EditorSettings.Backups.Count + EditorSettings.CustomBackups.Count > 0)
         {
             ShowInfo("Turn off system folder backups before changing the account or sync folder.");
             return;
@@ -1828,7 +1871,7 @@ public sealed partial class MainWindow : Window
 
     private string SelectedFilePath()
     {
-        if (!_controller.Settings.IsConfigured) throw new InvalidOperationException("Connect your Backblaze B2 bucket first.");
+        if (!BackupController.Settings.IsConfigured) throw new InvalidOperationException("Connect your Backblaze B2 bucket first.");
         var path = FilePathBox.Text.Trim().Replace('\\', '/');
         ValidateRelativePath(path);
         return path;
@@ -1841,23 +1884,23 @@ public sealed partial class MainWindow : Window
     }
 
     private async void PinFile_Click(object sender, RoutedEventArgs args) =>
-        await RunAsync("Making your file available offline…", () => _controller.SetPinAsync(SelectedFilePath(), PinMode.AlwaysAvailable, SelectedBackupName), "This file is set to always stay on this device.");
+        await RunAsync("Making your file available offline…", () => BackupController.SetPinAsync(SelectedFilePath(), PinMode.AlwaysAvailable, SelectedBackupName), "This file is set to always stay on this device.");
 
     private async void FreeSpace_Click(object sender, RoutedEventArgs args) =>
-        await RunAsync("Freeing downloaded file space…", () => _controller.FreeSpaceAsync(SelectedFilePath(), SelectedBackupName), "Downloaded content was released. Your cloud copy is still available.");
+        await RunAsync("Freeing downloaded file space…", () => BackupController.FreeSpaceAsync(SelectedFilePath(), SelectedBackupName), "Downloaded content was released. Your cloud copy is still available.");
 
     private async void Versions_Click(object sender, RoutedEventArgs args) =>
         await RunAsync("Loading retained B2 versions…", async () =>
         {
             var path = SelectedFilePath();
             var backupName = SelectedBackupName;
-            var settings = _controller.Settings;
+            var settings = BackupController.Settings;
             var custom = backupName is null ? null : settings.CustomBackups.Single(folder => folder.Name == backupName);
             var location = new ActivityLocation(custom?.SourcePath ?? settings.RootPath, backupName, path, settings.BucketId, custom?.Prefix ?? settings.Prefix);
             var request = ++_activityCloudRevision;
-            var versions = await _controller.GetVersionsAsync(path, backupName);
+            var versions = await BackupController.GetVersionsAsync(path, backupName);
             if (_closed || request != _activityCloudRevision || SelectedBackupName != backupName || FilePathBox.Text.Trim().Replace('\\', '/') != path ||
-                !ActivityLocationResolver.MatchesCurrentRoot(location, _controller.Settings)) return;
+                !ActivityLocationResolver.MatchesCurrentRoot(location, BackupController.Settings)) return;
             VersionsEmptyLabel.Text = "No retained versions found.";
             _versionPath = $"{FileFolderName.Text} / {path}";
             _versionLocation = location;
@@ -1872,7 +1915,7 @@ public sealed partial class MainWindow : Window
         RestoreVersionButton.IsEnabled = !_busy && CanRestoreSelectedVersion();
 
     private bool CanRestoreSelectedVersion() => _versionLocation is { } location &&
-        ActivityLocationResolver.MatchesCurrentRoot(location, _controller.Settings) &&
+        ActivityLocationResolver.MatchesCurrentRoot(location, BackupController.Settings) &&
         VersionsList.SelectedItem is VersionItem { File.Action: "upload" } selected &&
         selected.File.Key.Equals(location.Prefix + location.RelativePath, StringComparison.Ordinal);
 
@@ -1892,9 +1935,9 @@ public sealed partial class MainWindow : Window
                 RequestedTheme = RootGrid.RequestedTheme
             };
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary) return;
-            if (!ActivityLocationResolver.MatchesCurrentRoot(location, _controller.Settings))
+            if (!ActivityLocationResolver.MatchesCurrentRoot(location, BackupController.Settings))
                 throw new IOException("The backup location changed. Load its version history again before restoring.");
-            await _controller.RestoreVersionAsync(version.File, location.BackupName);
+            await BackupController.RestoreVersionAsync(version.File, location.BackupName);
             ShowInfo("The selected version was restored.");
         });
     }
@@ -1913,13 +1956,15 @@ public sealed partial class MainWindow : Window
         {
             var snapshot = _controller.Snapshot;
             if (snapshot.State != ClientState.Attention || !snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)) return;
-            var count = snapshot.Pending;
+            var reviewed = _controller.PendingDeletionReviews();
+            var count = reviewed.Sum(r => r.Review.Versions.Count);
+            if (count == 0) return;
             var dialog = new ContentDialog
             {
                 XamlRoot = RootGrid.XamlRoot,
                 RequestedTheme = RootGrid.RequestedTheme,
                 Title = "Approve these deletions?",
-                Content = $"CloudInlet detected {count:N0} pending deletion{(count == 1 ? "" : "s")}. {snapshot.Message}\n\nApproving applies these deletions to the other side of sync. Review your files before continuing. Retained B2 versions and local recovery copies depend on the type of deletion.",
+                Content = new ScrollViewer { MaxHeight = 320, Content = SourceImportDialog.Text(string.Join("\n\n", reviewed.Select(r => r.Review.Description))) },
                 PrimaryButtonText = $"Approve {count:N0} deletion{(count == 1 ? "" : "s")}",
                 CloseButtonText = "Keep paused",
                 DefaultButton = ContentDialogButton.Close
@@ -1928,7 +1973,7 @@ public sealed partial class MainWindow : Window
             // Recheck after the dialog: a new scan may replace the pending set.
             if (_controller.Snapshot.Pending != count || !_controller.Snapshot.Message.Equals(snapshot.Message, StringComparison.Ordinal))
                 throw new InvalidOperationException("The pending deletions changed. Review them again before approving.");
-            _controller.ApprovePendingDeletions();
+            foreach (var item in reviewed) item.Engine.ApproveDeletions(item.Review);
             ShowInfo("The reviewed deletions were approved. CloudInlet will continue syncing.");
         });
     }

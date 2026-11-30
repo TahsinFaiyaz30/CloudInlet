@@ -26,7 +26,9 @@ public sealed class NativeRegistrationTests
                 commits++;
             });
             await service.DisconnectAsync();
-            await service.ConnectAsync(root, account, (_, _, _, _, _) => Task.CompletedTask, CancellationToken.None, () => commits++);
+            var registration = service.RegistrationId;
+            await service.ConnectAsync(root, account, (_, _, _, _, _) => Task.CompletedTask, CancellationToken.None, () => commits++, canonicalRegistration: true);
+            Assert.AreEqual(registration, service.RegistrationId, "Reconnect the verified registration even across the two historical ID formats.");
             Assert.AreEqual(1, commits);
         }
         finally

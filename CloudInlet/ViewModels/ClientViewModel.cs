@@ -69,7 +69,8 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     {
         var snapshot = Preview?.Snapshot ?? _controller.Snapshot;
         var settings = Preview?.Settings ?? _controller.Settings;
-        IsConfigured = settings.IsConfigured;
+        var profiles = Preview is null ? _controller.BackupProfiles.Where(p => p.Settings.IsConfigured).Select(p => p.Settings).ToArray() : [settings];
+        IsConfigured = profiles.Any(p => p.IsConfigured);
         StatusTitle = snapshot.State switch
         {
             ClientState.NotConnected => "Ready to connect",
@@ -137,9 +138,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         HasActivity = events.Length > 0;
         RefreshTransfers(snapshot);
         foreach (var row in Activity)
-            row.Actions.SetTarget(ActivityLocationResolver.ForActivity(row.Event, settings), Preview is not null);
+            row.Actions.SetTarget(profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null);
         foreach (var row in _transferItems.Values)
-            row.Actions.SetTarget(ActivityLocationResolver.ForTransfer(row.Transfer, settings), Preview is not null);
+            row.Actions.SetTarget(row.Transfer.LocalRoot is null
+                ? ActivityLocationResolver.ForTransfer(row.Transfer, settings)
+                : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null);
         if (HasTransferSummary && snapshot.State == ClientState.Syncing)
         {
             StatusDescription = TransferSummary;
@@ -193,10 +196,12 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         HasTransferSummary = HasTransfers || HasQueue;
         AdditionalTransfersSummary = activeCount > RecentTransfers.Count ? $"{activeCount - RecentTransfers.Count:N0} more in progress" : "";
         HasAdditionalTransfers = AdditionalTransfersSummary.Length > 0;
+        var retryCount = queued.Count(item => item.Transfer.Phase == TransferPhase.Retrying);
         TransferSummary = string.Join(" · ", new[]
         {
             activeCount > 0 ? $"{activeCount:N0} in progress" : "",
-            queueCount > 0 ? $"{queueCount:N0} queued" : ""
+            queueCount > retryCount ? $"{queueCount - retryCount:N0} queued" : "",
+            retryCount > 0 ? $"{retryCount:N0} awaiting retry" : ""
         }.Where(value => value.Length > 0));
         QueueSummary = queueCount > 0 ? $"{queueCount:N0} file{(queueCount == 1 ? "" : "s")} queued" : "";
         QueueCoverage = queueCount > queued.Count ? $"Showing the next {queued.Count:N0} of {queueCount:N0} queued files. This list updates as files start." : "";
@@ -299,6 +304,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
         ActivityKind.Backup when activity.Message.Contains("stopped", StringComparison.OrdinalIgnoreCase) || activity.Message.Contains("restored to", StringComparison.OrdinalIgnoreCase) => "Backup stopped",
         ActivityKind.Backup when activity.Message.Contains("Recovered", StringComparison.OrdinalIgnoreCase) => "Backup recovered",
         ActivityKind.Backup => "Folder backup",
+        ActivityKind.FolderSync => "Folder sync",
         ActivityKind.Conflict => "Conflict preserved",
         ActivityKind.Error => "Needs attention",
         _ => "CloudInlet"
@@ -318,7 +324,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
         ActivityKind.Download => "\uE896",
         ActivityKind.Delete => "\uE74D",
         ActivityKind.Restore => "\uE777",
-        ActivityKind.Backup => "\uE8B7",
+        ActivityKind.Backup or ActivityKind.FolderSync => "\uE8B7",
         ActivityKind.Conflict or ActivityKind.Error => "\uE7BA",
         _ => "\uE946"
     };
@@ -344,7 +350,7 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
         TransferPhase.Uploading => "Uploading",
         TransferPhase.Downloading => "Downloading",
         TransferPhase.Verifying => _transfer.Kind == ActivityKind.Download ? "Verifying download" : "Verifying upload",
-        TransferPhase.Retrying => _transfer.Kind == ActivityKind.Download ? "Retrying download" : "Retrying upload",
+        TransferPhase.Retrying => _transfer.Kind == ActivityKind.Download ? "Download awaiting next sync" : "Upload awaiting next sync",
         TransferPhase.Paused => _transfer.Kind == ActivityKind.Download ? "Download paused" : "Upload paused",
         _ => "Transferring"
     };

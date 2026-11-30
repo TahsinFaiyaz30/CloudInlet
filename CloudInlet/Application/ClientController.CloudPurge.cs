@@ -17,6 +17,7 @@ public sealed partial class ClientController
         var saved = new List<(string Provider, string Id, string Name)>();
         if (Settings.IsConfigured && File.Exists(Path.Combine(_storage.DirectoryPath, "credentials.dpapi")))
             saved.Add(("b2", Settings.AccountId, Settings.BucketName));
+        saved.AddRange(_backupProfiles.Values.Where(p => p.Settings.IsConfigured).Select(p => ("b2", p.BackupAccountId, p.Settings.BucketName)));
         saved.AddRange(OneDriveAccounts.Select(a => ("onedrive", a.Id, a.Name)));
         var vault = Path.Combine(_storage.DirectoryPath, "ConnectorAccounts");
         if (Directory.Exists(vault))
@@ -31,7 +32,7 @@ public sealed partial class ClientController
             var issue = Connectors.Issue(a.Provider);
             if (issue is null && Connectors.NeedsRestart(a.Provider)) issue = "Restart CloudInlet to use the updated connector.";
             if (issue is null && manifest?.Capabilities.HasFlag(ConnectorCapabilities.Purge) != true) issue = "This connector does not support cloud purge.";
-            return new PurgeAccount(a.Provider, a.Id, (manifest?.Name ?? a.Provider) + " · " + a.Name, issue, manifest?.LogoPng);
+            return new PurgeAccount(a.Provider, a.Id, (manifest?.Name ?? a.Provider) + " · " + AccountLabel(a.Provider, a.Id, a.Name), issue, manifest?.LogoPng);
         }).OrderBy(a => a.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
@@ -56,9 +57,8 @@ public sealed partial class ClientController
 
     private Func<TransferEntry, bool> PurgeBackupProtection(TransferLocation location)
     {
-        if (!UsesBackupBucket(location)) return _ => false;
-        var settings = Settings;
-        var roots = settings.CustomBackups.Select(folder => settings with { Prefix = folder.Prefix, RootPath = folder.SourcePath }).Prepend(settings).ToArray();
+        var roots = BackupProfiles.Where(p => p.UsesBackupBucket(location)).Select(p => p.Settings)
+            .SelectMany(s => s.CustomBackups.Select(folder => s with { Prefix = folder.Prefix, RootPath = folder.SourcePath }).Prepend(s)).ToArray();
         var prefix = location.Path.Length == 0 ? "" : location.Path.TrimEnd('/') + "/";
         return entry =>
         {

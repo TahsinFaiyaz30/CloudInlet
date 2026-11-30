@@ -77,7 +77,7 @@ public sealed partial class ClientController
             // activation attributes. A second cosmetic pass must not reject a valid
             // UNC or mounted-provider source after its verified copy has completed.
             journal.Save(record with { State = "Completed" });
-            AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Backup,
+            AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information,
                 Path.GetRelativePath(Settings.RootPath, reviewed.DestinationPath).Replace('\\', '/'),
                 $"Imported {reviewed.FileCount:N0} files. The source folder was retained; CloudInlet will back up the verified copies.", reviewed.TotalBytes)
             { Location = MainActivityLocation(Path.GetRelativePath(Settings.RootPath, reviewed.DestinationPath).Replace('\\', '/')) });
@@ -121,6 +121,7 @@ public sealed partial class ClientController
         IProgress<string>? progress = null)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        using var mapping = await LockFolderMappingsAsync(operation.Token);
         await _operations.WaitAsync(operation.Token);
         try
         {
@@ -198,6 +199,7 @@ public sealed partial class ClientController
         IProgress<string>? progress = null, bool freeLocalSpace = false)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        using var mapping = await LockFolderMappingsAsync(operation.Token);
         await _operations.WaitAsync(operation.Token);
         try
         {

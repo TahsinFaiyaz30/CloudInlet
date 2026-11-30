@@ -101,7 +101,8 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
             if (_connected) throw new InvalidOperationException("Disconnect the previous sync root before connecting another one.");
             if (!StorageProviderSyncRootManager.IsSupported()) throw new PlatformNotSupportedException("Windows Cloud Files is unavailable on this computer.");
             var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
-            var wasRegistered = ValidateRoot(root, accountIdentity, canonicalRegistration);
+            var existingRegistration = ValidateRoot(root, accountIdentity, canonicalRegistration);
+            var wasRegistered = existingRegistration is not null;
             Directory.CreateDirectory(root);
             ValidateAncestorLinks(root);
             if (!wasRegistered) RejectOrphanedPlaceholders(root, cancellationToken);
@@ -109,7 +110,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
             // Persist recovery before Windows creates the registration, so a crash after
             // registration cannot turn OS-removed placeholders into ordinary deletions.
             if (!wasRegistered) beforeNewRegistration?.Invoke();
-            var id = GetRegistrationId(accountIdentity, canonicalRegistration);
+            var id = existingRegistration?.Id ?? GetRegistrationId(accountIdentity, canonicalRegistration);
             var info = new StorageProviderSyncRootInfo
             {
                 Id = id,
@@ -133,8 +134,12 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
             var registeredNow = false;
             try
             {
-                StorageProviderSyncRootManager.Register(info);
-                registeredNow = true;
+                if (existingRegistration is null || existingRegistration.Version != info.Version ||
+                    !string.Equals(existingRegistration.IconResource, info.IconResource, StringComparison.OrdinalIgnoreCase))
+                {
+                    StorageProviderSyncRootManager.Register(info);
+                    registeredNow = true;
+                }
                 _registrationId = id;
                 var registered = StorageProviderSyncRootManager.GetSyncRootInformationForId(id);
                 if (!string.Equals(Path.TrimEndingDirectorySeparator(registered.Path.Path), root, StringComparison.OrdinalIgnoreCase))
@@ -170,7 +175,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
                     try { StorageProviderSyncRootManager.Unregister(id); _registrationId = null; }
                     catch (Exception rollback) { throw new AggregateException("Windows sync folder setup failed, and its new registration could not be rolled back.", failure, rollback); }
                 }
-                if (failure is COMException && !registeredNow)
+                if (failure is COMException && !registeredNow && !wasRegistered)
                     throw new IOException("Windows could not register this sync folder. Choose a visible local folder outside AppData, temporary, or system folders.", failure);
                 if (failure is COMException && registeredNow && _root is null)
                     throw new IOException("Windows could not expose this folder in File Explorer. Choose a visible folder outside AppData, temporary, or system folders.", failure);
@@ -1134,7 +1139,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
         return normalized;
     }
 
-    private static bool ValidateRoot(string root, string account, bool canonicalRegistration = false)
+    internal static StorageProviderSyncRootInfo? ValidateRoot(string root, string account, bool canonicalRegistration = false)
     {
         if (root.StartsWith("\\\\", StringComparison.Ordinal)) throw new IOException("Files On Demand requires a local NTFS drive.");
         var volume = new DriveInfo(Path.GetPathRoot(root)!);
@@ -1143,12 +1148,19 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
         if (string.Equals(Path.TrimEndingDirectorySeparator(volume.RootDirectory.FullName), root, StringComparison.OrdinalIgnoreCase))
             throw new IOException("A drive root cannot be used as the CloudInlet folder.");
         var id = GetRegistrationId(account, canonicalRegistration);
-        var sameRoot = false;
+        StorageProviderSyncRootInfo? sameRoot = null;
         foreach (var existing in StorageProviderSyncRootManager.GetCurrentSyncRoots())
         {
             var other = Path.TrimEndingDirectorySeparator(existing.Path.Path);
             if (string.IsNullOrEmpty(other)) continue;
-            if (existing.Id == id && string.Equals(root, other, StringComparison.OrdinalIgnoreCase)) { sameRoot = true; continue; }
+            if (string.Equals(root, other, StringComparison.OrdinalIgnoreCase) &&
+                (HasRegistrationIdentity(existing, account, canonicalRegistration) || HasRegistrationIdentity(existing, account, !canonicalRegistration)))
+            {
+                sameRoot = existing;
+                continue;
+            }
+            if (string.Equals(root, other, StringComparison.OrdinalIgnoreCase) && existing.ProviderId == ProviderId)
+                throw new IOException("This folder is already linked to a different CloudInlet bucket or prefix. Select the saved account to update its key. To use a different scope, choose an empty local folder, or reconnect the previous scope and choose Download files, then disconnect before moving its saved files aside.");
             if (string.Equals(root, other, StringComparison.OrdinalIgnoreCase) ||
                 root.StartsWith(other + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                 other.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -1157,7 +1169,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
         }
         // Cloud Files can register roots which the Shell filters out (e.g. hidden AppData roots).
         // Consult CfAPI as well so an unlisted provider root cannot be nested accidentally.
-        if (!sameRoot)
+        if (sameRoot is null)
         {
             for (var existingPath = new DirectoryInfo(root); existingPath is not null; existingPath = existingPath.Parent)
             {

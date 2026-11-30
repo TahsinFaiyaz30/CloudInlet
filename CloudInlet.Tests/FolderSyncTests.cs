@@ -184,6 +184,50 @@ public sealed class FolderSyncTests
         Assert.IsFalse(Directory.Exists(h.Path("invalid")));
     }
 
+    [TestMethod]
+    public async Task RemoteAndLocalFileAlreadyPresentNeedsNoExtraMarkerOrBackupNotification()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("already/there"));
+        await File.WriteAllTextAsync(h.Path("already/there/file.txt"), "fixture");
+        h.Cloud.Seed("already/there/file.txt", "fixture");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+        Assert.AreEqual(0, h.Cloud.Uploads);
+        Assert.IsFalse(h.Activity.Any(a => a.Kind == ActivityKind.Backup));
+        Directory.CreateDirectory(h.Path("empty/subfolder"));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Activity.Count(a => a.Kind == ActivityKind.FolderSync));
+        Assert.IsFalse(h.Activity.Any(a => a.Kind == ActivityKind.Backup));
+    }
+
+    [TestMethod]
+    public async Task NewB2ChildInDeletedLocalFolderRequiresReviewOfTheExactVersion()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("removed"));
+        await File.WriteAllTextAsync(h.Path("removed/old.txt"), "old");
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("removed"), true);
+        h.Cloud.Seed("removed/new.txt", "new");
+        await h.Engine.SyncNowAsync();
+        Assert.IsFalse(Directory.Exists(h.Path("removed")));
+        var review = h.Engine.CaptureDeletionReview()!;
+        StringAssert.Contains(review.Description, "removed/new.txt");
+        h.Engine.ApproveDeletions(review);
+        h.Cloud.Seed("removed/new.txt", "later version");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.IsFalse(Directory.Exists(h.Path("removed")));
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview());
+        await h.Engine.SyncNowAsync();
+        Assert.IsFalse(Directory.Exists(h.Path("removed")));
+        Assert.AreEqual(0, h.Cloud.Keys.Length);
+        Assert.IsTrue(h.Cloud.VersionKeys.Contains("CloudInlet/removed/new.txt"));
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "CloudInlet.Folder.Tests", Guid.NewGuid().ToString("N"));
@@ -192,6 +236,7 @@ public sealed class FolderSyncTests
         public SyncManifest Manifest { get; }
         public SyncEngine Engine { get; private set; }
         public SyncSnapshot Snapshot { get; private set; } = new(ClientState.NotConnected, "");
+        public List<ActivityEvent> Activity { get; } = [];
         public Harness()
         {
             Directory.CreateDirectory(Root);
@@ -200,7 +245,7 @@ public sealed class FolderSyncTests
         }
         private SyncEngine CreateEngine() => new(Cloud, new NoPlaceholders(), Manifest,
             new AppSettings { RootPath = Root, KeyId = "key", BucketId = "bucket" }, System.IO.Path.Combine(_directory, "Recovery"),
-            _ => { }, value => Snapshot = value);
+            activity => { lock (Activity) Activity.Add(activity); }, value => Snapshot = value);
         public string Path(string name) => System.IO.Path.Combine(Root, name.Replace('/', System.IO.Path.DirectorySeparatorChar));
         public async Task RestartAsync() { await Engine.DisposeAsync(); Engine = CreateEngine(); }
         public async ValueTask DisposeAsync()

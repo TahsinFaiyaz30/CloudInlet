@@ -36,6 +36,17 @@ public sealed partial class ClientController : IAsyncDisposable
 {
     private readonly ClientStorage _storage;
     private readonly SemaphoreSlim _operations = new(1, 1);
+    private readonly SemaphoreSlim _windowsFolderGate = new(1, 1);
+    private sealed class FolderLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+    private async Task<IDisposable> LockFolderMappingsAsync(CancellationToken token)
+    {
+        var gate = (_accountOwner ?? this)._windowsFolderGate;
+        await gate.WaitAsync(token);
+        return new FolderLease(gate);
+    }
     private readonly Action<string> _unregisterSyncRoot;
     private readonly bool _manageStartup;
     private readonly Func<AppSettings, string?> _cloudPauseReason;
@@ -72,9 +83,12 @@ public sealed partial class ClientController : IAsyncDisposable
 
     public ClientController(ClientStorage? storage = null, Action<string>? unregisterSyncRoot = null, bool manageStartup = true,
         Func<AppSettings, string?>? cloudPauseReason = null, ConnectorManager? connectors = null,
-        Func<HttpMessageHandler>? connectorTransport = null)
+        Func<HttpMessageHandler>? connectorTransport = null, string? backupProfileId = null, ClientController? accountOwner = null)
     {
         _storage = storage ?? new();
+        _backupProfileId = backupProfileId;
+        _accountOwner = accountOwner;
+        _transferBandwidth = accountOwner?._transferBandwidth ?? new();
         _connectorTransport = connectorTransport;
         Connectors = connectors ?? OpenConnectors(_storage.DirectoryPath);
         _unregisterSyncRoot = unregisterSyncRoot ?? global::Windows.Storage.Provider.StorageProviderSyncRootManager.Unregister;
@@ -88,13 +102,20 @@ public sealed partial class ClientController : IAsyncDisposable
             Snapshot = new(ClientState.Attention, "Settings need recovery: " + error.Message);
             _storage.Log(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", Snapshot.Message));
         }
-        InitializeCloudTransfers();
+        if (accountOwner is null) { InitializeCloudTransfers(); LoadBackupProfiles(); }
+        else if (_settingsRecoveryError is null)
+        {
+            try { InitializeBackupOwnership(); }
+            catch (Exception error) { _settingsRecoveryError = error.Message; SetStatus(new(ClientState.Attention, error.Message)); }
+        }
         _reconnectLoop = Task.Run(ReconnectAsync);
         _transferPulse = Task.Run(RefreshTransferSpeedsAsync);
     }
 
     public async Task StartAsync()
     {
+        foreach (var profile in _backupProfiles.Values.Where(p => p.Settings.IsConfigured))
+            await profile.StartAsync();
         if (_pendingDisconnectMode is { } pendingMode)
         {
             if (pendingMode != DisconnectMode.DisconnectOnly && Connectors.Issue("b2") is { } reason)
@@ -139,7 +160,15 @@ public sealed partial class ClientController : IAsyncDisposable
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), _lifetime.Token);
                 if (Settings.IsConfigured && !_disconnecting && (_engine is null || _customRoots.Count < Settings.CustomBackups.Count)) await StartAsync();
-                if (!_disconnecting) await RecoverCloudTransfersAsync(_lifetime.Token);
+                if (!_disconnecting)
+                {
+                    await RecoverCloudTransfersAsync(_lifetime.Token);
+                    if (_accountOwner is null)
+                    {
+                        try { RunDueFolderBackups(DateTimeOffset.UtcNow); }
+                        catch (Exception error) { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", "Folder backup check: " + error.Message)); }
+                    }
+                }
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -165,7 +194,7 @@ public sealed partial class ClientController : IAsyncDisposable
     }
 
     public async Task ConnectAsync(string keyId, string applicationKey, string bucketName, string rootPath,
-        string prefix, CancellationToken cancellationToken = default)
+        string prefix, CancellationToken cancellationToken = default, string? expectedPhysicalAccount = null)
     {
         EnsureSettingsHealthy();
         if (_pendingDisconnectMode is not null) throw new IOException("Finish the pending account disconnect before changing this connection. Choose Disconnect only to retain local files without downloading.");
@@ -176,33 +205,76 @@ public sealed partial class ClientController : IAsyncDisposable
         rootPath = Path.GetFullPath(rootPath);
         prefix = PathRules.NormalizePrefix(prefix);
         await _operations.WaitAsync(cancellationToken);
+        IBackupSession? verified = null;
+        if (_accountOwner is not null && !Settings.IsConfigured) Settings = SharedBackupPreferences(Settings, _accountOwner.Settings);
+        var previous = Settings;
+        B2Credentials? previousCredentials = null;
+        var replacing = false;
+        var pausedForReconnect = new List<string>();
         try
         {
             var settings = Settings with { KeyId = keyId.Trim(), BucketName = bucketName.Trim(), RootPath = rootPath, Prefix = prefix };
             PathRules.ValidateSettings(settings);
             if ((Settings.Backups.Count > 0 || Settings.CustomBackups.Count > 0) && (!Settings.RootPath.Equals(settings.RootPath, StringComparison.OrdinalIgnoreCase) || Settings.BucketName != settings.BucketName || Settings.Prefix != settings.Prefix))
                 throw new IOException("Stop system folder backups before changing the account, bucket, prefix, or sync folder.");
-            await ResetB2CloudTransferConnectionAsync(cancellationToken);
-            await CloseConnectionAsync();
             var credentials = new B2Credentials(settings.KeyId, applicationKey);
-            await OpenConnectionAsync(credentials, settings, cancellationToken);
+            verified = OpenBackup(Connectors, _transferBandwidth, transport: _connectorTransport);
+            var (account, bucket) = await verified.ConnectBackupAsync(credentials, settings.BucketName, settings.Prefix, cancellationToken);
+            var expected = expectedPhysicalAccount ?? (Settings.IsConfigured ? Settings.AccountId : _backupProfileId is not null ? Settings.PreviousBackupAccountId : null);
+            if (expected is not null && account.AccountId != expected)
+                throw new IOException("This key belongs to another B2 account. Choose Add account to connect it separately.");
+            if (Settings.IsConfigured && (Settings.Backups.Count > 0 || Settings.CustomBackups.Count > 0) &&
+                Settings.BucketId != bucket.Id)
+                throw new IOException("This bucket has a different identity. Stop its existing folder backups before choosing a new bucket.");
+            foreach (var other in (_accountOwner ?? this).BackupProfiles.Where(p => p != this && p.Settings.IsConfigured &&
+                p.Settings.AccountId == account.AccountId && p.Settings.BucketId == bucket.Id))
+                if (Core.Transfers.TransferValidation.FoldersOverlap(other.Settings.Prefix, settings.Prefix, true))
+                    throw new IOException("Another backup account already syncs this B2 bucket and prefix. Choose a separate prefix or edit the saved account.");
+            ValidatePersonalRoot(settings.RootPath);
+            settings = settings with { AccountId = account.AccountId, BucketId = bucket.Id };
+            WindowsPlaceholderService.ValidateRoot(Path.TrimEndingDirectorySeparator(settings.RootPath),
+                account.AccountId + ":" + bucket.Id + ":" + settings.Prefix, SyncRootMigrationIdentity.IsCanonical(settings, settings.RootPath));
+            if (previous.IsConfigured) previousCredentials = _storage.LoadCredentials();
+            await ResetB2CloudTransferConnectionAsync(pausedForReconnect, cancellationToken);
+            replacing = true;
+            await CloseConnectionAsync();
+            var ready = verified;
+            verified = null;
+            await OpenConnectionAsync(credentials, settings, cancellationToken, ready);
             _storage.SaveCredentials(credentials);
             _storage.SaveSettings(Settings);
             AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information, "", "Connected to Backblaze B2"));
         }
         catch (Exception error)
         {
-            await CloseConnectionAsync();
-            SetStatus(new(ClientState.Attention, error.Message));
+            if (replacing)
+            {
+                await CloseConnectionAsync();
+                Settings = previous;
+                if (previousCredentials is not null)
+                {
+                    _storage.SaveCredentials(previousCredentials);
+                    _storage.SaveSettings(previous);
+                    try { await OpenConnectionAsync(previousCredentials, previous, _lifetime.Token); }
+                    catch (Exception recovery) { SetStatus(new(ClientState.Attention, "Reconnect the saved account: " + recovery.Message)); }
+                }
+                else { _storage.ClearCredentials(); }
+            }
+            if (_engine is null) SetStatus(new(ClientState.Attention, error.Message));
             throw;
         }
-        finally { _operations.Release(); }
+        finally
+        {
+            verified?.Dispose();
+            _operations.Release();
+            if (_engine is not null) ResumeB2TransfersAfterReconnect(pausedForReconnect);
+        }
     }
 
-    private async Task OpenConnectionAsync(B2Credentials credentials, AppSettings settings, CancellationToken ct)
+    private async Task OpenConnectionAsync(B2Credentials credentials, AppSettings settings, CancellationToken ct, IBackupSession? verified = null)
     {
         SetStatus(new(ClientState.Connecting, "Connecting to Backblaze B2"));
-        var cloud = OpenBackup(Connectors, _transferBandwidth);
+        var cloud = verified ?? OpenBackup(Connectors, _transferBandwidth, transport: _connectorTransport);
         WindowsPlaceholderService? placeholders = null;
         try
         {
@@ -210,15 +282,17 @@ public sealed partial class ClientController : IAsyncDisposable
             cloud.ConfigureResumableUploads(Path.Combine(_storage.DirectoryPath, "Uploads"));
             cloud.Diagnostic += (_, message) => AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information, "", message));
             ValidatePersonalRoot(settings.RootPath);
-            var (account, bucket) = await cloud.ConnectBackupAsync(credentials, settings.BucketName, settings.Prefix, ct);
-            settings = settings with { AccountId = account.AccountId, BucketId = bucket.Id };
+            if (verified is null)
+            {
+                var verifiedAccount = await cloud.ConnectBackupAsync(credentials, settings.BucketName, settings.Prefix, ct);
+                settings = settings with { AccountId = verifiedAccount.Account.AccountId, BucketId = verifiedAccount.Bucket.Id };
+            }
             // Each account/root/prefix retains its own baseline across registration loss.
-            var identity = account.AccountId + "|" + bucket.Id + "|" + settings.Prefix + "|" + settings.RootPath.ToUpperInvariant();
             var stateName = SyncRootMigrationIdentity.StateName(settings, settings.RootPath, settings.Prefix);
             var manifest = new SyncManifest(Path.Combine(_storage.DirectoryPath, "State", stateName + ".sqlite"));
             placeholders = new WindowsPlaceholderService();
             placeholders.ConfigureTransferLimits(TransferLimits.For(settings).Downloads);
-            await placeholders.ConnectAsync(settings.RootPath, account.AccountId + ":" + bucket.Id + ":" + settings.Prefix,
+            await placeholders.ConnectAsync(settings.RootPath, settings.AccountId + ":" + settings.BucketId + ":" + settings.Prefix,
                 async (file, offset, length, destination, token) =>
                 {
                     await HydrateTrackedAsync(cloud, file, settings.Prefix, BuildInfo.ProductName, offset, length, destination, token,
@@ -306,10 +380,22 @@ public sealed partial class ClientController : IAsyncDisposable
         try
         {
             operation.Token.ThrowIfCancellationRequested();
-            return await SavePreferenceUpdateAsync(update);
+            var saved = await SavePreferenceUpdateAsync(update);
+            foreach (var profile in _backupProfiles.Values.Where(p => p.Settings.IsConfigured))
+                await profile.UpdatePreferencesAsync(update with { StartAtSignIn = null, SelectedExclusions = null, Theme = null, Notifications = null }, operation.Token);
+            return saved;
         }
         finally { _operations.Release(); }
     }
+
+    private static AppSettings SharedBackupPreferences(AppSettings account, AppSettings global) => account with
+    {
+        FilesOnDemand = global.FilesOnDemand, PauseOnMetered = global.PauseOnMetered, PauseOnBatterySaver = global.PauseOnBatterySaver,
+        UploadConcurrency = global.UploadConcurrency, DownloadConcurrency = global.DownloadConcurrency, UploadMode = global.UploadMode,
+        UploadBytesPerSecond = global.UploadBytesPerSecond, DownloadBytesPerSecond = global.DownloadBytesPerSecond, PollSeconds = global.PollSeconds,
+        Exclusions = global.Exclusions.ToList(), DisabledLegacyExclusions = global.DisabledLegacyExclusions.ToList(),
+        GuidedExclusions = global.GuidedExclusions.ToList()
+    };
 
     private async Task<AppSettings> SavePreferenceUpdateAsync(PreferenceUpdate update)
     {
@@ -423,6 +509,7 @@ public sealed partial class ClientController : IAsyncDisposable
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         cancellationToken = operation.Token;
+        using var mapping = await LockFolderMappingsAsync(cancellationToken);
         await _operations.WaitAsync(cancellationToken);
         try
         {
@@ -516,11 +603,16 @@ public sealed partial class ClientController : IAsyncDisposable
             throw new ArgumentException("Choose a backup name of at most 64 characters without path separators.");
         sourcePath = Path.GetFullPath(sourcePath);
         ValidatePersonalRoot(sourcePath);
+        using var mapping = await LockFolderMappingsAsync(cancellationToken);
         await _operations.WaitAsync(cancellationToken);
         try
         {
             EnsureConnected();
             if (Settings.CustomBackups.Any(folder => folder.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new IOException("A backup with this name already exists.");
+            foreach (var other in (_accountOwner ?? this).BackupProfiles.Where(p => p != this && p.Settings.IsConfigured))
+                if (other.Settings.CustomBackups.Select(f => f.SourcePath).Prepend(other.Settings.RootPath)
+                    .Any(path => IsNested(sourcePath, path) || IsNested(path, sourcePath)))
+                    throw new IOException("This local folder is already used by another backup account.");
             var folder = new CustomBackupFolder(name, sourcePath, Settings.Prefix + ".cloudinlet-backups/" + name + "/");
             // Save intent first: a crash after registration will reconnect the same source and prefix.
             var previous = Settings;
@@ -573,6 +665,7 @@ public sealed partial class ClientController : IAsyncDisposable
 
     public void Pause(TimeSpan? duration = null)
     {
+        foreach (var profile in _backupProfiles.Values) profile.Pause(duration);
         Interlocked.Exchange(ref _manualPauseUntilTicks, duration.HasValue ? (DateTimeOffset.UtcNow + duration.Value).UtcTicks : long.MaxValue);
         _engine?.Pause(duration); foreach (var root in _customRoots.Values) root.Engine.Pause(duration);
         PauseAllCloudTransfers();
@@ -581,6 +674,7 @@ public sealed partial class ClientController : IAsyncDisposable
     }
     public void Resume()
     {
+        foreach (var profile in _backupProfiles.Values) profile.Resume();
         if (_pendingDisconnectMode is not null)
         {
             SetStatus(new(ClientState.Attention, "Finish the pending account disconnect before resuming native sync."));
@@ -608,16 +702,16 @@ public sealed partial class ClientController : IAsyncDisposable
         foreach (var engine in _customRoots.Values.Select(root => root.Engine).Prepend(_engine).OfType<SyncEngine>())
             if (!ApplyManualPause(engine) && resume) engine.Resume();
     }
-    public void ApprovePendingDeletions()
-    {
-        if (_rootSnapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)) _engine?.ApproveDeletions();
-        foreach (var root in _customRoots.Values)
-            if (_customSnapshots.TryGetValue(root.Folder.Name, out var status) && status.Message.StartsWith("Review required:", StringComparison.Ordinal)) root.Engine.ApproveDeletions();
-    }
+    internal IReadOnlyList<(SyncEngine Engine, SyncEngine.DeletionReview Review)> PendingDeletionReviews() =>
+        BackupProfiles.SelectMany(p => p._customRoots.Values.Select(r => r.Engine).Prepend(p._engine).OfType<SyncEngine>())
+            .Select(engine => (Engine: engine, Review: engine.CaptureDeletionReview()))
+            .Where(item => item.Review is not null).Select(item => (item.Engine, item.Review!)).ToArray();
+
     public Task SyncNowAsync() => _pendingDisconnectMode is not null
         ? Task.FromException(new IOException("Finish the pending account disconnect before syncing this account."))
         : Task.WhenAll(new[] { _engine?.SyncNowAsync(_lifetime.Token) ?? Task.CompletedTask }
-        .Concat(_customRoots.Values.Select(root => root.Engine.SyncNowAsync(_lifetime.Token))));
+        .Concat(_customRoots.Values.Select(root => root.Engine.SyncNowAsync(_lifetime.Token)))
+        .Concat(_backupProfiles.Values.Where(p => p.Settings.IsConfigured).Select(p => p.SyncNowAsync())));
     public void LaunchFolder(string? backupName = null) => SystemIntegration.OpenFolder(backupName is null ? Settings.RootPath : GetCustom(backupName).Folder.SourcePath);
     public Task<IReadOnlyList<CloudObject>> GetVersionsAsync(string relativePath, string? backupName = null)
     {
@@ -700,6 +794,7 @@ public sealed partial class ClientController : IAsyncDisposable
                 ? speed.BytesPerSecond : 0
         }).ToArray();
         var all = _customSnapshots.Select(pair => (Name: pair.Key, Snapshot: pair.Value))
+            .Concat(_backupProfiles.Values.Where(p => p.Settings.IsConfigured).Select(p => (Name: p.Settings.BucketName, Snapshot: p.Snapshot)))
             .Concat(_cloudTransferSnapshots.Select(pair => (Name: "Cloud transfer", Snapshot: pair.Value)))
             .Prepend((Name: "", Snapshot: _rootSnapshot)).ToArray();
         static int Rank(ClientState state) => state switch { ClientState.Attention => 6, ClientState.Offline => 5,
@@ -711,7 +806,7 @@ public sealed partial class ClientController : IAsyncDisposable
         if (reviewed.Length > 0)
         {
             pending = reviewed.Sum(item => item.Snapshot.Pending);
-            message = $"Review required: {pending} files disappeared across {reviewed.Length} sync folders. Deletion sync is paused.";
+            message = $"Review required: {pending} pending deletions across {reviewed.Length} sync folders. Deletion sync is paused.";
         }
         else if (selected.Name.Length > 0) message = selected.Name + ": " + message;
         var previous = Snapshot;
@@ -743,7 +838,12 @@ public sealed partial class ClientController : IAsyncDisposable
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
-    private void AddActivity(ActivityEvent value) { if (_storage.Log(value)) NotifyChanged(); }
+    private void AddActivity(ActivityEvent value)
+    {
+        if (!_storage.Log(value)) return;
+        _accountOwner?.AddActivity(value);
+        NotifyChanged();
+    }
     private ActivityLocation MainActivityLocation(string relativePath)
     {
         var settings = Settings;
@@ -764,7 +864,7 @@ public sealed partial class ClientController : IAsyncDisposable
         var speed = new TransferSpeedMeter();
         long previousBytes = 0;
         _hydrationSpeeds[id] = speed;
-        _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Queued, 0, length);
+        _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Queued, 0, length) { LocalRoot = location?.RootPath };
         PublishAggregate();
         var admitted = false;
         var awaitingValidation = destination is HydrationStream;
@@ -917,13 +1017,18 @@ public sealed partial class ClientController : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _lifetime.Cancel();
+        await _reconnectLoop;
         if (_cloudTransferEngine is not null) await _cloudTransferEngine.DisposeAsync();
         await Task.WhenAll(_cloudTransferRuns.Values);
+        foreach (var profile in _backupProfiles.Values)
+        {
+            profile.Changed -= BackupProfileChanged;
+            await profile.DisposeAsync();
+        }
         _cloudTransferB2?.Dispose();
         _engine?.Pause();
         foreach (var root in _customRoots.Values) { root.Engine.Pause(); await root.Placeholders.DisconnectAsync(); }
         if (_placeholders is not null) await _placeholders.DisconnectAsync();
-        await _reconnectLoop;
         await _transferPulse;
         await _operations.WaitAsync();
         try { await CloseConnectionAsync(); }

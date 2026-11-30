@@ -113,7 +113,7 @@ internal sealed class CloudLocationPicker : IDisposable
                 yield return new(provider.Id, null, provider.Name, "Not connected", false, provider.LogoPng);
             foreach (var account in accounts)
                 yield return new(provider.Id, account.Id, account.Name == provider.Name ? provider.Name : provider.Name + " · " + account.Name,
-                    provider.Publisher, true, provider.LogoPng);
+                    _controller.DefaultAccount(provider.Id) == account.Id ? "Default account" : provider.Publisher, true, provider.LogoPng);
         }
     }
 

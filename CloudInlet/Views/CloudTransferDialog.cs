@@ -30,6 +30,7 @@ internal sealed class CloudTransferDialog : ContentDialog
     private readonly CloudTransferDraft? _draft;
     private CloudLocationSelection? _selectedSource, _selectedDestination;
     private CloudLocationPicker? _activePicker;
+    private readonly bool _folderBackup;
     private bool _review, _working, _closed, _initialized, _signInPresentation, _disposed;
     private int _pending;
     internal TransferLocation? Source => _selectedSource?.Location;
@@ -43,10 +44,10 @@ internal sealed class CloudTransferDialog : ContentDialog
     internal string? RequestedConnectionProvider { get; private set; }
 
     internal CloudTransferDialog(ClientController controller, nint owner, TransferLocation? source = null,
-        TransferLocation? destination = null, CloudTransferDraft? draft = null, bool cloudDestinationOnly = false)
+        TransferLocation? destination = null, CloudTransferDraft? draft = null, bool cloudDestinationOnly = false, bool folderBackup = false)
     {
         _controller = controller; _owner = owner; _fixedSource = source; _fixedDestination = destination;
-        _draft = draft;
+        _draft = draft; _folderBackup = folderBackup;
         _selectedSource = source is null ? draft?.Source : new(source.Provider, source.AccountId, source);
         _selectedDestination = destination is null ? draft?.Destination : new(destination.Provider, destination.AccountId, destination);
         Title = "Transfer files"; PrimaryButtonText = "Review transfer"; CloseButtonText = "Cancel";
@@ -56,7 +57,8 @@ internal sealed class CloudTransferDialog : ContentDialog
         _operation.SelectedIndex = draft?.Operation ?? 0;
         _conflicts.Items.Add("Stop and ask for review"); _conflicts.Items.Add("Skip existing files");
         _conflicts.Items.Add("Replace destination files"); _conflicts.Items.Add("Keep both with a different name");
-        _conflicts.SelectedIndex = draft?.Conflicts ?? 0;
+        _conflicts.SelectedIndex = folderBackup ? (int)TransferConflictPolicy.Replace : draft?.Conflicts ?? 0;
+        if (folderBackup) { _operation.SelectedIndex = 0; _operation.IsEnabled = _conflicts.IsEnabled = false; }
         _exclusions = draft is null ? new TransferExclusionEditor(controller.Settings.Exclusions
                 .Select(pattern => new TransferExclusionRule(pattern.Trim(),
                     !controller.Settings.DisabledLegacyExclusions.Contains(pattern, StringComparer.OrdinalIgnoreCase))))
@@ -91,9 +93,11 @@ internal sealed class CloudTransferDialog : ContentDialog
 
     private void RenderChoices()
     {
-        Title = "Transfer files"; PrimaryButtonText = "Review transfer"; SecondaryButtonText = "";
+        Title = _folderBackup ? "Back up a folder" : "Transfer files"; PrimaryButtonText = _folderBackup ? "Review backup" : "Review transfer"; SecondaryButtonText = "";
         _body.Children.Clear();
-        _body.Children.Add(SourceImportDialog.Text("Choose a source and destination. Review your choices before starting.", true));
+        _body.Children.Add(SourceImportDialog.Text(_folderBackup
+            ? "Choose a dedicated cloud folder. New and changed files are copied there automatically. Files you delete locally stay in this backup."
+            : "Choose a source and destination. Review your choices before starting.", true));
         _body.Children.Add(_error); _body.Children.Add(_locations); _body.Children.Add(_options); _body.Children.Add(_exclusions);
         RenderLocationSummary(_sourceSummary, Source, false);
         RenderLocationSummary(_destinationSummary, Destination, true);
@@ -204,7 +208,7 @@ internal sealed class CloudTransferDialog : ContentDialog
         {
             _includeDestination.IsChecked = false;
             _nestedDestination = await _controller.ReviewTransferPlanAsync(new(Guid.NewGuid().ToString("N"), Source, Destination,
-                Operation, Conflicts, Exclusions, DateTimeOffset.UtcNow), _lifetime.Token);
+                Operation, Conflicts, Exclusions, DateTimeOffset.UtcNow) { IsFolderBackup = _folderBackup }, _lifetime.Token);
             if (!_closed) RenderReview();
         }
         catch (Exception error) { ShowError(error); }
@@ -213,7 +217,7 @@ internal sealed class CloudTransferDialog : ContentDialog
     private void RenderReview()
     {
         if (Source is null || Destination is null) return;
-        _review = true; Title = "Review transfer"; PrimaryButtonText = "Start " + Operation.ToString().ToLowerInvariant(); SecondaryButtonText = "Back";
+        _review = true; Title = _folderBackup ? "Review folder backup" : "Review transfer"; PrimaryButtonText = _folderBackup ? "Start folder backup" : "Start " + Operation.ToString().ToLowerInvariant(); SecondaryButtonText = "Back";
         _body.Children.Clear();
         _body.Children.Add(SourceImportDialog.PairedContent(
             SourceImportDialog.PathCard("Source", Source.DisplayName, Source.Path.Length == 0 ? "Root folder" : Source.Path),
@@ -233,7 +237,9 @@ internal sealed class CloudTransferDialog : ContentDialog
         }
         _body.Children.Add(SourceImportDialog.Text("Conflicts: " + _conflicts.SelectedItem + Environment.NewLine +
             (Exclusions.Count == 0 ? "No exclusions" : "Exclusions: " + string.Join(", ", Exclusions)), true));
-        _body.Children.Add(SourceImportDialog.Text("You can pause, resume, or cancel this transfer in Activity.", true));
+        _body.Children.Add(SourceImportDialog.Text(_folderBackup
+            ? "CloudInlet checks this folder while the app is running. Matching destination names are replaced. Stopping the backup keeps both copies."
+            : "You can pause, resume, or cancel this transfer in Activity.", true));
         _body.Children.Add(_error);
     }
     internal async Task ShowReviewPresentationAsync()

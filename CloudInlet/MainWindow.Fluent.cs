@@ -85,6 +85,7 @@ public sealed partial class MainWindow
 
     private object? NavigationItemForRoute(string route) => route switch
     {
+        var custom when custom.StartsWith("settings/provider-", StringComparison.Ordinal) => ServicesNavigationItem,
         "settings/b2-transfer" or "settings/account" or "settings/onedrive" => ServicesNavigationItem,
         "settings" => Navigation.SettingsItem,
         _ when route.StartsWith("settings/", StringComparison.Ordinal) => Navigation.SettingsItem,
@@ -123,7 +124,8 @@ public sealed partial class MainWindow
         {
             "b2-transfer" => "Add an application key to use this account for cloud transfers.",
             "account" => "Connect your Backblaze B2 bucket and manage its connection.",
-            "onedrive" => "Manage the accounts you use for cloud transfers.",
+            var provider when provider.StartsWith("provider-", StringComparison.Ordinal) => "Manage the accounts you use for transfers and folder backups.",
+            "onedrive" => "Manage the accounts you use for transfers and folder backups.",
             "sync" => "Choose how files are stored and what stays out of your backup.",
             "network" => "Balance transfer speed, bandwidth, and battery life.",
             "appearance" => "Choose a look that feels at home on your desktop.",
@@ -190,8 +192,8 @@ public sealed partial class MainWindow
         PageBreadcrumb.Visibility = CanNavigateToParent ? Visibility.Visible : Visibility.Collapsed;
         if (_breadcrumbRoute == CurrentRoute) return;
         _breadcrumbRoute = CurrentRoute;
-        PageBreadcrumb.ItemsSource = !CanNavigateToParent ? Array.Empty<PageCrumb>() : _settingsRoute is "account" or "b2-transfer" or "onedrive"
-            ? new[] { new PageCrumb("Cloud services", "services", 0.65), new PageCrumb(_settingsRoute == "onedrive" ? "OneDrive" : "Backblaze B2", CurrentRoute) }
+        PageBreadcrumb.ItemsSource = !CanNavigateToParent ? Array.Empty<PageCrumb>() : _settingsRoute is "account" or "onedrive" || _settingsRoute.StartsWith("provider-", StringComparison.Ordinal)
+            ? new[] { new PageCrumb("Cloud services", "services", 0.65), new PageCrumb(_settingsRoute == "account" ? "Backblaze B2" : PageTitle.Text, CurrentRoute) }
             : new[] { new PageCrumb("Settings", "settings", 0.65), new PageCrumb(PageTitle.Text, CurrentRoute) };
     }
 
@@ -207,7 +209,7 @@ public sealed partial class MainWindow
     private void NavigateToParent()
     {
         if (!CanNavigateToParent) return;
-        if (_settingsRoute is "account" or "b2-transfer" or "onedrive") RequestNavigationRoute("services");
+        if (_settingsRoute is "account" or "onedrive" || _settingsRoute.StartsWith("provider-", StringComparison.Ordinal)) RequestNavigationRoute("services");
         else ReturnToSettingsHome();
     }
 

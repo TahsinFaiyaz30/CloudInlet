@@ -35,7 +35,7 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
             {
                 var id = Id(path, kind);
                 if (_items.ContainsKey(id)) continue;
-                _items.Add(id, new(id, rootName, path, kind, _paused ? TransferPhase.Paused : TransferPhase.Queued, 0, size));
+                _items.Add(id, new(id, rootName, path, kind, _paused ? TransferPhase.Paused : TransferPhase.Queued, 0, size) { LocalRoot = rootPath });
                 _totalBytes += size;
             }
     }
@@ -103,6 +103,24 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
             if (_items.Remove(id, out var item)) { _totalBytes -= item.TotalBytes; _progressBytes -= item.Bytes; }
             _active.Remove(id);
             _speeds.Remove(id);
+        }
+    }
+    public bool DiscardRemovedUploads(string path, bool subtree)
+    {
+        lock (_gate)
+        {
+            if (!subtree)
+            {
+                if (!_items.ContainsKey(Id(path, ActivityKind.Upload))) return false;
+                Discard(path, ActivityKind.Upload);
+                return true;
+            }
+            var prefix = path.TrimEnd('/') + "/";
+            var removed = _items.Values.Where(item => item.Kind == ActivityKind.Upload &&
+                (item.RelativePath.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+                 item.RelativePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))).ToArray();
+            foreach (var item in removed) Discard(item.RelativePath, ActivityKind.Upload);
+            return removed.Length != 0;
         }
     }
     public void Pause()

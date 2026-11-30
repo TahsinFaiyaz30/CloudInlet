@@ -4,6 +4,7 @@ public sealed record TransferJobPlan(string Id, TransferLocation Source, Transfe
     TransferOperation Operation, TransferConflictPolicy ConflictPolicy, IReadOnlyList<string> Exclusions,
     DateTimeOffset CreatedUtc)
 {
+    public bool IsFolderBackup { get; init; }
     public bool IncludeDestinationContents { get; init; }
 }
 

@@ -481,6 +481,8 @@
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
                         <StackPanel x:Name="BackupContent" Style="{StaticResource CloudInletPageContentStyle}">
+                            <ComboBox x:Name="BackupAccountPicker" Header="Backup account" HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="Backup account" SelectionChanged="BackupAccount_Changed" Visibility="Collapsed"/>
                             <InfoBar
                                 x:Name="BackupConnectInfo"
                                 IsOpen="True"
@@ -501,6 +503,13 @@
                                 </Grid>
                                 <Grid ColumnSpacing="12" RowSpacing="12" x:Name="BackupRows" />
                                 <Grid ColumnSpacing="12" RowSpacing="12" x:Name="MoreBackupRows" Visibility="Collapsed" />
+                            </StackPanel>
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Back up to a cloud account" Style="{StaticResource CloudInletSectionHeadingStyle}" />
+                                <TextBlock Text="Copy new and changed files from a local folder to the cloud account and folder you choose."
+                                           Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                <StackPanel x:Name="ScheduledBackups" Spacing="8" />
+                                <Button Content="Add folder backup" Click="AddScheduledBackup_Click" />
                             </StackPanel>
                             <StackPanel x:Name="CloudImportSection" Spacing="12" Visibility="Collapsed">
                                 <TextBlock Text="Bring in a cloud folder" Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -635,6 +644,8 @@
                                 </StackPanel>
                             </Border>
                             <StackPanel x:Name="FilesConnectedPanel" Spacing="24" Visibility="Collapsed">
+                                <ComboBox x:Name="FileAccountPicker" Header="Backup account" HorizontalAlignment="Stretch"
+                                          SelectionChanged="BackupAccount_Changed" Visibility="Collapsed" />
                                 <ComboBox
                                     x:Name="FileScopeBox"
                                     Header="Folder"
@@ -829,6 +840,11 @@
                                 <ContentControl x:Name="TransferAccountDetail" HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <ContentControl x:Name="OneDriveSettingsDetail" HorizontalContentAlignment="Stretch" Visibility="Collapsed" />
                                 <StackPanel x:Name="AccountSettingsDetail" Spacing="12" Visibility="Collapsed">
+                                    <StackPanel x:Name="B2AccountsPanel" Spacing="8">
+                                        <TextBlock Text="Connected accounts" Style="{StaticResource CloudInletSectionHeadingStyle}" />
+                                        <StackPanel x:Name="B2AccountsList" Spacing="6"/>
+                                        <Button Content="Add account" Click="AddB2Account_Click"/>
+                                    </StackPanel>
                                     <Border
                                         x:Name="ConnectionPanel"
                                         Padding="0"
@@ -857,6 +873,8 @@
                                             <Grid x:Name="AccountSectionsGrid" ColumnSpacing="16" RowSpacing="16" Tag="2" SizeChanged="SettingsDetailGrid_SizeChanged">
                                             <Border Style="{StaticResource CloudInletSurfaceStyle}">
                                             <StackPanel Spacing="16">
+                                            <CheckBox x:Name="UseBackupFolder" Content="Sync a folder on this PC" IsChecked="True"
+                                                      Checked="UseBackupFolder_Changed" Unchecked="UseBackupFolder_Changed" />
                                             <TextBlock Text="Account credentials" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
                                             <Grid x:Name="AccountCredentialFields" ColumnSpacing="16" RowSpacing="16">
                                                 <Grid.ColumnDefinitions>
@@ -939,7 +957,7 @@
                                                     </settings:SettingsCard>
                                                 </settings:SettingsExpander.Items>
                                             </settings:SettingsExpander>
-                                            <TextBlock Text="Location settings are locked while folder backups are enabled." Style="{StaticResource CloudInletBodySecondaryTextStyle}" Margin="4,0" />
+                                            <TextBlock x:Name="LocationLockedHint" Text="Location settings are locked while folder backups are enabled." Style="{StaticResource CloudInletBodySecondaryTextStyle}" Margin="4,0" />
                                             </StackPanel>
                                             </Grid>
                                         </StackPanel>
