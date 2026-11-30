@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.10",
+  "previousTag": "v1.2.9",
+  "summary": "Manage multiple cloud accounts, back up local folders to the destination you choose, and keep backup activity and deletion reviews accurate.",
+  "categories": [
+    {
+      "title": "Accounts and connections",
+      "items": [
+        {
+          "text": "Add your first or next B2 account on the same connection page. Edit a saved connection to replace its key while keeping the account, transfers and matching Windows sync folder associated.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        },
+        {
+          "text": "Manage saved accounts on each provider's page, give them recognizable names, and choose a default for new operations. Existing jobs keep their original account selection.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        }
+      ]
+    },
+    {
+      "title": "Folder backup",
+      "items": [
+        {
+          "text": "Back up a local folder to a selected account and cloud folder, including OneDrive and B2. Recurring passes reuse the verified file inventory across restarts. A local deletion leaves the copy at this one-way destination.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        },
+        {
+          "text": "Choose which B2 sync folder to manage in Folder backup and Files. Separate accounts can own separate local folders, and CloudInlet checks for overlapping mappings before connecting.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        },
+        {
+          "text": "When a synced folder is deleted locally, CloudInlet also reviews files found only in B2 and versions that changed in the cloud before applying the deletion. Newer versions that arrive after review require a fresh decision.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        }
+      ]
+    },
+    {
+      "title": "Activity and notifications",
+      "items": [
+        {
+          "text": "Routine folder scans no longer trigger backup-settings notifications for every folder marker. Activity distinguishes uploads waiting for retry and clears stale work after the local source disappears.",
+          "commits": ["2a73e2ecb175410148b14e4edad31b4a128e252a"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.2.10 and Backblaze B2 to 1.0.4 under Settings → Updates and about. Restart CloudInlet if prompted to activate the connector. OneDrive users can keep connector 1.0.3."
+  ],
+  "validation": {
+    "items": [
+      "Isolated Windows and simulated-provider checks cover sync-root registration, B2 key rotation, isolation between two accounts, backup recovery and reviewed cloud deletions. Live cloud accounts were outside this test run."
+    ],
+    "links": [
+      {"label": "Account and folder backup guide", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/2a73e2ecb175410148b14e4edad31b4a128e252a/docs/CONNECTORS.md"}
+    ]
+  },
+  "storeStatus": "The GitHub MSIX is the unsigned package prepared for Microsoft Store. Microsoft manages certification and rollout of version 1.2.10."
+}
