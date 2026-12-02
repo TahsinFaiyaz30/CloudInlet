@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.11",
+  "previousTag": "v1.2.10",
+  "summary": "Recover stalled Backblaze B2 backups, keep edited files under the right names, and verify deletions on both sides of PC sync.",
+  "categories": [
+    {
+      "title": "Stalled B2 uploads",
+      "items": [
+        {
+          "text": "Backblaze B2 connector 1.0.5 checks the exact file’s version history when a previous upload lost its response. It reuses a verified upload or sends the file again after an old pending request has settled. This also recovers files already waiting for retry, including empty files.",
+          "commits": ["59caece7d752277fada3ee6204b6bb90fa869815"]
+        }
+      ]
+    },
+    {
+      "title": "File names and conflicting edits",
+      "items": [
+        {
+          "text": "When the cloud copy disappears and you have edited the file on your PC, CloudInlet backs up your edit under its original name. A change to the timestamp alone no longer creates a conflict copy.",
+          "commits": ["59caece7d752277fada3ee6204b6bb90fa869815"]
+        },
+        {
+          "text": "If both copies have different edits, CloudInlet verifies the cloud download before moving the local file. It preserves and uploads the PC edit in the same sync pass.",
+          "commits": ["59caece7d752277fada3ee6204b6bb90fa869815"]
+        }
+      ]
+    },
+    {
+      "title": "File and folder deletions",
+      "items": [
+        {
+          "text": "CloudInlet checks the exact B2 name before acting on a missing file or folder. Activity reports a cloud removal after the item leaves the current B2 listing and explains when a local file was moved to Recovery. Earlier B2 versions follow the bucket’s retention settings.",
+          "commits": ["59caece7d752277fada3ee6204b6bb90fa869815"]
+        },
+        {
+          "text": "If a file disappears from the PC while its B2 version changes, CloudInlet asks you to review that version before hiding it. Unrelated files continue syncing while the decision is pending.",
+          "commits": ["59caece7d752277fada3ee6204b6bb90fa869815"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Install CloudInlet 1.2.11 through your usual app update channel. In Settings → Updates and about, install Backblaze B2 1.0.5 and restart CloudInlet if prompted. Existing connections and pending uploads carry forward."
+  ],
+  "validation": {
+    "items": [
+      "A live test with a registered Windows sync folder and a dedicated B2 bucket verified recovery after restart, a lost response for a committed zero-byte file, both sides of a conflicting edit, and file and empty-folder deletions across repeated scans."
+    ],
+    "links": [
+      {"label": "Live Windows and B2 regression test", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/59caece7d752277fada3ee6204b6bb90fa869815/CloudInlet.Tests/B2PcSyncAcceptanceTests.cs"}
+    ]
+  },
+  "storeStatus": "The GitHub MSIX is the unsigned package prepared for Microsoft Store. Microsoft manages certification and rollout of version 1.2.11."
+}
