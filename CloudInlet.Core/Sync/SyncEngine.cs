@@ -228,6 +228,30 @@ public sealed class SyncEngine : IAsyncDisposable
             if (!(directory ? remoteDirectories : remote).TryAdd(relative, file))
                 throw new InvalidDataException("B2 contains names that differ only by letter case. Resolve the collision before syncing to Windows.");
         }
+        // A paged listing can miss a key that another writer changed during the scan.
+        // Resolve missing baselines before planning deletions so review includes the actual
+        // current version, even when the file or folder has also disappeared from the PC.
+        var missing = baseline.Values.Where(e => !remote.ContainsKey(e.RelativePath))
+            .Select(e => (e.RelativePath, e.Remote.Key, Directory: false))
+            .Concat(directoryBaseline.Values.Where(e => !remoteDirectories.ContainsKey(e.RelativePath))
+                .Select(e => (e.RelativePath, e.Remote.Key, Directory: true)));
+        foreach (var (relative, key, directory) in missing)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (PathRules.IsExcluded(relative, settings, isDirectory: directory) || localSnapshot.IsUnavailable(relative)) continue;
+            try
+            {
+                if (await FindCurrentAsync(settings.BucketId, key, ct) is { } current)
+                    (directory ? remoteDirectories : remote).Add(relative, current);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                localSnapshot.Block(relative);
+                invalid++;
+                Record(ActivityKind.Error, relative, error.Message);
+            }
+        }
         ValidateRemoteHierarchy(remote.Keys, remoteDirectories.Keys);
         ValidateMixedHierarchy(localSnapshot, remote.Keys, remoteDirectories.Keys);
         // Missing paths are deletion candidates only inside successfully inspected portions
@@ -239,8 +263,8 @@ public sealed class SyncEngine : IAsyncDisposable
                 !(registrationRecovery.Contains("D:" + p) && !localSnapshot.Directories.Contains(p) && remoteDirectories.ContainsKey(p)) &&
                 (!localSnapshot.Directories.Contains(p) || !remoteDirectories.ContainsKey(p))).Select(p => "D:" + p)).ToList();
         var massDelete = deletions.Count >= 10 && deletions.Count > (baseline.Count + directoryBaseline.Count) / 4;
-        // A cloud-only child must not resurrect an entire locally deleted directory.
-        // Only infer a removed subtree from a previously verified entry, outside registration recovery.
+        // A cloud change must be reviewed before it restores a locally deleted file or subtree.
+        // Infer a removed subtree from a previously verified entry, outside registration recovery.
         var missingFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void TrackMissingAncestors(string path)
         {
@@ -256,8 +280,8 @@ public sealed class SyncEngine : IAsyncDisposable
             if (!local.ContainsKey(path) && !localSnapshot.Directories.Contains(path)) TrackMissingAncestors(path);
         }
         var residuals = remote.Where(it => !local.ContainsKey(it.Key) && !registrationRecovery.Contains("F:" + it.Key) &&
-            (!baseline.TryGetValue(it.Key, out var prior) || prior.Remote.FileId != it.Value.FileId) &&
-            Ancestors(it.Key).Any(missingFolders.Contains))
+            (baseline.TryGetValue(it.Key, out var prior) ? prior.Remote.FileId != it.Value.FileId :
+                Ancestors(it.Key).Any(missingFolders.Contains)))
             .Concat(remoteDirectories.Where(it => !localSnapshot.Directories.Contains(it.Key) && !registrationRecovery.Contains("D:" + it.Key) &&
             (!directoryBaseline.TryGetValue(it.Key, out var prior) || prior.Remote.FileId != it.Value.FileId) &&
             (missingFolders.Contains(it.Key) || Ancestors(it.Key).Any(missingFolders.Contains)))).ToArray();
@@ -278,37 +302,50 @@ public sealed class SyncEngine : IAsyncDisposable
             _pendingDeletionReview = needsReview ? review : null;
             if (needsReview)
             {
-                var label = residuals.Length > 0 ? $"{residuals.Length:N0} current B2 items are new or changed inside a locally deleted folder. Approving also hides these items." : "Changes apply to the other side of sync.";
+                var label = residuals.Length > 0 ? $"{residuals.Length:N0} current B2 items are new or changed at paths removed from this PC. Approving hides these versions in B2." : "Changes apply to the other side of sync.";
                 _reviewDescription = settings.RootPath + " — " + label + Environment.NewLine +
                     string.Join(Environment.NewLine, residuals.Select(r => r.Key).Concat(deletions.Select(d => d[2..])).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
             }
             _approvedDeletionReview = null;
         }
-        if (needsReview && !approved)
-        {
-            SetStatus(_snapshot with { State = ClientState.Attention,
-                Message = $"Review required: {review.Count} pending deletions. Deletion sync is paused.", Pending = review.Count });
-            return;
-        }
-        // Settle explicitly reviewed cloud-only children before dropping any baseline evidence.
-        foreach (var (relative, file) in residuals)
+        var waitingForReview = needsReview && !approved;
+        var deferred = waitingForReview
+            ? review.Select(item => item[..item.IndexOf('\0')]).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var errors = invalid + scanIssues.Count;
+        // Settle the exact reviewed cloud versions before dropping any baseline evidence.
+        foreach (var (relative, file) in approved ? residuals : [])
         {
             ct.ThrowIfCancellationRequested();
-            var root = Ancestors(relative).Prepend(relative).Last(missingFolders.Contains);
-            if (!IsAbsent(PathRules.FullPath(settings.RootPath, root))) { Wake(); return; }
-            await _cloud.HideReviewedAsync(settings.BucketId, file, ct);
-            if (file.Key.EndsWith('/')) remoteDirectories.Remove(relative);
-            else remote.Remove(relative);
-            Record(ActivityKind.Delete, relative, "Confirmed removal of the reviewed item from the current B2 backup.");
+            var directory = file.Key.EndsWith('/');
+            var root = Ancestors(relative).LastOrDefault(missingFolders.Contains) ?? relative;
+            try
+            {
+                if (!IsAbsent(PathRules.FullPath(settings.RootPath, root)))
+                {
+                    deferred.Add((directory ? "D:" : "F:") + relative);
+                    Wake();
+                    continue;
+                }
+                await _cloud.HideReviewedAsync(settings.BucketId, file, ct);
+                (directory ? remoteDirectories : remote).Remove(relative);
+                Record(ActivityKind.Delete, relative, "Removed the reviewed item from the current Backblaze B2 listing. Earlier versions remain in B2 history.");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                deferred.Add((directory ? "D:" : "F:") + relative);
+                errors++;
+                Record(ActivityKind.Error, relative, error.Message);
+            }
         }
         var uploads = new List<string>();
-        var downloads = new List<(string Relative, CloudObject File)>();
-        var errors = invalid + scanIssues.Count;
+        var downloads = new List<RemoteChange>();
         SetStatus(_snapshot with { Message = "Comparing local and cloud files" });
         foreach (var relative in local.Keys.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            if (PathRules.IsExcluded(relative, settings) || localSnapshot.IsUnavailable(relative)) continue;
+            if (deferred.Contains("F:" + relative) || PathRules.IsExcluded(relative, settings) || localSnapshot.IsUnavailable(relative)) continue;
             local.TryGetValue(relative, out var disk);
             remote.TryGetValue(relative, out var cloud);
             baseline.TryGetValue(relative, out var last);
@@ -323,14 +360,14 @@ public sealed class SyncEngine : IAsyncDisposable
                     if (last is null) continue;
                     if (disk is not null)
                     {
-                        if (IsLocallyChanged(ReadLocal(path), last))
+                        if (!await TryMoveUnchangedFileToRecoveryAsync(path, relative, last, ct))
                         {
-                            var conflict = PreserveConflict(path, settings.RootPath);
-                            uploads.Add(conflict);
-                            Record(ActivityKind.Conflict, relative, "Cloud deletion conflicted with a local edit. The edit was preserved as a conflict copy.");
+                            // The deleted cloud file has no competing contents at this path. Keep
+                            // the local edit and baseline in place until its upload is verified.
+                            uploads.Add(relative);
+                            continue;
                         }
-                        else PreserveBeforeDelete(path, relative);
-                        Record(ActivityKind.Delete, relative, "Removed locally after cloud deletion; downloaded data retained in Recovery.");
+                        Record(ActivityKind.Delete, relative, "Moved to Recovery after confirming the file was removed from Backblaze B2.");
                     }
                     _manifest.Remove(relative);
                     continue;
@@ -343,36 +380,23 @@ public sealed class SyncEngine : IAsyncDisposable
                         if (!IsAbsent(path)) { Wake(); continue; }
                         await _cloud.HideReviewedAsync(settings.BucketId, cloud, ct);
                         _manifest.Remove(relative);
-                        Record(ActivityKind.Delete, relative, "Removed from the current backup. Earlier versions follow your B2 retention settings.");
+                        Record(ActivityKind.Delete, relative, "Removed from the current Backblaze B2 listing. Earlier versions follow B2 retention settings.");
                     }
-                    else downloads.Add((relative, cloud));
+                    else downloads.Add(new(relative, cloud, null));
                     continue;
                 }
                 if (last is null)
                 {
-                    if (disk.Hydrated && await TryAdoptRemoteAsync(relative, path, cloud, settings, ct))
-                    {
-                        // A completed B2 upload followed by a crash can leave no local baseline.
-                        // Matching the locked bytes safely adopts the already uploaded cloud version.
-                    }
-                    else
-                    {
-                        if (disk.Hydrated) uploads.Add(PreserveConflict(path, settings.RootPath));
-                        downloads.Add((relative, cloud));
-                        Record(ActivityKind.Conflict, relative, "An existing local file differed from B2. Both copies were preserved.");
-                    }
+                    // Matching bytes recover an already completed upload even if its baseline was lost.
+                    if (disk.Hydrated && await TryAdoptRemoteAsync(relative, path, cloud, settings, ct)) continue;
+                    downloads.Add(new(relative, cloud, disk, ReviewLocalEdit: disk.Hydrated || disk.HasLocalChanges));
                     continue;
                 }
                 var changed = IsLocallyChanged(disk, last);
                 if (cloud.FileId != last.Remote.FileId)
                 {
-                    if (changed)
-                    {
-                        if (disk.Hydrated && await TryAdoptRemoteAsync(relative, path, cloud, settings, ct)) continue;
-                        uploads.Add(PreserveConflict(path, settings.RootPath));
-                        Record(ActivityKind.Conflict, relative, "Local and cloud edits overlapped. Both copies were preserved.");
-                    }
-                    downloads.Add((relative, cloud));
+                    if (changed && disk.Hydrated && await TryAdoptRemoteAsync(relative, path, cloud, settings, ct)) continue;
+                    downloads.Add(new(relative, cloud, disk, last.Remote, ReviewLocalEdit: changed));
                 }
                 else if (last.NativeMarkPending)
                 {
@@ -380,7 +404,12 @@ public sealed class SyncEngine : IAsyncDisposable
                     // version merely because Explorer metadata could not be committed.
                     if (!await TryFinishPendingNativeMarkAsync(last, settings, ct)) uploads.Add(relative);
                 }
-                else if (changed) uploads.Add(relative);
+                else if (changed)
+                {
+                    // A dirty Windows flag on otherwise identical data just needs a native mark.
+                    if (!disk.Hydrated || disk.Size != last.LocalSize || disk.WriteUtc != last.LocalWriteUtc ||
+                        !await TryFinishPendingNativeMarkAsync(last, settings, ct)) uploads.Add(relative);
+                }
                 else if (!settings.FilesOnDemand && !disk.Hydrated)
                     await _placeholders.SetPinAsync(path, PinMode.AlwaysAvailable, ct);
             }
@@ -398,11 +427,8 @@ public sealed class SyncEngine : IAsyncDisposable
             Size: local.TryGetValue(relative, out var planned) ? planned.Size :
                 File.Exists(PathRules.FullPath(settings.RootPath, relative)) ? new FileInfo(PathRules.FullPath(settings.RootPath, relative)).Length : 0L)).ToArray();
         _transfers.Queue(scheduledUploads.Select(item => (item.Relative, ActivityKind.Upload, item.Size)));
-        _transfers.Queue(downloads.Where(item =>
-        {
-            var path = PathRules.FullPath(settings.RootPath, item.Relative);
-            return !settings.FilesOnDemand || File.Exists(path) && !_placeholders.IsPlaceholder(path);
-        }).Select(item => (item.Relative, ActivityKind.Download, item.File.Size)));
+        _transfers.Queue(downloads.Where(item => item.ReviewLocalEdit || !settings.FilesOnDemand ||
+            item.Observed is { IsPlaceholder: false }).Select(item => (item.Relative, ActivityKind.Download, item.File.Size)));
         var remaining = uploads.Count + downloads.Count;
         SetStatus(_snapshot with { Pending = remaining, Message = remaining == 0 ? "Checking folder changes" : $"Syncing {remaining} files" });
         var limits = TransferLimits.For(settings);
@@ -424,21 +450,31 @@ public sealed class SyncEngine : IAsyncDisposable
             }
             if (error is not null) Record(ActivityKind.Error, relative, error.Message);
         }
+        var preservedEdits = new ConcurrentQueue<(string Relative, long Size)>();
         await Task.WhenAll(
             UploadPipelineAsync(scheduledUploads, settings, limits.Uploads, FinishTransfer, ct),
-            DownloadPipelineAsync(downloads, settings, limits.Downloads, FinishTransfer, ct));
+            DownloadPipelineAsync(downloads, settings, limits.Downloads, FinishTransfer, preservedEdits.Enqueue, ct));
+        if (!preservedEdits.IsEmpty)
+        {
+            var copies = preservedEdits.ToArray();
+            remaining = copies.Length;
+            _transfers.Queue(copies.Select(item => (item.Relative, ActivityKind.Upload, item.Size)));
+            SetStatus(_snapshot with { Pending = remaining, Message = "Backing up preserved local edits" });
+            await UploadPipelineAsync(copies, settings, limits.Uploads, FinishTransfer, ct);
+        }
         var final = _manifest.ReadAll();
-        errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), settings, ct);
+        errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), deferred, settings, ct);
         var finalSnapshot = await Task.Run(() => ScanLocal(settings, ct, "Checking Windows file status"), ct);
         var previousScanIssues = scanIssues.Count;
         ReportScanIssues(finalSnapshot);
         errors += scanIssues.Count - previousScanIssues;
         var localBytes = finalSnapshot.Files.Values.Where(f => f.Hydrated).Sum(f => f.Size);
-        SetStatus(new(errors == 0 ? ClientState.UpToDate : ClientState.Attention,
+        SetStatus(new(errors == 0 && !waitingForReview ? ClientState.UpToDate : ClientState.Attention,
+            waitingForReview ? $"Review required: {review.Count:N0} pending deletions." :
             errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
                 ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
                 : $"{errors} items need attention. Failed changes will retry.",
-            0, final.Count, final.Values.Sum(f => f.Remote.Size), localBytes, LastSync: DateTimeOffset.UtcNow));
+            waitingForReview ? review.Count : 0, final.Count, final.Values.Sum(f => f.Remote.Size), localBytes, LastSync: DateTimeOffset.UtcNow));
     }
 
     private LocalSnapshot ScanLocal(AppSettings settings, CancellationToken ct, string phase)
@@ -543,8 +579,16 @@ public sealed class SyncEngine : IAsyncDisposable
     private static bool IsUnavailableScanError(Exception error) => error is IOException or UnauthorizedAccessException or
         System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
 
+    private async Task<CloudObject?> FindCurrentAsync(string bucketId, string key, CancellationToken ct)
+    {
+        await foreach (var file in _cloud.ListCurrentAsync(bucketId, key, ct))
+            if (file.Action == "upload" && file.Key == key) return file;
+        return null;
+    }
+
     private async Task<int> ReconcileDirectoriesAsync(LocalSnapshot snapshot, Dictionary<string, CloudObject> remote,
-        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, IEnumerable<string> verifiedFiles, AppSettings settings, CancellationToken ct)
+        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, IEnumerable<string> verifiedFiles, IReadOnlySet<string> deferred,
+        AppSettings settings, CancellationToken ct)
     {
         var errors = 0;
         var local = snapshot.Directories;
@@ -558,7 +602,7 @@ public sealed class SyncEngine : IAsyncDisposable
         var registrationRecovery = _manifest.ReadRegistrationRecovery();
         // Children first: remote folder removal only removes truly empty directories, never their data.
         var paths = local.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(p => !PathRules.IsExcluded(p, settings, isDirectory: true) && !snapshot.IsUnavailable(p))
+            .Where(p => !deferred.Contains("D:" + p) && !PathRules.IsExcluded(p, settings, isDirectory: true) && !snapshot.IsUnavailable(p))
             .OrderBy(p => local.Contains(p) || !baseline.ContainsKey(p))
             .ThenByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         var checkedFolders = 0;
@@ -619,7 +663,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     ReportFolderOperation("Syncing deleted folder", relative);
                     await _cloud.HideReviewedAsync(settings.BucketId, cloud, ct);
                     _manifest.RemoveDirectory(relative);
-                    Record(ActivityKind.Delete, relative, "Confirmed removal of the current cloud folder marker.");
+                    Record(ActivityKind.Delete, relative, "Removed the folder marker from the current Backblaze B2 listing.");
                     continue;
                 }
                 if (File.Exists(path)) throw new IOException($"The cloud folder '{relative}' conflicts with a local file. The local file was retained.");
@@ -677,7 +721,7 @@ public sealed class SyncEngine : IAsyncDisposable
     {
         var info = new FileInfo(path);
         var state = _placeholders.GetFileState(path);
-        return new(info.Length, info.LastWriteTimeUtc, !state.IsPlaceholder || state.IsHydrated, state.HasLocalChanges);
+        return new(info.Length, info.LastWriteTimeUtc, !state.IsPlaceholder || state.IsHydrated, state.HasLocalChanges, state.IsPlaceholder);
     }
 
     private async Task UploadPipelineAsync(IReadOnlyList<(string Relative, long Size)> uploads, AppSettings settings, int workers,
@@ -855,8 +899,9 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    private async Task DownloadPipelineAsync(IReadOnlyList<(string Relative, CloudObject File)> downloads,
-        AppSettings settings, int workers, Action<string, ActivityKind, Exception?> finish, CancellationToken cancellationToken)
+    private async Task DownloadPipelineAsync(IReadOnlyList<RemoteChange> downloads,
+        AppSettings settings, int workers, Action<string, ActivityKind, Exception?> finish,
+        Action<(string Relative, long Size)> preserveEdit, CancellationToken cancellationToken)
     {
         if (downloads.Count == 0) return;
         using var pipeline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -877,7 +922,7 @@ public sealed class SyncEngine : IAsyncDisposable
                     try
                     {
                         if (WasRemovedDuringPass(item.Relative)) { Wake(); finish(item.Relative, ActivityKind.Download, null); return; }
-                        remote = await PrepareRemoteAsync(item.Relative, item.File, settings, ct);
+                        remote = await PrepareRemoteAsync(item, settings, ct);
                         if (remote.Transfer is not null) await remote.Transfer.PayloadCompleted.WaitAsync(ct);
                         await pending.Writer.WriteAsync(remote, ct);
                         remote = null; // The finalizer now owns the transfer and staging handle.
@@ -896,14 +941,15 @@ public sealed class SyncEngine : IAsyncDisposable
             {
                 await foreach (var remote in pending.Reader.ReadAllAsync(token))
                 {
+                    var relative = remote.Change.Relative;
                     try
                     {
-                        if (WasRemovedDuringPass(remote.Relative)) Wake();
-                        else await ApplyPreparedRemoteAsync(remote, settings, token);
-                        finish(remote.Relative, ActivityKind.Download, null);
+                        if (WasRemovedDuringPass(relative)) Wake();
+                        else await ApplyPreparedRemoteAsync(remote, settings, preserveEdit, token);
+                        finish(relative, ActivityKind.Download, null);
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch (Exception error) { finish(remote.Relative, ActivityKind.Download, error); }
+                    catch (Exception error) { finish(relative, ActivityKind.Download, error); }
                     finally { await DisposeRemoteAsync(remote); }
                 }
             }
@@ -921,14 +967,15 @@ public sealed class SyncEngine : IAsyncDisposable
         }
     }
 
-    private async Task<PendingRemote> PrepareRemoteAsync(string relative, CloudObject cloud, AppSettings settings, CancellationToken ct)
+    private async Task<PendingRemote> PrepareRemoteAsync(RemoteChange change, AppSettings settings, CancellationToken ct)
     {
+        var relative = change.Relative;
+        var cloud = change.File;
         var path = PathRules.FullPath(settings.RootPath, relative);
         SetPhase(relative, ActivityKind.Download, TransferPhase.Downloading);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var metadataOnly = settings.FilesOnDemand && (!File.Exists(path) || _placeholders.IsPlaceholder(path));
-        if (metadataOnly) return new(relative, cloud, null, null, null);
-        var original = File.Exists(path) ? ReadLocal(path) : null;
+        var metadataOnly = !change.ReviewLocalEdit && settings.FilesOnDemand && (!File.Exists(path) || _placeholders.IsPlaceholder(path));
+        if (metadataOnly) return new(change, null, null);
         var staging = await DownloadStaging.OpenAsync(settings.RootPath, relative, cloud, ct);
         try
         {
@@ -938,14 +985,16 @@ public sealed class SyncEngine : IAsyncDisposable
                     if (p.Bytes == p.TotalBytes) SetPhase(relative, ActivityKind.Download, TransferPhase.Verifying);
                     UpdateProgress(relative, ActivityKind.Download, p);
                 }), ct);
-            return new(relative, cloud, original, staging, transfer);
+            return new(change, staging, transfer);
         }
         catch { await staging.DisposeAsync(); throw; }
     }
 
-    private async Task ApplyPreparedRemoteAsync(PendingRemote remote, AppSettings settings, CancellationToken ct)
+    private async Task ApplyPreparedRemoteAsync(PendingRemote remote, AppSettings settings,
+        Action<(string Relative, long Size)> preserveEdit, CancellationToken ct)
     {
-        var (relative, cloud, original, staging, transfer) = remote;
+        var (change, staging, transfer) = remote;
+        var (relative, cloud, _, _, _) = change;
         var path = PathRules.FullPath(settings.RootPath, relative);
         var metadataOnly = staging is null;
         if (metadataOnly) await _placeholders.CreateOrUpdateAsync(path, cloud, true, ct);
@@ -961,20 +1010,39 @@ public sealed class SyncEngine : IAsyncDisposable
                 File.SetLastWriteTimeUtc(temporary, cloud.ModifiedUtc.UtcDateTime);
                 if (File.Exists(path))
                 {
-                    // Keep a writer-denying, delete-sharing handle across the final comparison and
-                    // atomic rename. If an editor is writing, defer rather than overwrite it.
-                    await using var guard = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                     var current = ReadLocal(path);
-                    if (original is null || current.HasLocalChanges && !original.HasLocalChanges ||
-                        current.Size != original.Size || current.WriteUtc != original.WriteUtc)
+                    // Hold a writer-denying handle for resident files through the final comparison
+                    // and rename. A partial placeholder can be moved without recalling old bytes.
+                    await using var guard = current.Hydrated ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                        128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan) : null;
+                    if (guard is not null) current = ReadLocal(path);
+                    var observed = change.Observed;
+                    var edited = change.ReviewLocalEdit || observed is null || current.HasLocalChanges && !observed.HasLocalChanges ||
+                        current.Size != observed.Size || current.WriteUtc != observed.WriteUtc;
+                    if (edited && guard is not null && change.LastVersion is { } previous)
                     {
-                        var conflict = PreserveConflict(path, settings.RootPath);
-                        Record(ActivityKind.Conflict, conflict, "A local edit arrived during download. The complete edited file was preserved and will be uploaded.");
+                        await TransferResources.Hashing.WaitAsync(ct);
+                        try { edited = !await MatchesContentsAsync(guard, previous, ct); }
+                        finally { TransferResources.Hashing.Release(); }
                     }
-                    else PreserveBeforeDelete(path, relative);
+                    ct.ThrowIfCancellationRequested();
+                    var saved = edited ? PreserveConflict(path, settings.RootPath) : PreserveBeforeDelete(path, relative);
+                    try { File.Move(temporary, path, overwrite: false); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        // A failed install should put the original name back if it is still free.
+                        // Keep the saved copy if a different process has created a new file there.
+                        var savedPath = edited ? PathRules.FullPath(settings.RootPath, saved) : saved;
+                        if (IsAbsent(path)) File.Move(savedPath, path, overwrite: false);
+                        throw;
+                    }
+                    if (edited)
+                    {
+                        preserveEdit((saved, current.Size));
+                        Record(ActivityKind.Conflict, saved, "Saved the PC edits as a separate copy after verifying the different Backblaze B2 version.");
+                    }
                 }
-                // Never overwrite: a file created after the atomic preservation remains intact.
-                File.Move(temporary, path, overwrite: false);
+                else File.Move(temporary, path, overwrite: false);
                 verifiedStaging.ForgetCheckpoint();
                 var baseline = new SyncEntry(relative, cloud, cloud.Size, cloud.ModifiedUtc) { NativeMarkPending = true };
                 _manifest.Put(baseline);
@@ -1017,7 +1085,7 @@ public sealed class SyncEngine : IAsyncDisposable
         return Path.GetRelativePath(root, conflict).Replace('\\', '/');
     }
 
-    private void PreserveBeforeDelete(string path, string relative)
+    private string PreserveBeforeDelete(string path, string relative)
     {
         // Keep recovery on the same volume as the sync root so preservation is an atomic rename,
         // even when the configured app-state directory is on a different drive.
@@ -1027,6 +1095,7 @@ public sealed class SyncEngine : IAsyncDisposable
         var destination = Path.Combine(recovery, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6], relative.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         File.Move(path, destination, overwrite: false);
+        return destination;
     }
 
     private async Task<bool> TryAdoptRemoteAsync(string relative, string path, CloudObject cloud, AppSettings settings, CancellationToken ct)
@@ -1036,9 +1105,7 @@ public sealed class SyncEngine : IAsyncDisposable
         try
         {
             await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, true);
-            if (source.Length != cloud.Size) return false;
-            var sha1 = Convert.ToHexString(await SHA1.HashDataAsync(source, ct)).ToLowerInvariant();
-            if (!sha1.Equals(cloud.Sha1, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!await MatchesContentsAsync(source, cloud, ct)) return false;
             // The read handle denies writers while the matching bytes get the cloud timestamp.
             File.SetLastWriteTimeUtc(path, cloud.ModifiedUtc.UtcDateTime);
         }
@@ -1067,8 +1134,7 @@ public sealed class SyncEngine : IAsyncDisposable
             // replacing same-size bytes. A pending metadata operation must recheck the source.
             if (source.Length != baseline.LocalSize || File.GetLastWriteTimeUtc(path) != baseline.LocalWriteUtc.UtcDateTime)
                 return false;
-            var actual = Convert.ToHexString(await SHA1.HashDataAsync(source, ct));
-            if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!await MatchesContentsAsync(source, baseline.Remote, ct)) return false;
         }
         finally { TransferResources.Hashing.Release(); }
         // The source handle and shared hash slot are released before native marking, which
@@ -1106,18 +1172,42 @@ public sealed class SyncEngine : IAsyncDisposable
         _manifest.Put(baseline with { NativeMarkPending = false });
     }
 
-    private static async Task<string> HashAsync(string path, CancellationToken ct)
+    private async Task<bool> TryMoveUnchangedFileToRecoveryAsync(string path, string relative, SyncEntry baseline, CancellationToken ct)
     {
+        var disk = ReadLocal(path);
+        if (!disk.Hydrated)
+        {
+            // Reading an online-only placeholder could recall a version B2 has already removed.
+            if (IsLocallyChanged(disk, baseline)) return false;
+            ct.ThrowIfCancellationRequested();
+            PreserveBeforeDelete(path, relative);
+            return true;
+        }
         await TransferResources.Hashing.WaitAsync(ct);
         try
         {
-            return await Task.Run(async () =>
+            // Deny writes during the comparison and recovery move. Windows can mark identical
+            // bytes dirty after a metadata change or an editor's atomic replacement.
+            await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (source.Length != baseline.LocalSize) return false;
+            if (baseline.Remote.Sha1 is { Length: 40 } expected && expected.All(Uri.IsHexDigit))
             {
-                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, true);
-                return Convert.ToHexString(await SHA1.HashDataAsync(stream, ct)).ToLowerInvariant();
-            }, ct);
+                if (!await MatchesContentsAsync(source, baseline.Remote, ct)) return false;
+            }
+            else if (IsLocallyChanged(ReadLocal(path), baseline)) return false;
+            ct.ThrowIfCancellationRequested();
+            PreserveBeforeDelete(path, relative);
+            return true;
         }
         finally { TransferResources.Hashing.Release(); }
+    }
+
+    private static async Task<bool> MatchesContentsAsync(Stream source, CloudObject file, CancellationToken ct)
+    {
+        if (source.Length != file.Size || file.Sha1 is not { Length: 40 } expected || !expected.All(Uri.IsHexDigit)) return false;
+        var actual = Convert.ToHexString(await SHA1.HashDataAsync(source, ct));
+        return actual.Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
     private void SetPhase(string path, ActivityKind kind, TransferPhase phase)
     {
@@ -1152,9 +1242,11 @@ public sealed class SyncEngine : IAsyncDisposable
         await _cycleGate.WaitAsync(); _cycleGate.Release();
         _lifetime.Dispose(); _wake.Dispose(); _cycleGate.Dispose();
     }
-    private sealed record LocalFile(long Size, DateTimeOffset WriteUtc, bool Hydrated, bool HasLocalChanges);
+    private sealed record LocalFile(long Size, DateTimeOffset WriteUtc, bool Hydrated, bool HasLocalChanges, bool IsPlaceholder);
     private sealed record UploadedLocal(string Relative, CloudObject File, long Size, DateTimeOffset Modified);
-    private sealed record PendingRemote(string Relative, CloudObject File, LocalFile? Original,
+    private sealed record RemoteChange(string Relative, CloudObject File, LocalFile? Observed, CloudObject? LastVersion = null,
+        bool ReviewLocalEdit = false);
+    private sealed record PendingRemote(RemoteChange Change,
         DownloadStaging? Staging, NativeTransferAdapters.PendingDownload? Transfer);
     private sealed record PreparedLocal(string Relative, FileStream Source, string Sha1, DateTimeOffset Modified);
     private sealed class LocalSnapshot

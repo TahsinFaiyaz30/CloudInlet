@@ -21,6 +21,7 @@ namespace CloudInlet.Core.B2;
 public sealed partial class B2CloudStore : ICloudStore
 {
     private const int Attempts = 5;
+    private static readonly TimeSpan SmallUploadReceiptGrace = TimeSpan.FromMinutes(2);
     private const long MultipartThreshold = 64 * 1024 * 1024;
     private const long MaxPartSize = 5_000_000_000;
     private const long MaxLargeFileSize = 10_000_000_000_000;
@@ -274,11 +275,13 @@ public sealed partial class B2CloudStore : ICloudStore
             ? await journal.LockAsync(intentPath!, token).ConfigureAwait(false) : null;
         var expected = new B2TransferIntentJournal.Entry(1, "upload", accountId, bucketId, key, operationId, sourceId,
             length, sha1.ToLowerInvariant(), modifiedUtc.ToUnixTimeMilliseconds());
-        var intent = journal?.Read(intentPath!) ?? (_volatileIntents.TryGetValue(memoryId, out var memory) ? memory : null) ?? expected;
+        var saved = journal?.Read(intentPath!);
+        var intent = saved ?? (_volatileIntents.TryGetValue(memoryId, out var memory) ? memory : null) ?? expected;
         if (!SameIntent(intent, expected)) throw new InvalidDataException("The retained upload intent does not match this source.");
-        void Persist(bool pending, bool durable = false)
+        void Persist(bool pending, bool durable = false, bool requiresReceipt = false)
         {
-            intent = intent with { RequestPending = pending };
+            intent = expected with { RequestPending = pending, PendingSinceUtc = pending ? DateTimeOffset.UtcNow : null,
+                RequiresReceipt = requiresReceipt };
             _volatileIntents[memoryId] = intent;
             if (durable && journal is not null) journal.Write(intentPath!, intent);
         }
@@ -293,7 +296,12 @@ public sealed partial class B2CloudStore : ICloudStore
         {
             var receipt = await FindOperationReceiptAsync(intent, token).ConfigureAwait(false);
             if (receipt is not null) return Complete(receipt, baseline: true);
-            throw UnknownOutcome("upload");
+            // Older installations recorded the uncertainty only in the checkpoint's file timestamp.
+            var since = intent.PendingSinceUtc ?? (saved is null ? DateTimeOffset.UtcNow : File.GetLastWriteTimeUtc(intentPath!));
+            // Once a fully checked version history is still missing this operation after the
+            // grace period, let the backup send it again. A success status requires a receipt.
+            if (intent.RequiresReceipt || DateTimeOffset.UtcNow - since < SmallUploadReceiptGrace)
+                throw UnknownOutcome("upload");
         }
         await _uploadRequests.EnterAsync(token).ConfigureAwait(false);
         using var sourceLock = new SemaphoreSlim(1, 1);
@@ -324,12 +332,14 @@ public sealed partial class B2CloudStore : ICloudStore
                 Persist(pending: true);
                 HttpStatusCode? rejectedStatus = null;
                 HttpStatusCode? observedStatus = null;
+                var receivedSuccess = false;
                 var acknowledgmentRejected = false;
                 try
                 {
                     using var response = await SendAsync(request, token).ConfigureAwait(false);
                     observedStatus = response.StatusCode;
-                    if (response.IsSuccessStatusCode)
+                    receivedSuccess = response.IsSuccessStatusCode;
+                    if (receivedSuccess)
                     {
                         using var json = await ReadDocumentAsync(response, token).ConfigureAwait(false);
                         if (json.RootElement.ValueKind != JsonValueKind.Object)
@@ -365,7 +375,16 @@ public sealed partial class B2CloudStore : ICloudStore
                         Persist(pending: true, durable: true);
                         var receipt = await FindOperationReceiptAsync(intent, token).ConfigureAwait(false);
                         if (receipt is not null) return Complete(receipt, baseline: false);
-                        throw UnknownOutcome("upload", error);
+                        // These native B2 replies ask the client to retry with a new upload URL.
+                        // Check before and after the backoff in case the first POST did commit.
+                        if (error is not { StatusCode: HttpStatusCode.ServiceUnavailable, Code: "service_unavailable" } and
+                            not { StatusCode: HttpStatusCode.RequestTimeout, Code: "request_timeout" })
+                            throw UnknownOutcome("upload", error);
+                        if (attempt == Attempts - 1) throw error;
+                        await BackoffAsync(response, attempt, token).ConfigureAwait(false);
+                        receipt = await FindOperationReceiptAsync(intent, token).ConfigureAwait(false);
+                        if (receipt is not null) return Complete(receipt, baseline: false);
+                        continue;
                     }
                     Persist(pending: false);
                     if (!IsUploadRetry(response.StatusCode, error.Code) || attempt == Attempts - 1) { Forget(); throw error; }
@@ -375,7 +394,7 @@ public sealed partial class B2CloudStore : ICloudStore
                 {
                     // A readable acknowledgment for different content/identity is
                     // an integrity failure. Retain its intent and stop for review.
-                    Persist(pending: true, durable: true);
+                    Persist(pending: true, durable: true, requiresReceipt: true);
                     throw;
                 }
                 catch (OperationCanceledException)
@@ -383,8 +402,8 @@ public sealed partial class B2CloudStore : ICloudStore
                     // A small file is committed only after its complete declared body.
                     // Pausing an incomplete request should allow that file to start again;
                     // a fully sent body still needs its receipt before any replay.
-                    if (rejectedStatus is not null || bytes < length) { Persist(pending: false); Forget(); }
-                    else Persist(pending: true, durable: true);
+                    if (rejectedStatus is not null || !receivedSuccess && bytes < length) { Persist(pending: false); Forget(); }
+                    else Persist(pending: true, durable: true, requiresReceipt: receivedSuccess);
                     throw;
                 }
                 catch (Exception ex) when (ex is not UnknownTransferOutcomeException &&
@@ -402,9 +421,9 @@ public sealed partial class B2CloudStore : ICloudStore
                         await BackoffAsync(null, attempt, token).ConfigureAwait(false);
                         continue;
                     }
-                    if (bytes >= length)
+                    if (receivedSuccess || bytes >= length)
                     {
-                        Persist(pending: true, durable: true);
+                        Persist(pending: true, durable: true, requiresReceipt: receivedSuccess);
                         var receipt = await FindOperationReceiptAsync(intent, token).ConfigureAwait(false);
                         if (receipt is not null) return Complete(receipt, baseline: false);
                         throw UnknownOutcome("upload");
@@ -446,11 +465,27 @@ public sealed partial class B2CloudStore : ICloudStore
         if (current is null) return;
         if (current.FileId != expected.FileId) throw new IOException("The B2 version changed before deletion. Review it again.");
         ValidateAccess(bucketId, expected.Key, "writeFiles");
-        using var reply = await ApiAsync("b2_hide_file", new { bucketId, fileName = expected.Key }, token,
-            retryNetwork: false, retryTransient: false).ConfigureAwait(false);
-        if (RequiredString(reply.RootElement, "fileName") != expected.Key || RequiredString(reply.RootElement, "action") != "hide" ||
-            RequiredString(reply.RootElement, "bucketId") != bucketId)
-            throw new InvalidDataException("Backblaze did not confirm hiding the reviewed name.");
+        JsonDocument reply;
+        try
+        {
+            reply = await ApiAsync("b2_hide_file", new { bucketId, fileName = expected.Key }, token,
+                retryNetwork: false, retryTransient: false).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is HttpRequestException or InvalidDataException || error is IOException and not B2RequestException ||
+            error is B2RequestException request && IsTransient(request.StatusCode))
+        {
+            // An interrupted acknowledgment may still have created a hide marker. Check the
+            // current name before reporting failure or allowing another deletion attempt.
+            if (await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false) is null) return;
+            throw;
+        }
+        using (reply)
+        {
+            if (reply.RootElement.ValueKind != JsonValueKind.Object || RequiredString(reply.RootElement, "fileName") != expected.Key ||
+                RequiredString(reply.RootElement, "action") != "hide" || RequiredString(reply.RootElement, "bucketId") != bucketId ||
+                string.IsNullOrEmpty(RequiredString(reply.RootElement, "fileId")))
+                throw new InvalidDataException("Backblaze did not confirm hiding the reviewed name.");
+        }
         if (await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false) is not null)
             throw new IOException("The file is still visible in B2. Deletion could not be confirmed.");
     }

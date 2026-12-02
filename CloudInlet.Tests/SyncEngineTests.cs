@@ -130,6 +130,145 @@ public sealed class SyncEngineTests
     }
 
     [TestMethod]
+    public async Task CloudDeletionOfAnEditedFileBacksUpTheEditUnderItsOriginalName()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/report.txt", "previous backup");
+        await h.Engine.SyncNowAsync();
+        await File.WriteAllTextAsync(h.Path("report.txt"), "edited on this PC");
+        h.Store.Remove("CloudInlet/report.txt");
+
+        h.Store.FailUpload = true;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.AreEqual("edited on this PC", await File.ReadAllTextAsync(h.Path("report.txt")));
+        Assert.AreEqual(0, Directory.GetFiles(h.Root, "report (conflict *).txt").Length);
+
+        h.Store.FailUpload = false;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("edited on this PC", h.Store.Text("CloudInlet/report.txt"));
+        Assert.AreEqual(1, h.Store.Uploads);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+    }
+
+    [TestMethod]
+    public async Task TimestampOnlyChangeDoesNotConflictWithCloudDeletion()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/report.txt", "same contents");
+        await h.Engine.SyncNowAsync();
+        File.SetLastWriteTimeUtc(h.Path("report.txt"), DateTime.UtcNow.AddHours(-1));
+        h.Store.Remove("CloudInlet/report.txt");
+
+        await h.Engine.SyncNowAsync();
+
+        Assert.IsFalse(File.Exists(h.Path("report.txt")));
+        Assert.AreEqual(0, Directory.GetFiles(h.Root, "report (conflict *).txt").Length);
+        var recovered = Directory.GetFiles(h.Recovery, "report.txt", SearchOption.AllDirectories).Single();
+        Assert.AreEqual("same contents", await File.ReadAllTextAsync(recovered));
+        Assert.AreEqual(0, h.Store.Uploads);
+    }
+
+    [TestMethod]
+    public async Task ExactLookupKeepsLocalFileWhenFullListingMissesItsCloudVersion()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/report.txt", "already backed up");
+        await h.Engine.SyncNowAsync();
+        h.Store.OmitFromRootListing = "CloudInlet/report.txt";
+
+        await h.Engine.SyncNowAsync();
+
+        Assert.AreEqual("already backed up", await File.ReadAllTextAsync(h.Path("report.txt")));
+        Assert.AreEqual(0, h.Store.Uploads);
+        Assert.AreEqual(1, new SyncManifest(h.Database).ReadAll().Count);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LocallyRemovedPathRetainsReviewWhenTheBucketScanMissesTheNewVersion(bool folder)
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        var key = "CloudInlet/removed" + (folder ? "/" : "");
+        h.Store.Seed(key, folder ? "" : "first version");
+        await h.Engine.SyncNowAsync();
+        if (folder) Directory.Delete(h.Path("removed"));
+        else File.Delete(h.Path("removed"));
+        h.Store.Seed(key, folder ? "" : "new version");
+        h.Store.OmitFromRootListing = key;
+
+        await h.Engine.SyncNowAsync();
+        var review = h.Engine.CaptureDeletionReview();
+        Assert.IsNotNull(review);
+        Assert.AreEqual(0, h.Store.Hidden.Count);
+        h.Engine.ApproveDeletions(review);
+        await h.Engine.SyncNowAsync();
+        CollectionAssert.Contains(h.Store.Hidden, key);
+        Assert.IsFalse(Path.Exists(h.Path("removed")));
+    }
+
+    [TestMethod]
+    public async Task EditedFileKeepsItsNameUntilDifferentCloudContentsAreVerified()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/report.txt", "base");
+        await h.Engine.SyncNowAsync();
+        await File.WriteAllTextAsync(h.Path("report.txt"), "my latest edit");
+        h.Store.Seed("CloudInlet/report.txt", "different B2 edit");
+        h.Store.FailDownload = true;
+
+        await h.Engine.SyncNowAsync();
+
+        Assert.AreEqual("my latest edit", await File.ReadAllTextAsync(h.Path("report.txt")));
+        Assert.AreEqual(0, Directory.GetFiles(h.Root, "report (conflict *).txt").Length);
+        Assert.AreEqual(0, h.Store.Uploads);
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+    }
+
+    [TestMethod]
+    public async Task TimestampOnlyLocalEditAndCloudContentChangeDoNotCreateAConflict()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/report.txt", "base");
+        await h.Engine.SyncNowAsync();
+        File.SetLastWriteTimeUtc(h.Path("report.txt"), DateTime.UtcNow.AddHours(-1));
+        h.Store.Seed("CloudInlet/report.txt", "different B2 edit");
+
+        await h.Engine.SyncNowAsync();
+
+        Assert.AreEqual("different B2 edit", await File.ReadAllTextAsync(h.Path("report.txt")));
+        Assert.AreEqual(0, Directory.GetFiles(h.Root, "report (conflict *).txt").Length);
+        Assert.AreEqual(0, h.Store.Uploads);
+    }
+
+    [TestMethod]
+    public async Task LocallyDeletedFileWithNewCloudVersionWaitsForReviewWhileOtherFilesSync()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/removed.txt", "base");
+        await h.Engine.SyncNowAsync();
+        File.Delete(h.Path("removed.txt"));
+        h.Store.Seed("CloudInlet/removed.txt", "different B2 edit");
+        await File.WriteAllTextAsync(h.Path("unrelated.txt"), "still backing up");
+
+        await h.Engine.SyncNowAsync();
+
+        Assert.IsFalse(File.Exists(h.Path("removed.txt")), "The newer B2 version must not silently reverse the local deletion.");
+        Assert.AreEqual("different B2 edit", h.Store.Text("CloudInlet/removed.txt"));
+        Assert.AreEqual("still backing up", h.Store.Text("CloudInlet/unrelated.txt"));
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+
+        var review = h.Engine.CaptureDeletionReview()!;
+        h.Engine.ApproveDeletions(review);
+        await h.Engine.SyncNowAsync();
+
+        Assert.IsFalse(File.Exists(h.Path("removed.txt")));
+        CollectionAssert.Contains(h.Store.Hidden, "CloudInlet/removed.txt");
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+    }
+
+    [TestMethod]
     public async Task MissingRootAndInterruptedRemoteListingCannotPropagateDeletions()
     {
         await using var h = new Harness();
@@ -327,6 +466,9 @@ public sealed class SyncEngineTests
         private readonly object _gate = new();
         public int Uploads, Downloads;
         public bool FailList;
+        public bool FailUpload;
+        public bool FailDownload;
+        public string? OmitFromRootListing;
         public TaskCompletionSource? ListStarted;
         public Task? ContinueListing;
         public List<string> Hidden { get; } = [];
@@ -346,11 +488,16 @@ public sealed class SyncEngineTests
             ListStarted?.TrySetResult();
             if (ContinueListing is { } pending) await pending.WaitAsync(cancellationToken);
             CloudObject[] values; lock (_gate) values = _files.Values.Select(v => v.File).ToArray();
-            foreach (var value in values) { cancellationToken.ThrowIfCancellationRequested(); yield return value; }
+            foreach (var value in values)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (prefix != "CloudInlet/" || value.Key != OmitFromRootListing) yield return value;
+            }
         }
         public async Task<CloudObject> UploadAsync(string bucketId, string key, Stream source, long length, string sha1, DateTimeOffset modifiedUtc,
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
         {
+            if (FailUpload) throw new IOException("Generated upload failure.");
             using var memory = new MemoryStream(); await source.CopyToAsync(memory, cancellationToken);
             var file = new CloudObject(Guid.NewGuid().ToString(), key, length, sha1, modifiedUtc);
             lock (_gate) { _files[key] = (file, memory.ToArray()); Uploads++; }
@@ -359,6 +506,7 @@ public sealed class SyncEngineTests
         public async Task DownloadAsync(CloudObject file, Stream destination, long offset = 0, long? length = null,
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
         {
+            if (FailDownload) throw new IOException("Generated download failure.");
             byte[] bytes; lock (_gate) { Downloads++; bytes = _files[file.Key].Data; }
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length)), cancellationToken);
         }

@@ -88,10 +88,23 @@ public sealed partial class B2CloudStore
     {
         ValidateAccess(bucketId, key, "listFiles");
         using var json = await ApiAsync("b2_list_file_names", new { bucketId, prefix = key, startFileName = key, maxFileCount = 1 }, token).ConfigureAwait(false);
-        var files = json.RootElement.GetProperty("files");
-        if (files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > 1)
+        var root = json.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("files", out var files) ||
+            files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > 1 ||
+            !root.TryGetProperty("nextFileName", out var cursor) || cursor.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
             throw new InvalidDataException("Backblaze returned an invalid destination lookup.");
-        return files.EnumerateArray().Select(ParseObject).FirstOrDefault(f => f.Key == key && f.Action == "upload");
+        if (cursor.GetString() is { } next && (files.GetArrayLength() == 0 || !next.StartsWith(key, StringComparison.Ordinal) || next == key))
+            throw new InvalidDataException("Backblaze returned an invalid cursor for the destination lookup.");
+        if (files.GetArrayLength() == 0) return null;
+        var item = files[0];
+        if (item.ValueKind != JsonValueKind.Object || RequiredString(item, "action") != "upload" ||
+            !HasNonnegativeInteger(item, "contentLength") || !HasNonnegativeInteger(item, "uploadTimestamp") ||
+            OptionalString(item, "bucketId") is { } returnedBucket && returnedBucket != bucketId)
+            throw new InvalidDataException("Backblaze returned invalid metadata for the destination lookup.");
+        var file = ParseObject(item);
+        if (file.FileId.Length == 0 || !file.Key.StartsWith(key, StringComparison.Ordinal))
+            throw new InvalidDataException("Backblaze returned a file outside the destination lookup.");
+        return file.Key == key ? file : null;
     }
 
     internal async Task ValidateTransferSourceAsync(string bucketId, CloudObject expected, CancellationToken token, bool deletingVerifiedVersion = false)

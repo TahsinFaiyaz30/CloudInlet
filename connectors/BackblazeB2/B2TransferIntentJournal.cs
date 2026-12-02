@@ -4,13 +4,14 @@ using System.Text.Json;
 
 namespace CloudInlet.Core.B2;
 
-// Creating a B2 version has no idempotency key. Persist the identity before the
-// request; an uncertain outcome is resolved by its metadata receipt, never replayed.
+// B2 version creation has no idempotency key. Keep the operation identity so
+// recovery can check for a completed version before sending any further request.
 internal sealed class B2TransferIntentJournal
 {
     internal sealed record Entry(int Version, string Kind, string AccountId, string BucketId, string Key,
         string OperationId, string SourceId, long Length, string Sha1, long ModifiedMillis,
-        long PartSize = 0, string? FileId = null, bool RequestPending = false);
+        long PartSize = 0, string? FileId = null, bool RequestPending = false,
+        DateTimeOffset? PendingSinceUtc = null, bool RequiresReceipt = false);
 
     private readonly string _directory;
     public B2TransferIntentJournal(string directory)

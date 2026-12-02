@@ -207,21 +207,29 @@ public sealed partial class B2CloudStore
     private async Task<CloudObject?> FindOperationReceiptAsync(B2TransferIntentJournal.Entry entry, CancellationToken token)
     {
         ValidateAccess(entry.BucketId, entry.Key, "listFiles");
-        string? nextName = null, nextId = null;
+        string? nextName = entry.Key, nextId = null;
         CloudObject? receipt = null;
         var cursors = new HashSet<(string Name, string Id)>();
         do
         {
             using var json = await ApiAsync("b2_list_file_versions", new
             { bucketId = entry.BucketId, prefix = entry.Key, startFileName = nextName, startFileId = nextId, maxFileCount = ListPageSize }, token).ConfigureAwait(false);
-            if (!json.RootElement.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Array ||
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > ListPageSize ||
                 !json.RootElement.TryGetProperty("nextFileName", out var nameField) || nameField.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
                 !json.RootElement.TryGetProperty("nextFileId", out var idField) || idField.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
                 throw new InvalidDataException("Backblaze returned an incomplete operation receipt listing.");
             foreach (var file in files.EnumerateArray())
             {
-                if (OptionalString(file, "fileName") != entry.Key) continue;
-                if (!MatchesReceipt(file, entry)) continue;
+                if (file.ValueKind != JsonValueKind.Object || !RequiredString(file, "fileName").StartsWith(entry.Key, StringComparison.Ordinal))
+                    throw new InvalidDataException("Backblaze returned a version outside the receipt listing prefix.");
+                if (RequiredString(file, "fileName") != entry.Key || RequiredString(file, "action") != "upload") continue;
+                if (RequiredString(file, "bucketId") != entry.BucketId || !file.TryGetProperty("fileInfo", out var metadata) ||
+                    metadata.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Backblaze returned incomplete metadata for a possible transfer receipt.");
+                if (OptionalString(metadata, ReceiptOperationField(entry)) != entry.OperationId) continue;
+                if (!MatchesReceipt(file, entry))
+                    throw new InvalidDataException("A Backblaze version has this operation ID but a different source. Its transfer intent was retained.");
                 ValidateAcknowledgment(file, entry.BucketId, entry.Key, entry.Length, entry.Sha1);
                 var found = ParseObject(file);
                 if (receipt is not null && receipt.FileId != found.FileId)
@@ -230,7 +238,8 @@ public sealed partial class B2CloudStore
                 receipt = found;
             }
             var name = OptionalString(json.RootElement, "nextFileName"); var id = OptionalString(json.RootElement, "nextFileId");
-            if ((name is null) != (id is null) || name is not null && (!cursors.Add((name, id!)) || !name.StartsWith(entry.Key, StringComparison.Ordinal)))
+            if ((name is null) != (id is null) || name is not null && (string.IsNullOrEmpty(id) || files.GetArrayLength() == 0 ||
+                !cursors.Add((name, id)) || !name.StartsWith(entry.Key, StringComparison.Ordinal)))
                 throw new InvalidDataException("Backblaze returned an invalid receipt listing cursor.");
             nextName = name; nextId = id;
         } while (nextName is not null && nextName == entry.Key);
@@ -250,8 +259,11 @@ public sealed partial class B2CloudStore
 
     private static bool MatchesReceipt(JsonElement file, B2TransferIntentJournal.Entry entry) =>
         file.TryGetProperty("fileInfo", out var info) && info.ValueKind == JsonValueKind.Object &&
-        OptionalString(info, entry.Kind == "copy" ? "cloudbay_import_id" : "cloudbay_upload_id") == entry.OperationId &&
+        OptionalString(info, ReceiptOperationField(entry)) == entry.OperationId &&
         OptionalString(info, "cloudbay_source_id") == entry.SourceId;
+
+    private static string ReceiptOperationField(B2TransferIntentJournal.Entry entry) =>
+        entry.Kind == "copy" ? "cloudbay_import_id" : "cloudbay_upload_id";
 
     private async Task<string?> FindOwnedCopyStartAsync(B2TransferIntentJournal.Entry entry, CancellationToken token)
     {

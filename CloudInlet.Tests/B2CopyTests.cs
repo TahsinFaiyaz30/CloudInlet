@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using CloudInlet.Core;
 using CloudInlet.Core.B2;
+using CloudInlet.Core.Sync;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace CloudInlet.Tests;
@@ -284,6 +285,81 @@ public sealed class B2CopyTests
         Assert.AreEqual(fixture.Versions.Single().Key, result.FileId);
     }
 
+    [DataTestMethod]
+    [DataRow(HttpStatusCode.ServiceUnavailable, "service_unavailable")]
+    [DataRow(HttpStatusCode.RequestTimeout, "request_timeout")]
+    public async Task FullySentUploadRejectedByB2CompletesOnFreshEndpoint(HttpStatusCode status, string code)
+    {
+        using var fixture = new Fixture(11) { RejectUploadStatus = status, RejectUploadCode = code, RejectOnlyOnce = true };
+        using var store = await fixture.ConnectAsync();
+        var bytes = Encoding.UTF8.GetBytes("small bytes");
+        using var source = new MemoryStream(bytes);
+        var result = await store.UploadAsync("destination", "CloudInlet/rejected", source, bytes.Length,
+            Convert.ToHexString(SHA1.HashData(bytes)), fixture.Source.ModifiedUtc);
+
+        Assert.AreEqual(2, fixture.UploadRequests);
+        Assert.AreEqual(2, fixture.UploadTargets);
+        Assert.AreEqual(fixture.Versions.Single().Key, result.FileId);
+        Assert.AreEqual(bytes.Length, source.Position);
+        Assert.AreEqual(0, fixture.Journals.Length);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OldBackupUploadWithNoB2VersionSendsTheFileAfterRestart(bool empty)
+    {
+        using var fixture = new Fixture(11);
+        const string key = "CloudInlet/pending";
+        var bytes = empty ? [] : Encoding.UTF8.GetBytes("small bytes");
+        var sha = Convert.ToHexString(SHA1.HashData(bytes)).ToLowerInvariant();
+        fixture.WriteLegacyPendingUpload(key, bytes.Length, sha);
+
+        using var restarted = await fixture.ConnectAsync();
+        using var source = new MemoryStream(bytes);
+        var uploaded = await restarted.UploadAsync("destination", key, source, bytes.Length, sha, fixture.Source.ModifiedUtc);
+
+        Assert.AreEqual(1, fixture.ReceiptListings);
+        Assert.AreEqual(1, fixture.UploadRequests);
+        Assert.AreEqual(fixture.Versions.Single().Key, uploaded.FileId);
+        Assert.AreEqual(0, fixture.Journals.Length);
+    }
+
+    [TestMethod]
+    public async Task PcBackupVerifiesAnOldPendingUploadAndConvergesAcrossScans()
+    {
+        using var fixture = new Fixture(11);
+        var root = Directory.CreateDirectory(Path.Combine(fixture.DirectoryPath, "Backup")).FullName;
+        var path = Path.Combine(root, "pending.txt");
+        var bytes = Encoding.UTF8.GetBytes("small bytes");
+        var sha = Convert.ToHexString(SHA1.HashData(bytes)).ToLowerInvariant();
+        await File.WriteAllBytesAsync(path, bytes);
+        File.SetLastWriteTimeUtc(path, fixture.Source.ModifiedUtc.UtcDateTime);
+        fixture.WriteLegacyPendingUpload("CloudInlet/pending.txt", bytes.Length, sha);
+        using var store = await fixture.ConnectAsync();
+        var manifest = new SyncManifest(Path.Combine(fixture.DirectoryPath, "manifest.sqlite"));
+        await using var placeholders = new BackupPlaceholders();
+        SyncSnapshot? result = null;
+        try
+        {
+            await using var sync = new SyncEngine(store, placeholders, manifest,
+                new AppSettings { RootPath = root, BucketId = "destination", KeyId = "key", FilesOnDemand = false },
+                Path.Combine(fixture.DirectoryPath, "Recovery"), _ => { }, value => result = value);
+
+            await sync.SyncNowAsync();
+            await sync.SyncNowAsync();
+
+            Assert.AreEqual(ClientState.UpToDate, result?.State);
+            Assert.AreEqual(fixture.Versions.Single().Key, manifest.ReadAll()["pending.txt"].Remote.FileId);
+            Assert.AreEqual(1, fixture.Verifications);
+            Assert.AreEqual(1, fixture.UploadRequests);
+            Assert.AreEqual(1, placeholders.Marks);
+            Assert.AreEqual(0, fixture.Journals.Length);
+            CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(path));
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); }
+    }
+
     [TestMethod]
     public async Task SmallUploadAbsentAmbiguousReceiptSurvivesRestartAndNeverCreatesDuplicate()
     {
@@ -513,6 +589,7 @@ public sealed class B2CopyTests
     private sealed class Fixture(long length) : IDisposable
     {
         private readonly string _directory = Path.Combine(Path.GetTempPath(), "CloudInlet.CopyTransport.Tests", Guid.NewGuid().ToString("N"));
+        public string DirectoryPath => _directory;
         public CloudObject Source { get; } = new("source-version", "CloudInlet/source.bin", length, new string('a', 40), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000));
         public string SourceBucket = "source";
         public string? AllowedPrefix; public string[]? AllowedBuckets;
@@ -535,6 +612,22 @@ public sealed class B2CopyTests
         private Version? _unfinished;
         private readonly ConcurrentDictionary<int, (long Length, string Sha)> _parts = new();
         public string[] Journals => Directory.Exists(_directory) ? Directory.GetFiles(_directory, "*.json", SearchOption.AllDirectories) : [];
+        public void WriteLegacyPendingUpload(string key, long size, string sha)
+        {
+            var modified = Source.ModifiedUtc.ToUnixTimeMilliseconds();
+            var identity = JsonSerializer.Serialize(new[] { "destination", key, sha, size.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                modified.ToString(System.Globalization.CultureInfo.InvariantCulture), "0" });
+            var operation = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+            var journalKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("account|" + operation))).ToLowerInvariant();
+            var directory = Directory.CreateDirectory(Path.Combine(_directory, "operations")).FullName;
+            var path = Path.Combine(directory, journalKey + ".json");
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                Version = 1, Kind = "upload", AccountId = "account", BucketId = "destination", Key = key,
+                OperationId = operation, SourceId = operation, Length = size, Sha1 = sha, ModifiedMillis = modified, RequestPending = true
+            }));
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+        }
         public async Task<B2CloudStore> ConnectAsync()
         {
             var store = new B2CloudStore(new Handler(SendAsync));
@@ -614,6 +707,10 @@ public sealed class B2CopyTests
                         return failure;
                     }
                     return Json(Object(Versions[id]));
+                case "b2_list_file_names":
+                    var currentPrefix = body.GetProperty("prefix").GetString()!;
+                    return Json(new { files = Versions.Values.Where(v => v.Key.StartsWith(currentPrefix, StringComparison.Ordinal))
+                        .GroupBy(v => v.Key, StringComparer.Ordinal).Select(group => Object(group.MaxBy(v => v.Id)!)).ToArray(), nextFileName = (string?)null });
                 case "b2_list_file_versions":
                     Interlocked.Increment(ref ReceiptListings);
                     var prefix = body.GetProperty("prefix").GetString()!;
@@ -682,6 +779,20 @@ public sealed class B2CopyTests
             response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMilliseconds(1));
             return response;
         }
+    }
+
+    private sealed class BackupPlaceholders : IPlaceholderService
+    {
+        public int Marks { get; private set; }
+        public bool IsPlaceholder(string fullPath) => false;
+        public bool IsHydrated(string fullPath) => true;
+        public Task MarkInSyncAsync(string path, CloudObject file, CancellationToken ct = default) { Marks++; return Task.CompletedTask; }
+        public Task SetPinAsync(string path, PinMode mode, CancellationToken ct = default) => Task.CompletedTask;
+        public Task CreateOrUpdateAsync(string path, CloudObject file, bool inSync, CancellationToken ct = default) => throw new AssertFailedException("Unexpected placeholder.");
+        public Task FreeSpaceAsync(string path, CancellationToken ct = default) => throw new AssertFailedException("Unexpected eviction.");
+        public Task ConnectAsync(string root, string identity, HydrationHandler hydrate, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DisconnectAsync() => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
     private sealed class FailedResponseStream(CancellationTokenSource? cancellation = null) : MemoryStream
     {

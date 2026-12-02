@@ -491,6 +491,40 @@ public sealed class B2TransportTests
     }
 
     [DataTestMethod]
+    [DataRow("lost-ack", true)]
+    [DataRow("visible-after-hide", false)]
+    [DataRow("incomplete-current-listing", false)]
+    public async Task ReviewedHideRequiresACompleteExactLookupOfTheCurrentName(string scenario, bool completed)
+    {
+        var posts = 0;
+        using var store = new B2CloudStore(new FakeHandler((request, _) =>
+        {
+            switch (Operation(request))
+            {
+                case "b2_authorize_account": return Task.FromResult(Authorization());
+                case "b2_hide_file":
+                    posts++;
+                    if (scenario == "lost-ack") throw new HttpRequestException("Generated lost response.");
+                    return Task.FromResult(Json(new { fileId = "marker", fileName = File.Key, bucketId = "bucket", action = "hide" }));
+                case "b2_list_file_names":
+                    if (scenario == "incomplete-current-listing" && posts > 0)
+                        return Task.FromResult(Json(new { files = Array.Empty<object>() }));
+                    var visible = posts == 0 || scenario == "visible-after-hide";
+                    return Task.FromResult(Json(new { files = visible ? [Object(File.Key, id: File.FileId)] : Array.Empty<object>(), nextFileName = (string?)null }));
+                default: throw new AssertFailedException("Unexpected B2 request.");
+            }
+        }));
+        await store.ConnectAsync(new("id", "private"));
+
+        if (completed) await store.HideReviewedAsync("bucket", File, default);
+        else if (scenario == "visible-after-hide")
+            await Assert.ThrowsExceptionAsync<IOException>(() => store.HideReviewedAsync("bucket", File, default));
+        else await Assert.ThrowsExceptionAsync<InvalidDataException>(() => store.HideReviewedAsync("bucket", File, default));
+
+        Assert.AreEqual(1, posts, "A lost acknowledgment must be settled by reading the exact name rather than sending another hide.");
+    }
+
+    [DataTestMethod]
     [DataRow("missing_files")]
     [DataRow("invalid_files")]
     [DataRow("missing_cursor")]

@@ -298,7 +298,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
     {
         ActivityKind.Upload => activity.Completed ? "Uploaded" : "Uploading",
         ActivityKind.Download => activity.Completed ? "Downloaded" : "Downloading",
-        ActivityKind.Delete => "Deleted",
+        ActivityKind.Delete => "Removed",
         ActivityKind.Restore => "Restored",
         ActivityKind.Backup when activity.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",
         ActivityKind.Backup when activity.Message.Contains("stopped", StringComparison.OrdinalIgnoreCase) || activity.Message.Contains("restored to", StringComparison.OrdinalIgnoreCase) => "Backup stopped",
@@ -317,7 +317,8 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
     public string SizeText { get; } = activity.Bytes > 0 ? ClientViewModel.FormatSize(activity.Bytes) : "";
     public string Summary => string.Join(" · ", new[] { Title, SizeText, TimeText }.Where(value => value.Length > 0));
     public string StatusLine => Summary;
-    public Microsoft.UI.Xaml.Visibility DetailVisibility { get; } = activity.Kind is ActivityKind.Error or ActivityKind.Conflict ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public Microsoft.UI.Xaml.Visibility DetailVisibility { get; } = activity.Kind is ActivityKind.Error or ActivityKind.Conflict or ActivityKind.Delete
+        ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string Glyph { get; } = activity.Kind switch
     {
         ActivityKind.Upload => "\uE898",
