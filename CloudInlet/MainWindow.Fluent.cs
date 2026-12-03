@@ -116,7 +116,7 @@ public sealed partial class MainWindow
     private string PageDescriptionForRoute() => _currentPage switch
     {
         "overview" => "Your files, folders, and cloud activity at a glance.",
-        "activity" => "Follow your transfers and see what changed.",
+        "activity" => "",
         "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
         "files" => "Open your backed-up files, manage disk space, and recover earlier versions.",
         "services" => "Connect your storage accounts and manage their connectors.",
@@ -158,23 +158,26 @@ public sealed partial class MainWindow
             NavigationSearch.Visibility = RootGrid.ActualWidth >= 600 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        ReflowActivityToolbar();
-        if (ActivityPage.ActualHeight > 0)
-            CloudTransferJobsPanel.MaxHeight = Math.Max(72, Math.Min(320, ActivityPage.ActualHeight - 240));
+        ReflowPageTitleRow();
     }
 
-    private void ActivityToolbar_SizeChanged(object sender, SizeChangedEventArgs args) => ReflowActivityToolbar();
+    private void PageTitleRow_SizeChanged(object sender, SizeChangedEventArgs args) => ReflowPageTitleRow();
 
-    private void ReflowActivityToolbar()
+    private void ReflowPageTitleRow()
     {
-        if (ActivityToolbar.ActualWidth <= 0) return;
-        ActivityToolbarTitle.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-        CloudTransferAction.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-        var stackTransferAction = ActivityToolbar.ActualWidth < ActivityToolbarTitle.DesiredSize.Width +
-            ActivityToolbar.ColumnSpacing + CloudTransferAction.DesiredSize.Width;
-        Grid.SetColumn(CloudTransferAction, stackTransferAction ? 0 : 1);
-        Grid.SetRow(CloudTransferAction, stackTransferAction ? 1 : 0);
-        CloudTransferAction.HorizontalAlignment = stackTransferAction ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        if (PageTitleRow.ActualWidth <= 0) return;
+        var stack = false;
+        if (CloudTransferAction.Visibility == Visibility.Visible)
+        {
+            var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+            PageTitle.Measure(unconstrained);
+            CloudTransferAction.Measure(unconstrained);
+            stack = PageTitleRow.ActualWidth < PageTitle.DesiredSize.Width + PageTitleRow.ColumnSpacing + CloudTransferAction.DesiredSize.Width;
+        }
+        PageTitleRow.RowSpacing = stack ? 8 : 0;
+        Grid.SetColumn(CloudTransferAction, stack ? 0 : 1);
+        Grid.SetRow(CloudTransferAction, stack ? 1 : 0);
+        CloudTransferAction.HorizontalAlignment = stack ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 
     private sealed record PageCrumb(string Label, string Route, double Opacity = 1)

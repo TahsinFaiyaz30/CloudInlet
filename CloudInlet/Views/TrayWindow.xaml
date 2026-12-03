@@ -11,6 +11,9 @@
         x:Name="TrayRoot"
         Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}">
         <Grid.Resources>
+            <Style TargetType="FontIcon">
+                <Setter Property="IsTextScaleFactorEnabled" Value="False" />
+            </Style>
             <Style x:Key="TraySuccessIconStyle" TargetType="IconSourceElement">
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}" />
             </Style>
@@ -24,17 +27,16 @@
                 <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
             </Style>
             <DataTemplate x:Key="TrayRecentActivityTemplate">
-                <Grid Padding="0,16" ColumnSpacing="12" Loaded="ActivityRow_Loaded">
+                <Grid Padding="0,7" ColumnSpacing="8" BorderThickness="0,0,0,1"
+                      BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Loaded="ActivityRow_Loaded">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="{Binding Glyph}" FontSize="20"
-                        Margin="0,2,0,0"
-                        VerticalAlignment="Top"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"  Width="20" Height="20" />
-                    <StackPanel Grid.Column="1" Spacing="6">
+                    <FontIcon Glyph="{Binding Glyph}" FontSize="16" Margin="0,2,0,0" VerticalAlignment="Top"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" Width="18" Height="18" />
+                    <StackPanel Grid.Column="1" Spacing="2">
                         <TextBlock
                             Text="{Binding FileName}"
                             Style="{StaticResource BodyStrongTextBlockStyle}"
@@ -42,7 +44,7 @@
                             ToolTipService.ToolTip="{Binding Path}" />
                         <TextBlock
                             Text="{Binding Summary}"
-                            Style="{StaticResource CloudInletSecondaryTextStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                            Style="{StaticResource CloudInletSecondaryTextStyle}"
                             ToolTipService.ToolTip="{Binding TimeFullText}" />
                         <TextBlock
                             Text="{Binding Detail}"
@@ -64,27 +66,24 @@
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="TrayTransferTemplate">
-                <Grid Padding="0,14" ColumnSpacing="12" Loaded="ActivityRow_Loaded">
+                <Grid Padding="0,7" ColumnSpacing="8" BorderThickness="0,0,0,1"
+                      BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Loaded="ActivityRow_Loaded">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="{Binding Glyph}" FontSize="18" Margin="0,2,0,0" VerticalAlignment="Top"
-                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"  Width="18" Height="18" />
-                    <StackPanel Grid.Column="1" Spacing="6">
+                    <FontIcon Glyph="{Binding Glyph}" FontSize="16" Margin="0,2,0,0" VerticalAlignment="Top"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" Width="18" Height="18" />
+                    <StackPanel Grid.Column="1" Spacing="2">
                         <TextBlock Text="{Binding FileName}" Style="{StaticResource BodyStrongTextBlockStyle}"
                                    TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
                         <TextBlock Text="{Binding Location}" Style="{StaticResource CloudInletSecondaryTextStyle}"
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{Binding Location}" />
-                        <TextBlock Text="{Binding Summary}" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap"
-                                   ToolTipService.ToolTip="{Binding Summary}" />
-                        <TextBlock x:Name="TrayFileSpeed" Text="{Binding SpeedText}" Visibility="{Binding SpeedVisibility}"
-                                   Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                        <ProgressBar Value="{Binding Progress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}"
-                                     Visibility="{Binding ProgressVisibility}" AutomationProperties.Name="{Binding ProgressAccessibleName}" />
-                        <TextBlock x:Name="TrayFileProgress" Text="{Binding ProgressLabel}" Visibility="{Binding ProgressLabelVisibility}"
-                                   Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button x:Name="TrayActivityOpenFolder" Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}"
@@ -98,6 +97,12 @@
                             <FontIcon Glyph="&#xE753;" FontSize="16" Width="16" Height="16" />
                         </Button>
                     </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="4" Margin="0,2,0,0">
+                        <TextBlock x:Name="TrayFileMetrics" Text="{Binding StatusLine}"
+                                   Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
+                        <ProgressBar x:Name="TrayFileProgress" Value="{Binding Progress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}"
+                                     Visibility="{Binding ProgressVisibility}" AutomationProperties.Name="{Binding ProgressAccessibleName}" />
+                    </StackPanel>
                 </Grid>
             </DataTemplate>
         </Grid.Resources>
@@ -107,18 +112,14 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- A quiet Mica header, a readable activity surface and persistent actions. -->
-        <Grid Padding="24,24,20,24" ColumnSpacing="12">
+        <Grid Padding="16,9" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border Width="44" Height="44" CornerRadius="8"
-                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                <Image Source="/Assets/CloudInlet-32.png" Width="32" Height="32" />
-            </Border>
-            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+            <Image Source="/Assets/CloudInlet-32.png" Width="32" Height="32" />
+            <StackPanel Grid.Column="1" Spacing="0" VerticalAlignment="Center">
                 <TextBlock x:Name="TrayProductName" Text="CloudInlet" Style="{StaticResource BodyStrongTextBlockStyle}" FontSize="16" />
                 <TextBlock
                     x:Name="TrayBucket"
@@ -131,13 +132,15 @@
                 Grid.Column="2"
                 Width="40"
                 Height="40"
-                Padding="10"
+                Padding="0"
+                HorizontalContentAlignment="Center"
+                VerticalContentAlignment="Center"
                 Style="{StaticResource SubtleButtonStyle}"
                 AutomationProperties.Name="Quick settings"
                 ToolTipService.ToolTip="Quick settings">
                 <AnimatedIcon x:Name="QuickSettingsIcon" Width="20" Height="20">
                     <AnimatedIcon.Source><animated:AnimatedSettingsVisualSource /></AnimatedIcon.Source>
-                    <AnimatedIcon.FallbackIconSource><FontIconSource Glyph="&#xE713;" FontSize="20" /></AnimatedIcon.FallbackIconSource>
+                    <AnimatedIcon.FallbackIconSource><FontIconSource Glyph="&#xE713;" FontSize="20" IsTextScaleFactorEnabled="False" /></AnimatedIcon.FallbackIconSource>
                 </AnimatedIcon>
                 <Button.Flyout>
                     <MenuFlyout
@@ -179,7 +182,7 @@
                             <MenuFlyoutItem.Icon>
                                 <AnimatedIcon Width="24" Height="24">
                                     <AnimatedIcon.Source><animated:AnimatedSettingsVisualSource /></AnimatedIcon.Source>
-                                    <AnimatedIcon.FallbackIconSource><FontIconSource Glyph="&#xE713;" /></AnimatedIcon.FallbackIconSource>
+                                    <AnimatedIcon.FallbackIconSource><FontIconSource Glyph="&#xE713;" FontSize="16" IsTextScaleFactorEnabled="False" /></AnimatedIcon.FallbackIconSource>
                                 </AnimatedIcon>
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
@@ -195,104 +198,80 @@
         <Border
             x:Name="TrayContentSurface"
             Grid.Row="1"
-            Margin="16,0,16,0"
+            Margin="12,0"
+            MaxHeight="424"
             CornerRadius="8"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <!-- This viewport can shrink on a small monitor without hiding the footer. -->
-            <ScrollViewer
-                x:Name="TrayContentScroll"
-                MaxHeight="520"
-                Padding="24"
-                VerticalScrollBarVisibility="Auto"
-                HorizontalScrollBarVisibility="Disabled"
-                HorizontalScrollMode="Disabled">
-                <StackPanel Spacing="24">
-                    <Grid ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Border Width="48" Height="48" CornerRadius="24" VerticalAlignment="Top"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                            <IconSourceElement x:Name="TrayStatusGlyph" IconSource="{Binding StatusGlyph, Converter={StaticResource FluentGlyphConverter}, ConverterParameter=28}"   Width="28" Height="28" />
-                        </Border>
-                        <StackPanel Grid.Column="1" Spacing="8" Margin="0,2,0,0">
-                            <TextBlock
-                                x:Name="TrayStatusTitle"
-                                Text="{Binding StatusTitle}"
-                                Style="{StaticResource SubtitleTextBlockStyle}" FontSize="20"
-                                TextWrapping="Wrap" />
-                            <TextBlock
-                                x:Name="TrayStatusDetail"
-                                Text="{Binding StatusDescription}"
-                                Style="{StaticResource BodyTextBlockStyle}"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextWrapping="Wrap" />
-                            <TextBlock
-                                x:Name="TrayLastSync"
-                                Text="{Binding LastSyncLabel}"
-                                ToolTipService.ToolTip="{Binding LastSyncFullLabel}"
-                                Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                        </StackPanel>
-                    </Grid>
-                    <StackPanel x:Name="TrayTransferPanel" Visibility="Collapsed" Spacing="12">
-                        <ProgressBar x:Name="TrayProgress" Value="{Binding Progress}" Maximum="100" AutomationProperties.Name="{Binding ProgressLabel}" />
-                        <TextBlock
-                            x:Name="TrayProgressDetail"
-                            Text="{Binding ProgressLabel}"
-                            Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel x:Name="TrayLiveTransfers" Visibility="Collapsed" Spacing="8">
-                        <TextBlock Text="In progress" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid x:Name="TrayStatusHeader" Padding="12,9" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="17" Tag="StatusArtwork" IsHitTestVisible="False"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}" VerticalAlignment="Center">
+                        <Grid Width="22" Height="22">
+                            <IconSourceElement x:Name="TrayPreviousStatusGlyph" Width="22" Height="22" Opacity="0" />
+                            <IconSourceElement x:Name="TrayStatusGlyph" Width="22" Height="22" />
+                        </Grid>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                        <TextBlock x:Name="TrayStatusTitle" Text="{Binding StatusTitle}" FontSize="17" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
                         <TextBlock x:Name="TrayTransferSpeed" Text="{Binding TransferSpeedSummary}"
-                                   Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed"
-                                   AutomationProperties.Name="Measured transfer speed" />
-                        <ItemsControl x:Name="TrayTransferList" ItemsSource="{Binding RecentTransfers}"
-                                      ItemTemplate="{StaticResource TrayTransferTemplate}" />
-                        <TextBlock x:Name="TrayAdditionalTransfers" Text="{Binding AdditionalTransfersSummary}"
                                    Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed" />
+                        <TextBlock x:Name="TrayLastSync" Text="{Binding LastSyncLabel}" ToolTipService.ToolTip="{Binding LastSyncFullLabel}"
+                                   Style="{StaticResource CloudInletSecondaryTextStyle}" />
                     </StackPanel>
-                    <HyperlinkButton x:Name="TrayQueueAction" Content="{Binding QueueSummary}" Padding="0"
-                                     HorizontalAlignment="Left" Click="ViewQueue_Click" Visibility="Collapsed"
-                                     AutomationProperties.Name="View queued files" />
-                    <InfoBar
-                        x:Name="TrayError"
-                        IsOpen="False"
-                        IsClosable="True"
-                        Severity="Error"
-                        Closed="TrayError_Closed" />
-                    <Grid x:Name="TrayActivityHeading" RowSpacing="16">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                        <TextBlock Grid.Row="1" Text="Recent activity" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
-                    </Grid>
-                    <ListView
-                        x:Name="TrayActivitySection"
-                        ItemsSource="{Binding RecentActivity}"
-                        ItemTemplate="{StaticResource TrayRecentActivityTemplate}"
-                        SelectionMode="None"
-                        HorizontalContentAlignment="Stretch"
-                        Padding="0"
-                        ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                        ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                        <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem">
-                                <Setter Property="Padding" Value="0" />
-                                <Setter Property="Margin" Value="0" />
-                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            </Style>
-                        </ListView.ItemContainerStyle>
-                    </ListView>
-                </StackPanel>
-            </ScrollViewer>
+                </Grid>
+                <Border x:Name="TrayScrollRegion" Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <ScrollViewer x:Name="TrayContentScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                                  AutomationProperties.Name="Transfer and activity details">
+                        <StackPanel Padding="12,7,12,6" Spacing="4">
+                            <TextBlock x:Name="TrayStatusDetail" Text="{Binding StatusDescription}"
+                                       Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
+                            <StackPanel x:Name="TrayTransferPanel" Visibility="Collapsed" Spacing="4">
+                                <TextBlock x:Name="TrayProgressDetail" Text="{Binding ProgressLabel}" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                <ProgressBar x:Name="TrayProgress" Value="{Binding Progress}" Maximum="100" AutomationProperties.Name="{Binding ProgressLabel}" />
+                            </StackPanel>
+                            <StackPanel x:Name="TrayLiveTransfers" Visibility="Collapsed">
+                                <TextBlock Text="Transfers" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                <ItemsControl x:Name="TrayTransferList" ItemsSource="{Binding RecentTransfers}" ItemTemplate="{StaticResource TrayTransferTemplate}" />
+                                <TextBlock x:Name="TrayAdditionalTransfers" Text="{Binding AdditionalTransfersSummary}"
+                                           Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                            <HyperlinkButton x:Name="TrayQueueAction" Content="{Binding QueueSummary}" Padding="0"
+                                             HorizontalAlignment="Left" Click="ViewQueue_Click" Visibility="Collapsed"
+                                             AutomationProperties.Name="View queued files" />
+                            <InfoBar x:Name="TrayError" IsOpen="False" IsClosable="True" Severity="Error" Closed="TrayError_Closed" />
+                            <TextBlock x:Name="TrayActivityHeading" Text="Recent activity"
+                                       Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <ListView x:Name="TrayActivitySection" ItemsSource="{Binding RecentActivity}" ItemTemplate="{StaticResource TrayRecentActivityTemplate}"
+                                      SelectionMode="None" HorizontalContentAlignment="Stretch" Padding="0"
+                                      ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="Margin" Value="0" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                            </ListView>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
         </Border>
 
-        <Grid x:Name="TrayFooter" Grid.Row="2" Padding="24,20,24,24" ColumnSpacing="12">
+        <Grid x:Name="TrayFooter" Grid.Row="2" Padding="12,10,12,12" ColumnSpacing="12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -309,7 +288,7 @@
                 Click="TrayPrimary_Click">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <IconSourceElement x:Name="TrayPrimaryGlyph" Width="16" Height="16">
-                        <IconSourceElement.IconSource><FontIconSource Glyph="&#xE8B7;" FontSize="16" /></IconSourceElement.IconSource>
+                        <IconSourceElement.IconSource><FontIconSource Glyph="&#xE8B7;" FontSize="16" IsTextScaleFactorEnabled="False" /></IconSourceElement.IconSource>
                     </IconSourceElement>
                     <TextBlock x:Name="TrayPrimaryLabel" Text="Open folder" />
                 </StackPanel>

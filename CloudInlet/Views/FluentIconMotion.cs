@@ -25,6 +25,17 @@ internal static class FluentIconMotion
         if (Interactions.TryGetValue(root, out var interaction)) interaction.PlayEntrance(surface ?? root);
     }
 
+    internal static IconElement? ActivityCardIcon(DependencyObject? source)
+    {
+        for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is Border { Tag: "ActivityCard", Child: Grid grid } && grid.Children.Count > 0 &&
+                grid.Children[0] is Border { Child: IconElement icon }) return icon;
+            if (current is ItemsControl or NavigationViewItem) break;
+        }
+        return null;
+    }
+
     internal static void Attach(MenuFlyout menu) => Flyouts.GetValue(menu, flyout =>
     {
         // Flyouts are separate popup trees. Attach their controls after opening
@@ -137,7 +148,7 @@ internal static class FluentIconMotion
         {
             // Status/empty-state artwork welcomes the user on entry. Commands,
             // navigation and item lists retain their existing hover behavior.
-            if (node is UIElement { Visibility: Visibility.Collapsed }
+            if (node is FrameworkElement { Tag: "StatusArtwork" } or UIElement { Visibility: Visibility.Collapsed }
                 or Control { IsEnabled: false }
                 or ButtonBase or NavigationViewItem or MenuFlyoutItemBase
                 or AutoSuggestBox or ItemsControl or SettingsCard or SettingsExpander) return;
@@ -168,9 +179,11 @@ internal static class FluentIconMotion
 
         private IconElement? FindIcon(DependencyObject? source)
         {
+            if (ActivityCardIcon(source) is { } cardIcon) return cardIcon;
             IconElement? direct = null;
             for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
             {
+                if (current is FrameworkElement { Tag: "StatusArtwork" }) return null;
                 if (current is Control { IsEnabled: false }) return null;
                 if (current is IconElement icon) direct = icon;
                 if (current is NavigationViewItem navigation) return navigation.Icon;

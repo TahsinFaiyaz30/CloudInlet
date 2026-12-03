@@ -40,7 +40,7 @@ internal static class FluentIcons
             var icon = new AnimatedIcon
             {
                 Source = kind == "settings" ? new AnimatedSettingsVisualSource() : new AnimatedFindVisualSource(),
-                FallbackIconSource = new FontIconSource { Glyph = Glyphs[kind], FontSize = size },
+                FallbackIconSource = new FontIconSource { Glyph = Glyphs[kind], FontSize = size, IsTextScaleFactorEnabled = false },
                 Width = size, Height = size, Tag = kind
             };
             AnimatedIcon.SetState(icon, "Normal");
@@ -58,12 +58,12 @@ internal static class FluentIcons
     {
         var kind = KindFromGlyph(glyph);
         return kind is null
-            ? new FontIcon { Glyph = glyph, FontSize = size, Width = size, Height = size }
+            ? new FontIcon { Glyph = glyph, FontSize = size, Width = size, Height = size, IsTextScaleFactorEnabled = false }
             : Create(kind, size);
     }
 
     internal static IconSource SourceFromGlyph(string glyph, double size = 24) => KindFromGlyph(glyph) is { } kind
-        ? CreateSource(kind, size) : new FontIconSource { Glyph = glyph, FontSize = size };
+        ? CreateSource(kind, size) : new FontIconSource { Glyph = glyph, FontSize = size, IsTextScaleFactorEnabled = false };
 
     internal static string? KindFromGlyph(string glyph) => glyph switch
     {
@@ -72,6 +72,7 @@ internal static class FluentIcons
         "\uE770" => "power",
         "\uE7F4" => "alert",
         "\uE787" => "clock",
+        "\uE777" => "history",
         "\uE71C" => "filter",
         _ => Glyphs.FirstOrDefault(pair => pair.Value == glyph).Key
     };
@@ -87,7 +88,7 @@ internal static class FluentIcons
     {
         IconSource source;
         if (highContrast)
-            source = new FontIconSource { Glyph = definition.Glyph, FontSize = definition.Size };
+            source = new FontIconSource { Glyph = definition.Glyph, FontSize = definition.Size, IsTextScaleFactorEnabled = false };
         else if (!WindowsSystemIcons.TryCreateSource(definition.Kind, definition.Size, out source))
             source = new BitmapIconSource
             {

@@ -1,13 +1,58 @@
 using CloudInlet.Core.Transfers;
+using CloudInlet.Core;
 using CloudInlet.ViewModels;
 using CloudInlet.Views;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
 
 namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
+    internal async Task<ClientPreview> ShowActivityPreviewAsync(ElementTheme theme)
+    {
+        PresentActivitySample(theme);
+        AppWindow.Title = AppTitleBar.Title = "CloudInlet · Test preview";
+        AppWindow.Show();
+        Activate();
+        await InitialNavigationReady.WaitAsync(TimeSpan.FromSeconds(30));
+        ShowActivity();
+        return _viewModel.Preview!;
+    }
+
+    private void PresentActivitySample(ElementTheme theme)
+    {
+        var history = ClientPreview.SoftwareBuildHistory();
+        var live = ClientPreview.Connected(transferring: true).Snapshot;
+        var now = DateTimeOffset.UtcNow;
+        var plan = new TransferJobPlan("preview-copy", new("b2", "fixture", "bucket", "", "Design", "Studio archive"),
+            new("onedrive", "fixture", "drive", "fixture-folder", "Design review", "Team OneDrive"), TransferOperation.Copy,
+            TransferConflictPolicy.Skip, [], now);
+        var copy = new TransferJobSnapshot(plan, TransferJobState.Running, true, 8, 3, 0,
+            8 * 1048576, 3 * 1048576, 5 * 1048576, 4, 524288, []);
+        _cloudTransferJobsPreview = [copy, copy with { Plan = plan with { Id = "preview-interrupted", CreatedUtc = now.AddDays(-1) },
+            State = TransferJobState.Attention, Error = "The destination disconnected during this transfer.", BytesPerSecond = 0 }];
+        _viewModel.SetPreview(history with
+        {
+            Snapshot = live with
+            {
+                QueuedTransfers = live.QueuedTransfers + 2, Pending = live.Pending + 3, ActiveTransfers = live.ActiveTransfers + 1,
+                Transfers = [..live.Transfers,
+                    new("verify", "Projects", "Design/Print proof.pdf", ActivityKind.Download, TransferPhase.Verifying, 8192, 8192),
+                    new("paused", "Projects", "Design/Colour study.png", ActivityKind.Upload, TransferPhase.Paused, 32768, 65536),
+                    new("retry", "Projects", "Design/Review notes.docx", ActivityKind.Upload, TransferPhase.Retrying, 0, 16384)]
+            },
+            Activity = [..history.Activity,
+                new(now.AddHours(-2), ActivityKind.Conflict, "Documents/Draft.docx", "Saved both versions of this document."),
+                new(now.AddMinutes(-40), ActivityKind.Error, "Design/Proof.pdf", "Access was denied while opening this file."),
+                new(now.AddHours(-3), ActivityKind.Restore, "Pictures/Print proof.png", "Restored an earlier version.")],
+            Settings = history.Settings with { Theme = theme.ToString() }
+        });
+        ApplyTheme(theme.ToString());
+        Refresh();
+    }
+
     private async Task RunCloudJobProgressUiValidationAsync(string output, ElementTheme theme, string suffix)
     {
         var prior = _viewModel.Preview;
@@ -30,12 +75,15 @@ public sealed partial class MainWindow
                 {
                     _cloudTransferJobsPreview = [fixture.Job];
                     Refresh();
+                    SelectActivityFilter(fixture.Job.State == TransferJobState.Discovering ? ActivityFilter.Discovering : ActivityFilter.Copying);
                     await Task.Delay(180); RootGrid.UpdateLayout();
-                    var row = _cloudJobRows[plan.Id];
-                    if (row.ProgressDetail is not { ActualHeight: > 0, Visibility: Visibility.Visible } ||
-                        row.ProgressDetail.Text != ProgressPresentation.ForCloudJob(fixture.Job).Label ||
-                        row.Progress.IsIndeterminate != !fixture.Job.DiscoveryComplete ||
-                        row.ProgressDetail.ActualWidth > CloudTransferJobsPanel.ActualWidth)
+                    var item = _viewModel.ActivityRows.OfType<CloudJobItem>().Single();
+                    var container = (FrameworkElement)ActivityList.ContainerFromItem(item);
+                    var caption = FindDescendant<TextBlock>(container, text => text.Name == "CloudJobProgressDetail");
+                    var bar = FindDescendant<ProgressBar>(container);
+                    if (caption is not { ActualHeight: > 0, Visibility: Visibility.Visible } ||
+                        caption.Text != ProgressPresentation.ForCloudJob(fixture.Job).Label ||
+                        bar?.IsIndeterminate != !fixture.Job.DiscoveryComplete || caption.ActualWidth > ActivityList.ActualWidth)
                         throw new InvalidOperationException("Cloud job progress must show truthful percentage and sizes/counts, stay indeterminate during discovery, and fit the Activity panel.");
                     await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"cloud-job-progress-{fixture.Name}-{width}{suffix}.png"));
                 }
@@ -65,6 +113,126 @@ public sealed partial class MainWindow
             _cloudTransferJobsPreview = null;
             _viewModel.SetPreview(prior);
             Refresh();
+        }
+    }
+
+    private async Task ValidateActivityFiltersAsync(string output, ElementTheme theme, string suffix)
+    {
+        RequestNavigationRoute("activity");
+        foreach (var size in new[] { new SizeInt32(1066, 713), new SizeInt32(760, 600) })
+        {
+            AppWindow.Resize(size);
+            PresentActivitySample(theme);
+            await Task.Delay(180);
+            RootGrid.UpdateLayout();
+            SelectActivityFilter(ActivityFilter.All);
+            var expected = new[] { ActivityFilter.All, ActivityFilter.Uploading, ActivityFilter.Downloading, ActivityFilter.Verifying,
+                ActivityFilter.Copying, ActivityFilter.Queued, ActivityFilter.Paused, ActivityFilter.Retrying, ActivityFilter.Interrupted,
+                ActivityFilter.Errors, ActivityFilter.Conflicts, ActivityFilter.Uploaded, ActivityFilter.Restored };
+            if (!expected.SequenceEqual(_viewModel.AvailableActivityFilters) || ActivityFilterBox.Items.Count != expected.Length ||
+                ActivitySearch is not { Visibility: Visibility.Visible, ActualWidth: > 120 })
+                throw new InvalidOperationException("The state dropdown and labelled search field must both be visible.");
+            foreach (var filter in expected)
+            {
+                ActivityFilterBox.SelectedIndex = Array.IndexOf(expected, filter);
+                if (_viewModel.SelectedActivityFilter != filter || !_viewModel.ActivityRows.Any() ||
+                    (filter != ActivityFilter.All && _viewModel.ActivityRows.Any(row => ActivityFilters.For(row) != filter)))
+                    throw new InvalidOperationException($"Expected {filter} at {size.Width}px. Selection={_viewModel.SelectedActivityFilter}, query='{_viewModel.ActivityQuery}', visible={_viewModel.ActivityRows.Count}, picker={ActivityFilterBox.SelectedIndex}.");
+            }
+            SelectActivityFilter(ActivityFilter.All);
+            await Task.Delay(380); RootGrid.UpdateLayout();
+            var scroller = FindDescendant<ScrollViewer>(ActivityList) ?? throw new InvalidOperationException("The activity feed needs a scroll viewport.");
+            var last = _viewModel.ActivityRows[^1];
+            if (scroller.ScrollableHeight <= 0 || last is not ActivityItem) throw new InvalidOperationException("Mixed activity must form one scrollable feed.");
+            scroller.ChangeView(null, scroller.ScrollableHeight, null, true);
+            await Task.Delay(160); RootGrid.UpdateLayout();
+            AssertVisibleActivityRow(last);
+            scroller.ChangeView(null, 0, null, true);
+            await Task.Delay(380); RootGrid.UpdateLayout();
+            var firstContainer = (FrameworkElement)ActivityList.ContainerFromItem(_viewModel.ActivityRows[0]);
+            var secondContainer = (FrameworkElement)ActivityList.ContainerFromItem(_viewModel.ActivityRows[1]);
+            var firstCard = FindDescendant<Border>(firstContainer, b => Equals(b.Tag, "ActivityCard"))!;
+            var secondCard = FindDescendant<Border>(secondContainer, b => Equals(b.Tag, "ActivityCard"))!;
+            var firstBounds = firstCard.TransformToVisual(ActivityList).TransformBounds(new(0, 0, firstCard.ActualWidth, firstCard.ActualHeight));
+            var nextTop = secondCard.TransformToVisual(ActivityList).TransformPoint(new()).Y;
+            if (Math.Abs(firstBounds.Bottom - nextTop) > 1 || firstCard.BorderThickness.Bottom != 1)
+                throw new InvalidOperationException("Activity rows must touch with only a one-pixel divider.");
+            await Capture("all");
+            var filterBounds = ActivityFilterBox.TransformToVisual(ActivityPage).TransformBounds(new(0, 0, ActivityFilterBox.ActualWidth, ActivityFilterBox.ActualHeight));
+            if (filterBounds.Right > ActivityPage.ActualWidth || filterBounds.Height < 28 || filterBounds.X < 0)
+                throw new InvalidOperationException("The activity dropdown must fit within the toolbar.");
+            var sample = _viewModel.ActiveTransfers.First(row => row.Transfer.Phase == TransferPhase.Downloading);
+            await RevealActivityRowAsync(sample);
+            var reference = Track(sample);
+            AssertActivityActions(sample, openFolder: true, cloud: true);
+            AssertCardHoverTarget(sample);
+            await Capture("download");
+            foreach (var tab in new[] { ActivityFilter.Uploading, ActivityFilter.Verifying, ActivityFilter.Paused, ActivityFilter.Copying })
+            {
+                SelectActivityFilter(tab);
+                var row = _viewModel.ActivityRows.First();
+                await RevealActivityRowAsync(row);
+                var bounds = Track(row);
+                if (bounds.Width < 180 || Math.Abs(reference.X - bounds.X) > 1 || Math.Abs(reference.Right - bounds.Right) > 1)
+                    throw new InvalidOperationException($"{tab} progress at {bounds} must align with the download track at {reference}.");
+                AssertCardHoverTarget(row);
+            }
+            SelectActivityFilter(ActivityFilter.Uploaded);
+            await Task.Delay(380); RootGrid.UpdateLayout();
+            await Capture("uploaded");
+            foreach (var row in _viewModel.Activity.Where(row => row.Event.Kind == ActivityKind.Upload))
+            {
+                await RevealActivityRowAsync(row);
+                AssertActivityActions(row, true, true);
+            }
+            await ValidateActivityActionAvailabilityTransitionAsync(_viewModel.Activity.First(row => row.Event.Kind == ActivityKind.Upload));
+            SelectActivityFilter(ActivityFilter.Errors);
+            await Task.Delay(380); RootGrid.UpdateLayout();
+            await Capture("errors");
+
+            ActivitySearch.Text = "netstandard.dll";
+            await Task.Delay(80);
+            if (_viewModel.ActivityRows.Count != 1 || _viewModel.SelectedActivityFilter != ActivityFilter.All ||
+                _viewModel.ActivityRows[0] is not ActivityItem { FileName: "netstandard.dll" })
+                throw new InvalidOperationException("Search must locate files throughout the feed.");
+            ActivitySearch.Text = "no-such-fixture";
+            await Task.Delay(80);
+            if (ActivityEmpty.Visibility != Visibility.Visible || _viewModel.ActivityRows.Count != 0)
+                throw new InvalidOperationException("An empty search must show its empty state.");
+            ClearActivitySearch();
+            _cloudTransferJobsPreview = null;
+            var scanning = ClientPreview.Connected();
+            _viewModel.SetPreview(scanning with { Snapshot = new(ClientState.Syncing, "Checking local files: 61,232 files, 12,089 folders checked") });
+            RequestNavigationRoute("overview"); Refresh();
+            await Task.Delay(120); RootGrid.UpdateLayout();
+            if (TransferProgressPanel.Visibility == Visibility.Visible || OverviewStatusDetail.Text != _viewModel.Preview!.Snapshot.Message)
+                throw new InvalidOperationException("A local metadata check must show the phase without a transfer meter.");
+            await UiSmokeCapture.CheckStatusMotionAsync(OverviewStatusIcon, true, output, "Home checking " + theme);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"home-file-check-{size.Width}{suffix}.png"));
+            _viewModel.SetPreview(scanning); Refresh();
+            await UiSmokeCapture.CheckStatusMotionAsync(OverviewStatusIcon, false, output, "Home up to date " + theme);
+            RequestNavigationRoute("activity");
+
+            Task Capture(string name) => UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"activity-{name}-{size.Width}{suffix}.png"));
+        }
+
+        global::Windows.Foundation.Rect Track(object row)
+        {
+            var container = (FrameworkElement)ActivityList.ContainerFromItem(row);
+            var bar = FindDescendant<ProgressBar>(container) ?? throw new InvalidOperationException("Missing activity progress bar.");
+            return bar.TransformToVisual(ActivityList).TransformBounds(new(0, 0, bar.ActualWidth, bar.ActualHeight));
+        }
+
+        void AssertCardHoverTarget(object row)
+        {
+            var container = (FrameworkElement)ActivityList.ContainerFromItem(row);
+            var card = FindDescendant<Border>(container, b => Equals(b.Tag, "ActivityCard"))!;
+            var icon = FluentIconMotion.ActivityCardIcon(card);
+            if (icon is null || FluentIcons.KindOf(icon) is null ||
+                !ReferenceEquals(icon, FluentIconMotion.ActivityCardIcon(FindDescendant<TextBlock>(card))) ||
+                !ReferenceEquals(icon, FluentIconMotion.ActivityCardIcon(FindDescendant<Button>(card))) ||
+                !ReferenceEquals(icon, FluentIconMotion.ActivityCardIcon(FindDescendant<ProgressBar>(card))))
+                throw new InvalidOperationException("Hovering the card, filename, progress or commands must animate the same activity icon.");
         }
     }
 }

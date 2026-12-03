@@ -8,9 +8,15 @@ public readonly record struct ProgressDisplay(double Value, bool IsIndeterminate
 /// <summary>Shows only measured completion; discovery and verification have no invented total.</summary>
 public static class ProgressPresentation
 {
-    public static ProgressDisplay ForSnapshot(SyncSnapshot snapshot) => snapshot.TransferTotalKnown
-        ? ForBytes(snapshot.TransferredBytes, snapshot.TransferTotalBytes)
-        : new(0, true, $"{FormatSize(snapshot.TransferredBytes)} transferred · {FormatSize(snapshot.TransferTotalBytes)} discovered so far");
+    public static ProgressDisplay ForSnapshot(SyncSnapshot snapshot)
+    {
+        if (snapshot.TransferTotalKnown && snapshot.TransferredBytes == 0 && snapshot.TransferTotalBytes == 0 &&
+            snapshot.Pending == 0 && snapshot.ActiveTransfers == 0 && snapshot.QueuedTransfers == 0 && snapshot.Transfers.Count == 0)
+            return new(0, true, "");
+        return snapshot.TransferTotalKnown
+            ? ForBytes(snapshot.TransferredBytes, snapshot.TransferTotalBytes)
+            : new(0, true, $"{FormatSize(snapshot.TransferredBytes)} transferred · {FormatSize(snapshot.TransferTotalBytes)} discovered so far");
+    }
 
     public static ProgressDisplay ForBytes(long completed, long total)
     {
@@ -27,6 +33,8 @@ public static class ProgressPresentation
     {
         if (transfer.Phase == TransferPhase.Retrying)
             return new(transfer.TotalBytes > 0 ? Math.Clamp(100d * transfer.Bytes / transfer.TotalBytes, 0, 100) : 0, false, "");
+        if (transfer.Phase == TransferPhase.Paused && transfer.TotalBytes <= 0)
+            return new(0, false, transfer.Bytes > 0 ? $"{FormatSize(transfer.Bytes)} transferred" : "");
         if (transfer.Phase is TransferPhase.Queued or TransferPhase.Hashing or TransferPhase.Verifying)
             return new(0, true, "");
         return ForBytes(transfer.Bytes, transfer.TotalBytes);
@@ -35,8 +43,9 @@ public static class ProgressPresentation
     public static ProgressDisplay ForCloudJob(TransferJobSnapshot job)
     {
         // More files can arrive while discovery runs. A partial inventory is not the job's total.
+        var running = job.State is TransferJobState.Running or TransferJobState.Discovering;
         if (!job.DiscoveryComplete)
-            return new(0, true, $"{FormatSize(job.TransferredBytes)} transferred · {FormatSize(job.TotalBytes)} discovered so far");
+            return new(0, running, $"{FormatSize(job.TransferredBytes)} transferred · {FormatSize(job.TotalBytes)} discovered so far");
         if (job.TotalBytes > 0)
         {
             // Remaining excludes skipped files. Call this processed rather than transferred.
@@ -51,7 +60,7 @@ public static class ProgressPresentation
         }
         return job.State == TransferJobState.Completed
             ? new(100, false, "100% · No files to transfer")
-            : new(0, true, "No files discovered");
+            : new(0, running, "No files discovered");
     }
 
     public static string FormatSize(long bytes)

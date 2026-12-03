@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
@@ -10,6 +11,20 @@ namespace CloudInlet.Views;
 
 public static class UiSmokeCapture
 {
+    internal static async Task CheckStatusMotionAsync(IconSourceElement icon, bool busy, string output, string name)
+    {
+        var rotation = (RotateTransform)icon.RenderTransform;
+        await Task.Delay(120);
+        var first = rotation.Angle;
+        await Task.Delay(180);
+        var second = rotation.Angle;
+        var enabled = new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        var moved = Math.Abs(second - first) > 1;
+        await File.AppendAllTextAsync(Path.Combine(output, "status-motion.txt"),
+            $"{name}: busy={busy}, Windows animations={enabled}, angles={first:F1},{second:F1}.{Environment.NewLine}");
+        if (moved != (busy && enabled)) throw new InvalidOperationException($"Unexpected status motion on {name}.");
+    }
+
     public static async Task SaveAsync(FrameworkElement element, string path)
     {
         var bitmap = new RenderTargetBitmap();

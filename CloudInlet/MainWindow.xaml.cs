@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using CloudInlet.Application;
 using CloudInlet.Core;
@@ -28,6 +27,7 @@ public sealed partial class MainWindow : Window
     private readonly ClientController _controller;
     private const double PageColumnWidth = 1240;
     private string _statusStyleKey = "";
+    private readonly StatusIconMotion _statusMotion;
     private readonly ClientViewModel _viewModel;
     private readonly Dictionary<string, ToggleSwitch> _backupSwitches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextBlock> _backupPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -65,7 +65,6 @@ public sealed partial class MainWindow : Window
     private bool _closed;
     private int _refreshPending;
     private int _activityViewRevision;
-    private readonly ConditionalWeakTable<DependencyObject, object> _activityActionVisibilityRegistrations = new();
     private AppSettings? _loadedSettings;
     private string _versionPath = "";
     private ActivityLocation? _versionLocation;
@@ -103,6 +102,7 @@ public sealed partial class MainWindow : Window
         // events. Its SettingsItem is created when the native template loads.
         _pendingInitialRoute = ReadInitialNavigationRoute();
         InitializeComponent();
+        _statusMotion = new(OverviewStatusIcon, OverviewPreviousStatusIcon);
         Views.FluentIconMotion.Attach(RootGrid);
         NavigationSearch.QueryIcon = FluentIcons.Create("search", 20);
         InitializeNavigationSearch();
@@ -143,14 +143,16 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             AppWindow.Hide();
         };
-        AppWindow.Changed += (_, _) =>
+        AppWindow.Changed += (_, change) =>
         {
             if (_closed || _viewModel is null) return;
+            if (change.DidVisibilityChange) UpdateStatusMotion();
             RefreshFolderIconSources();
         };
         Closed += (_, _) =>
         {
             _closed = true;
+            _statusMotion.Dispose();
             DisposeWindowSizeConstraints();
             _backupUiLifetime.Cancel();
             _activeDialog?.Hide();
@@ -169,6 +171,16 @@ public sealed partial class MainWindow : Window
         if (Navigation.SelectedItem is NavigationViewItem { Tag: "backup" }) RefreshBackups(refreshMetadata: true);
         _controller.Changed += Controller_Changed;
         Navigation.Loaded += Navigation_Loaded;
+        Navigation.RegisterPropertyChangedCallback(NavigationView.SelectedItemProperty, (_, _) =>
+        {
+            if (!_initialNavigationReady.Task.IsCompletedSuccessfully) return;
+            // A native reset can clear the dependency property after SelectionChanged returns.
+            // Restore only if no newer user selection has taken its place.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closed && Navigation.SelectedItem is null) SelectNavigationSection(NavigationItemForRoute(CurrentRoute));
+            });
+        });
         RootGrid.KeyDown += (_, args) =>
         {
             if (args.Key == global::Windows.System.VirtualKey.GoBack ||
@@ -236,16 +248,18 @@ public sealed partial class MainWindow : Window
 
     public void ShowActivity()
     {
-        ActivityFilterBox.SelectedIndex = 0;
+        ClearActivitySearch();
         RequestNavigationRoute("activity");
         ShowWindow();
+        SelectActivityFilter(ActivityFilter.All);
     }
 
     public void ShowQueuedActivity()
     {
-        ActivityFilterBox.SelectedItem = ActivityFilterBox.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == "Queue");
+        ClearActivitySearch();
         RequestNavigationRoute("activity");
         ShowWindow();
+        SelectActivityFilter(_viewModel.AvailableActivityFilters.FirstOrDefault(kind => kind is ActivityFilter.Queued or ActivityFilter.Paused or ActivityFilter.Retrying));
     }
 
     public void ShowOverview()
@@ -405,7 +419,8 @@ public sealed partial class MainWindow : Window
     {
         if (_closed) return;
         RefreshAccountChoices();
-        _viewModel.Refresh();
+        var cloudJobs = _viewModel.Preview is null ? _controller.CloudTransferJobs : _cloudTransferJobsPreview ?? [];
+        _viewModel.Refresh(cloudJobs);
         var settings = DisplaySettings;
         var snapshot = DisplaySnapshot;
         var canPauseTransfers = CanPauseDisplayedTransfers;
@@ -424,12 +439,14 @@ public sealed partial class MainWindow : Window
         var hasService = canPauseTransfers || HasConnectedService;
         WelcomePanel.Visibility = hasService ? Visibility.Collapsed : Visibility.Visible;
         ConnectedOverview.Visibility = hasService ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStatusMotion();
         FilesConnectPanel.Visibility = BackupSettings.IsConfigured ? Visibility.Collapsed : Visibility.Visible;
         FilesConnectedPanel.Visibility = BackupSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         RecentActivitySection.Visibility = canPauseTransfers && _viewModel.HasActivity ? Visibility.Visible : Visibility.Collapsed;
-        ActivityEmpty.Visibility = _viewModel.HasActivityRows ? Visibility.Collapsed : Visibility.Visible;
-        ActivityQueueCoverage.Visibility = _viewModel.HasQueueCoverage ? Visibility.Visible : Visibility.Collapsed;
-        RefreshCloudTransferJobs();
+        PresentActivityFilters();
+        CloudTransferAction.IsEnabled = !_busy && _viewModel.Preview is null;
+        BackupCloudTransferCard.IsEnabled = CloudTransferAction.IsEnabled;
+        RenderScheduledBackups(cloudJobs);
         OverviewStatusDetail.Visibility = _viewModel.HasStatusDetail ? Visibility.Visible : Visibility.Collapsed;
         OverviewLastSync.Visibility = _viewModel.HasLastSync ? Visibility.Visible : Visibility.Collapsed;
         UpdatePageHeader();
@@ -485,9 +502,10 @@ public sealed partial class MainWindow : Window
         {
             // Retemplating may clear native selection without a navigation
             // command. Restore the current section without reloading its page.
-            _applyingNavigationRoute = true;
-            try { SelectNavigationSection(NavigationItemForRoute(CurrentRoute)); }
-            finally { _applyingNavigationRoute = false; }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closed && Navigation.SelectedItem is null) SelectNavigationSection(NavigationItemForRoute(CurrentRoute));
+            });
             return;
         }
         var route = args.IsSettingsSelected ? "settings" : (args.SelectedItem as NavigationViewItem)?.Tag as string ?? "overview";
@@ -528,6 +546,7 @@ public sealed partial class MainWindow : Window
             _ => OverviewPage
         };
         selected.Visibility = Visibility.Visible;
+        UpdateStatusMotion();
         UpdatePageHeader();
         if (page == "services") EnterConnectors();
         if (page == "overview") RefreshConnectorRecovery();
@@ -563,11 +582,13 @@ public sealed partial class MainWindow : Window
             },
             _ => "Home"
         };
-        PageTitle.Visibility = settingsDetail ? Visibility.Collapsed : Visibility.Visible;
+        PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail ? Visibility.Collapsed : Visibility.Visible;
+        CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
+        ReflowPageTitleRow();
         UpdateBreadcrumbNavigation();
         PageDescription.Text = PageDescriptionForRoute();
         PageDescription.Visibility = PageDescription.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ActivityPending.Visibility = _currentPage == "activity" && _viewModel.HasTransferSummary ? Visibility.Visible : Visibility.Collapsed;
+        ActivityPending.Visibility = _currentPage == "activity" && _viewModel.ActivityStatusSummary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         StorageSummary.Visibility = _currentPage == "files" && _viewModel.HasStorageSummary ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1504,21 +1525,90 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private bool _updatingActivity;
+    private ActivityFilter[] _renderedActivityFilters = [];
+
+    private void UpdateStatusMotion() => _statusMotion.Update(DisplaySnapshot.State, _viewModel.StatusGlyph,
+        AppWindow.IsVisible && OverviewPage.Visibility == Visibility.Visible && ConnectedOverview.Visibility == Visibility.Visible);
+
+    private void PresentActivityFilters()
+    {
+        if (_updatingActivity || _viewModel is null) return;
+        _updatingActivity = true;
+        try
+        {
+            if (!_renderedActivityFilters.SequenceEqual(_viewModel.AvailableActivityFilters))
+            {
+                _renderedActivityFilters = _viewModel.AvailableActivityFilters.ToArray();
+                ActivityFilterBox.ItemsSource = _renderedActivityFilters.Select(ActivityFilters.Label).ToArray();
+            }
+            ActivityFilterBox.SelectedIndex = Array.IndexOf(_renderedActivityFilters, _viewModel.SelectedActivityFilter);
+            ActivityFeed.Visibility = _viewModel.HasActivityRows ? Visibility.Visible : Visibility.Collapsed;
+            ActivityEmpty.Visibility = _viewModel.HasActivityRows ? Visibility.Collapsed : Visibility.Visible;
+            ActivityEmptyLabel.Text = _viewModel.ActivityQuery.Length > 0 ? "No matching activity" :
+                _viewModel.SelectedActivityFilter == ActivityFilter.All ? "No activity yet" : "No entries in this view";
+            ActivityQueueCoverage.Visibility = _viewModel.QueueCoverage.Length > 0 &&
+                _viewModel.SelectedActivityFilter is ActivityFilter.Queued or ActivityFilter.Paused or ActivityFilter.Retrying or ActivityFilter.All ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _updatingActivity = false; }
+    }
+
     private void ActivityFilter_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_viewModel is null || ActivityEmpty is null) return;
-        _viewModel.SetActivityFilter((ActivityFilterBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "All");
-        ActivityEmpty.Visibility = _viewModel.HasActivityRows ? Visibility.Collapsed : Visibility.Visible;
-        ActivityQueueCoverage.Visibility = _viewModel.HasQueueCoverage ? Visibility.Visible : Visibility.Collapsed;
+        var index = ActivityFilterBox.SelectedIndex;
+        if (!_updatingActivity && index >= 0 && index < _renderedActivityFilters.Length)
+            SelectActivityFilter(_renderedActivityFilters[index]);
+    }
+
+    private void ClearActivitySearch()
+    {
+        if (ActivitySearch.Text.Length == 0 && _viewModel.ActivityQuery.Length == 0) return;
+        ActivitySearch.Text = "";
+        _viewModel.SetActivityQuery("");
+        PresentActivityFilters();
+        ResetActivityScroll();
+    }
+
+    private void FindActivity_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (ActivityPage.Visibility != Visibility.Visible) return;
+        ActivitySearch.Focus(FocusState.Keyboard);
+        ActivitySearch.SelectAll();
+        args.Handled = true;
+    }
+
+    private void ActivitySearch_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key != global::Windows.System.VirtualKey.Escape) return;
+        ClearActivitySearch();
+        args.Handled = true;
+    }
+
+    private void SelectActivityFilter(ActivityFilter filter)
+    {
+        _viewModel.SelectActivityFilter(filter);
+        PresentActivityFilters();
+        ResetActivityScroll();
+    }
+
+    private void ResetActivityScroll()
+    {
         var revision = ++_activityViewRevision;
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (_closed || revision != _activityViewRevision || _viewModel.ActivityRows.Count == 0) return;
-            ActivityList.UpdateLayout();
             ActivityList.ScrollIntoView(_viewModel.ActivityRows[0], ScrollIntoViewAlignment.Leading);
-            FindDescendant<ScrollViewer>(ActivityList)?.ChangeView(null, 0, null, true);
         });
     }
+
+    private void ActivitySearch_TextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (_viewModel is null) return;
+        _viewModel.SetActivityQuery(ActivitySearch.Text);
+        PresentActivityFilters();
+        ResetActivityScroll();
+    }
+
 
     private async void ApplyNetwork_Click(object sender, RoutedEventArgs args) =>
         await RunAsync("Applying transfer settings…", async () =>
@@ -1608,60 +1698,10 @@ public sealed partial class MainWindow : Window
 
     private async void ActivityRow_Loaded(object sender, RoutedEventArgs args)
     {
-        if (sender is not Grid grid) return;
-        ReflowActivityRow(grid);
-        if (grid.DataContext is IActivityActionRow row)
-        {
+        if (sender is FrameworkElement { DataContext: IActivityActionRow row })
             await row.Actions.RefreshLocalAvailabilityAsync(_viewModel.Preview is not null);
-            if (!_closed && grid.IsLoaded) ReflowActivityRow(grid);
-        }
     }
 
-    private void ActivityRow_SizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (sender is Grid grid) ReflowActivityRow(grid);
-    }
-
-    private void ActivityActions_SizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (sender is DependencyObject actions && VisualTreeHelper.GetParent(actions) is Grid grid)
-            ReflowActivityRow(grid);
-    }
-
-    private void ActivityActionVisibilityChanged(DependencyObject sender, DependencyProperty property)
-    {
-        if (VisualTreeHelper.GetParent(sender) is ActionWrapPanel actions && VisualTreeHelper.GetParent(actions) is Grid grid)
-            ReflowActivityRow(grid);
-    }
-
-    private void ReflowActivityRow(Grid grid)
-    {
-        if (grid.ActualWidth > 0 && grid.Children.OfType<ActionWrapPanel>().FirstOrDefault() is { } actions)
-        {
-            foreach (var button in actions.Children)
-                _activityActionVisibilityRegistrations.GetValue(button, element =>
-                {
-                    // A stretched action panel may keep its size when an action
-                    // disappears. Observe availability directly, once per recycled
-                    // button, without retaining its previous row or data context.
-                    element.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, ActivityActionVisibilityChanged);
-                    return new object();
-                });
-            var buttons = actions.Children.Where(child => child.Visibility == Visibility.Visible).ToArray();
-            foreach (var button in buttons)
-                button.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            var actionWidth = buttons.Sum(child => child.DesiredSize.Width) + Math.Max(0, buttons.Length - 1) * actions.Spacing;
-            // Reserve readable file/progress text, then use the actual action
-            // labels. Availability can change after a local-folder probe.
-            var narrow = grid.ActualWidth < 20 + 2 * grid.ColumnSpacing + 240 * Math.Max(1, _uiSettings.TextScaleFactor) + actionWidth;
-            Grid.SetColumn(actions, narrow ? 1 : 2);
-            Grid.SetRow(actions, narrow ? 1 : 0);
-            Grid.SetColumnSpan(actions, narrow ? 2 : 1);
-            if (grid.Children.OfType<StackPanel>().FirstOrDefault() is { } details)
-                Grid.SetColumnSpan(details, narrow ? 2 : 1);
-            actions.Margin = narrow && buttons.Length > 0 ? new Thickness(0, 12, 0, 0) : new Thickness(0);
-        }
-    }
 
     private async void ActivityOpenFolder_Click(object sender, RoutedEventArgs args)
     {
@@ -2214,7 +2254,7 @@ public sealed partial class MainWindow : Window
             }
             await File.AppendAllTextAsync(Path.Combine(outputDirectory, "navigation-assertions.txt"),
                 $"PASS {theme}: rapid Settings/Account/Activity requests retain the latest native selection, heading and exclusive page after queued events.{Environment.NewLine}");
-            ActivityFilterBox.SelectedIndex = 3;
+            SelectActivityFilter(ActivityFilter.Uploaded);
             var retainedHistoryRow = _viewModel.Activity[0];
             var retainedHistorySource = _viewModel.ActivityRows;
             var newEvent = initialHistory.Activity[0] with { Time = initialHistory.Activity[0].Time.AddSeconds(1), Path = "Pictures/New screenshot.png",
@@ -2227,20 +2267,14 @@ public sealed partial class MainWindow : Window
             foreach (var width in new[] { 800, 1300 })
             {
                 AppWindow.Resize(new SizeInt32(width, 840));
-                var oldHistorySource = _viewModel.ActivityRows;
                 SetPresentation(ClientPreview.ActivityActions(), theme);
-                if (ReferenceEquals(oldHistorySource, _viewModel.ActivityRows))
-                    throw new InvalidOperationException("A wholly replaced history must swap its native list source atomically.");
-                ActivityFilterBox.SelectedIndex = 3;
+                SelectActivityFilter(ActivityFilter.Uploaded);
                 await CapturePageAsync("activity", $"activity-row-actions-{width}{suffix}");
-                AssertActivityActions(_viewModel.Activity[0], openFolder: true, cloud: true);
-                AssertActivityActions(_viewModel.Activity[1], openFolder: true, cloud: true);
-                AssertActivityActions(_viewModel.Activity[2], openFolder: true, cloud: false);
-                foreach (var row in _viewModel.Activity.Skip(3))
+                for (var index = 0; index < _viewModel.Activity.Count; index++)
                 {
-                    ActivityList.ScrollIntoView(row);
-                    await WaitForUiAsync(() => IsActivityRowVisible(row), "Retained history must remain reachable without actions that guess its account.");
-                    AssertActivityActions(row, openFolder: false, cloud: false);
+                    var row = _viewModel.Activity[index];
+                    await RevealActivityRowAsync(row);
+                    AssertActivityActions(row, openFolder: index < 3, cloud: index < 2);
                 }
                 var historyCapture = Path.Combine(outputDirectory, $"activity-row-actions-history-{width}{suffix}.png");
                 await UiSmokeCapture.SaveAsync(RootGrid, historyCapture);
@@ -2251,41 +2285,33 @@ public sealed partial class MainWindow : Window
             AppWindow.Resize(new SizeInt32(1100, 840));
             var transferPreview = ClientPreview.TransferQueue();
             SetPresentation(transferPreview, theme);
-            ActivityFilterBox.SelectedIndex = 0;
             if (_viewModel.ActiveTransfers.Count != 3 || _viewModel.QueuedTransfers.Count != 253 ||
                 _viewModel.RecentTransfers.Count != 3 || !_viewModel.QueueCoverage.Contains("360", StringComparison.Ordinal) ||
-                _viewModel.ActivityRows.Take(3).Any(row => row is not TransferItem))
-                throw new InvalidOperationException("Active uploads and downloads must precede queued files and history, with an honest bounded-queue count.");
+                !_viewModel.ActiveTransfers.All(row => _viewModel.AvailableActivityFilters.Contains(ActivityFilters.For(row))))
+                throw new InvalidOperationException("Active files must be reachable by state and the queue must disclose its reported window.");
             var retainedTransferRow = _viewModel.ActiveTransfers[0];
             var progressedTransfers = transferPreview.Snapshot.Transfers.Select((transfer, index) =>
                 index == 0 ? transfer with { Bytes = transfer.Bytes + 1048576 } : transfer).ToArray();
             SetPresentation(transferPreview with { Snapshot = transferPreview.Snapshot with { Transfers = progressedTransfers } }, theme);
             if (!ReferenceEquals(retainedTransferRow, _viewModel.ActiveTransfers[0]))
                 throw new InvalidOperationException("A progress refresh must update its existing row rather than rebuild the transfer list.");
-            ActivityFilterBox.SelectedIndex = 1;
-            if (_viewModel.ActivityRows.Count != 3 || _viewModel.ActivityRows.Any(row => row is not TransferItem))
-                throw new InvalidOperationException("The In progress filter must show only live uploads and downloads.");
+            await RevealActivityRowAsync(_viewModel.ActiveTransfers[0]);
             await CapturePageAsync("activity", $"activity-transferring{suffix}");
             AssertVisibleActivityRow(_viewModel.ActiveTransfers[0]);
             AssertActivityActions(_viewModel.ActiveTransfers[0], openFolder: true, cloud: false);
-            AssertActivityActions(_viewModel.ActiveTransfers[1], openFolder: true, cloud: true);
             if (ActivityPending.Visibility != Visibility.Visible ||
                 ActivityPending.Text != _viewModel.ActivityStatusSummary ||
                 !ActivityPending.Text.Contains("MiB/s", StringComparison.Ordinal) ||
-                !ActivityPending.Text.Contains("KiB/s", StringComparison.Ordinal) ||
-                FindDescendant<TextBlock>((DependencyObject)ActivityList.ContainerFromItem(_viewModel.ActiveTransfers[0]),
-                    label => label.Name == "ActivityFileStatus") is not { ActualHeight: > 0, Visibility: Visibility.Visible } uploadStatus ||
-                uploadStatus.Text != _viewModel.ActiveTransfers[0].StatusLine ||
-                !uploadStatus.Text.Contains(_viewModel.ActiveTransfers[0].SpeedText, StringComparison.Ordinal) ||
-                FindDescendant<TextBlock>((DependencyObject)ActivityList.ContainerFromItem(_viewModel.ActiveTransfers[1]),
-                    label => label.Name == "ActivityFileStatus") is not { ActualHeight: > 0, Visibility: Visibility.Visible } downloadStatus ||
-                downloadStatus.Text != _viewModel.ActiveTransfers[1].StatusLine ||
-                !downloadStatus.Text.Contains(_viewModel.ActiveTransfers[1].SpeedText, StringComparison.Ordinal))
-                throw new InvalidOperationException("Activity must render measured upload and download speed for each transferring file and their aggregate directions.");
+                !ActivityPending.Text.Contains("KiB/s", StringComparison.Ordinal))
+                throw new InvalidOperationException("Activity must render measured aggregate speeds in both directions.");
             foreach (var transfer in _viewModel.ActiveTransfers)
             {
+                await RevealActivityRowAsync(transfer);
+                if (transfer.Transfer.Phase == TransferPhase.Downloading) AssertActivityActions(transfer, true, true);
                 var label = FindDescendant<TextBlock>((DependencyObject)ActivityList.ContainerFromItem(transfer),
                     item => item.Name == "ActivityFileStatus");
+                if (label?.Text != transfer.StatusLine || !label.Text.Contains(transfer.SpeedText, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Each file must show its measured transfer status.");
                 if (transfer.ProgressLabel.Length > 0 && (label is not { ActualHeight: > 0, Visibility: Visibility.Visible } ||
                     !label.Text.Contains(transfer.ProgressLabel, StringComparison.Ordinal) || !label.Text.Contains('%') || !label.Text.Contains(" of ", StringComparison.Ordinal)))
                     throw new InvalidOperationException("Activity must visibly show measured percentage and both sizes beside each determinate progress bar.");
@@ -2310,25 +2336,24 @@ public sealed partial class MainWindow : Window
                 _viewModel.ActiveTransfers.Any(row => row.SpeedVisibility == Visibility.Visible || row.StatusLine.Contains("/s", StringComparison.Ordinal)))
                 throw new InvalidOperationException("Global pause must suppress both aggregate and per-file wire rates even if a native request still retains its transfer phase.");
             SetPresentation(transferPreview, theme);
-            ActivityFilterBox.SelectedIndex = 2;
-            if (_viewModel.ActivityRows.Count != 253 || ActivityQueueCoverage.Visibility != Visibility.Visible)
-                throw new InvalidOperationException("The queue filter must show queued files and disclose its complete queue count.");
+            await RevealActivityRowAsync(_viewModel.QueuedTransfers[0]);
+            if (_viewModel.ActivityRows.Count != _viewModel.QueuedTransfers.Count ||
+                ActivityQueueCoverage.Visibility != Visibility.Visible || !ActivityQueueCoverage.Text.Contains("360"))
+                throw new InvalidOperationException("The queue must give access to all reported files and disclose the total.");
             await CapturePageAsync("activity", $"activity-queue{suffix}");
             AssertVisibleActivityRow(_viewModel.QueuedTransfers[0]);
             if (_viewModel.QueuedTransfers.Any(row => row.SpeedVisibility != Visibility.Collapsed))
                 throw new InvalidOperationException("Queued files must not display transfer speeds.");
-            ActivityList.ScrollIntoView(_viewModel.QueuedTransfers[^1]);
-            await Task.Delay(250);
-            var queueScroller = FindDescendant<ScrollViewer>(ActivityList);
-            if (queueScroller is null || queueScroller.ScrollableHeight <= 0 || queueScroller.VerticalOffset <= 0)
-                throw new InvalidOperationException("The virtualized queue must allow its final displayed item to be reached.");
+            await RevealActivityRowAsync(_viewModel.QueuedTransfers[^1]);
+            if (FindDescendant<ScrollViewer>(ActivityList) is not { ScrollableHeight: > 0, VerticalOffset: > 0 })
+                throw new InvalidOperationException("The queue must allow continuous scrolling to the final file.");
             AssertVisibleActivityRow(_viewModel.QueuedTransfers[^1]);
             var queueCapture = Path.Combine(outputDirectory, $"activity-queue-bottom{suffix}.png");
             await UiSmokeCapture.SaveAsync(RootGrid, queueCapture);
             await AssertCapturedActivityInkAsync(queueCapture);
-            ActivityFilterBox.SelectedIndex = 3;
-            if (_viewModel.ActivityRows.Count != transferPreview.Activity.Count || _viewModel.ActivityRows.Any(row => row is TransferItem))
-                throw new InvalidOperationException("History must remain separate from in-progress and queued transfers.");
+            SelectActivityFilter(ActivityFilter.Uploaded);
+            if (!_viewModel.ActivityRows.SequenceEqual(_viewModel.Activity.Where(row => ActivityFilters.For(row) == ActivityFilter.Uploaded)))
+                throw new InvalidOperationException("Completed uploads must retain their chronological order.");
             await CapturePageAsync("activity", $"activity-history-filter{suffix}");
             var pausedPreview = transferPreview with { Snapshot = transferPreview.Snapshot with
             {
@@ -2336,18 +2361,17 @@ public sealed partial class MainWindow : Window
                 Transfers = transferPreview.Snapshot.Transfers.Select(transfer => transfer with { Phase = TransferPhase.Paused }).ToArray()
             } };
             SetPresentation(pausedPreview, theme);
-            ActivityFilterBox.SelectedIndex = 1;
-            if (_viewModel.HasTransfers || _viewModel.ActiveTransfers.Count != 0 || _viewModel.ActivityRows.Count != 0)
+            if (_viewModel.HasTransfers || _viewModel.ActiveTransfers.Count != 0 ||
+                _viewModel.AvailableActivityFilters.Contains(ActivityFilter.Uploading))
                 throw new InvalidOperationException("Paused files must remain pending without appearing to be actively transferring.");
-            ActivityFilterBox.SelectedIndex = 2;
-            if (_viewModel.QueuedTransfers.Count != 256 || !_viewModel.QueueCoverage.Contains("363", StringComparison.Ordinal))
+            SelectActivityFilter(ActivityFilter.Paused);
+            if (_viewModel.ActivityRows.Count != 256 || !_viewModel.QueueCoverage.Contains("363", StringComparison.Ordinal))
                 throw new InvalidOperationException("Paused files must retain their pending status and honest queue count.");
             await CapturePageAsync("activity", $"activity-paused{suffix}");
             if (ActivityPending.Text.Contains("/s", StringComparison.Ordinal) ||
                 _viewModel.QueuedTransfers.Any(row => row.SpeedVisibility != Visibility.Collapsed || row.StatusLine.Contains("/s", StringComparison.Ordinal)))
                 throw new InvalidOperationException("Paused files and the paused Activity header must not display stale transfer speeds.");
             SetPresentation(transferPreview, theme);
-            ActivityFilterBox.SelectedIndex = 0;
             OpenSettingsRoute("network");
             UploadModeBox.SelectedIndex = 2;
             ConcurrencyBox.Value = 7;
@@ -2382,15 +2406,14 @@ public sealed partial class MainWindow : Window
                     throw new InvalidOperationException("Common and enabled folders must remain visible, with all other Windows folders accessible.");
                 foreach (var page in new[] { "activity", "backup", "files", "settings" })
                     await CapturePageAsync(page, $"{page}-{width}{suffix}");
-            var longHistory = Enumerable.Range(0, 180).Select(index => new ActivityEvent(DateTimeOffset.UtcNow.AddMinutes(-index),
+                var longHistory = Enumerable.Range(0, 180).Select(index => new ActivityEvent(DateTimeOffset.UtcNow.AddMinutes(-index),
                     ActivityKind.Upload, $"Documents/Project {index:D3}/A document with a longer file name {index:D3}.docx", "Uploaded", 184320)).ToArray();
                 SetPresentation(ClientPreview.Connected() with { Activity = longHistory }, theme);
                 await CapturePageAsync("activity", $"activity-history-{width}{suffix}");
-                ActivityList.ScrollIntoView(_viewModel.Activity[^1]);
-                await Task.Delay(250);
-                var activityScroller = FindDescendant<ScrollViewer>(ActivityList);
-                if (activityScroller is null || activityScroller.ScrollableHeight <= 0 || activityScroller.VerticalOffset <= 0)
-                    throw new InvalidOperationException("A long activity history must allow the oldest item to be reached.");
+                await RevealActivityRowAsync(_viewModel.Activity[^1]);
+                AssertVisibleActivityRow(_viewModel.Activity[^1]);
+                if (FindDescendant<ScrollViewer>(ActivityList) is not { ScrollableHeight: > 0, VerticalOffset: > 0 })
+                    throw new InvalidOperationException("A single scrolling list must reach the oldest matching event.");
                 var bottomCapture = Path.Combine(outputDirectory, $"activity-history-bottom-{width}{suffix}.png");
                 await UiSmokeCapture.SaveAsync(RootGrid, bottomCapture);
                 await AssertCapturedActivityInkAsync(bottomCapture);
@@ -2705,7 +2728,7 @@ public sealed partial class MainWindow : Window
         void ValidatePresentation(ClientState state)
         {
             if ((WelcomePanel.Visibility == Visibility.Visible) != (state == ClientState.NotConnected) ||
-                (TransferProgressPanel.Visibility == Visibility.Visible) != (state is ClientState.Syncing or ClientState.Connecting) ||
+                (TransferProgressPanel.Visibility == Visibility.Visible) != (state is ClientState.Syncing or ClientState.Connecting && _viewModel.ProgressLabel.Length > 0) ||
                 (ReviewDeletionsButton.Visibility == Visibility.Visible) != (state == ClientState.Attention))
                 throw new InvalidOperationException($"The {state} overview exposed controls from another state.");
             if (state is ClientState.Syncing or ClientState.Connecting &&
@@ -3007,30 +3030,22 @@ public sealed partial class MainWindow : Window
 
     private void AssertActivityActions(object row, bool openFolder, bool cloud)
     {
-        var rendered = IsActivityRowVisible(row);
-        if (_activityActionValidationPath is not null)
-            File.AppendAllText(_activityActionValidationPath, $"ROW: {row}; visible={rendered}; folder={openFolder}; cloud={cloud}; target={(row as IActivityActionRow)?.Actions.Target}{Environment.NewLine}");
         AssertVisibleActivityRow(row);
         var container = (FrameworkElement)ActivityList.ContainerFromItem(row);
-        if (_activityActionValidationPath is not null)
-            File.AppendAllText(_activityActionValidationPath, $"CONTAINER: {container.ActualWidth}x{container.ActualHeight}; filename-width={FindDescendant<TextBlock>(container, item => item.Name == "ActivityFileName")?.ActualWidth}{Environment.NewLine}");
         foreach (var (name, expected) in new[] { ("ActivityOpenFolder", openFolder), ("ActivityViewCloud", cloud) })
         {
             var button = FindDescendant<Button>(container, item => item.Name == name)
-                ?? throw new InvalidOperationException("The Activity row must contain its contextual action buttons.");
-            var position = button.TransformToVisual(container).TransformPoint(new global::Windows.Foundation.Point());
-            if (_activityActionValidationPath is not null)
-                File.AppendAllText(_activityActionValidationPath, $"BUTTON: {name}; expected={expected}; actual={button.Visibility}; size={button.ActualWidth}x{button.ActualHeight}; position={position.X},{position.Y}{Environment.NewLine}");
+                ?? throw new InvalidOperationException("An Activity row is missing its direct action.");
             if ((button.Visibility == Visibility.Visible) != expected)
-                throw new InvalidOperationException("Activity actions must reflect the row's exact current backup and cloud identity.");
+                throw new InvalidOperationException($"{name} in {row} was {button.Visibility}, expected visible={expected}.");
             if (!expected) continue;
-            if (button.ActualWidth < 100 || button.ActualHeight < 32 || position.X < 0 || position.Y < 0 ||
-                position.X + button.ActualWidth > container.ActualWidth + 1 || position.Y + button.ActualHeight > container.ActualHeight + 1)
-                throw new InvalidOperationException("Activity actions must stay fully inside the row at narrow and wide window sizes.");
+            var expectedGlyph = openFolder && name == "ActivityOpenFolder" ? "\uE8B7" : "\uE753";
+            if (FindDescendant<FontIcon>(button) is not { ActualWidth: > 0, ActualHeight: > 0 } icon || icon.Glyph != expectedGlyph)
+                throw new InvalidOperationException($"{name} must visibly show its action icon beside its label.");
+            var bounds = button.TransformToVisual(ActivityList).TransformBounds(new global::Windows.Foundation.Rect(0, 0, button.ActualWidth, button.ActualHeight));
+            if (bounds.X < 0 || bounds.Right > ActivityList.ActualWidth + 1 || bounds.Width < 70 || bounds.Height < 32)
+                throw new InvalidOperationException($"{name} in {row} at {bounds} does not fit the visible list width {ActivityList.ActualWidth}.");
         }
-        if (FindDescendant<TextBlock>(container, item => item.Name == "ActivityFileName") is not
-            { ActualWidth: > 0, Parent: FrameworkElement { ActualWidth: >= 80 } })
-            throw new InvalidOperationException("Activity actions must leave room for the file name.");
     }
 
     private static void ArrangeTiles(Grid grid, int columns)

@@ -12,56 +12,83 @@
         <Grid.Resources>
             <!-- Recycled rows bind native glyphs directly. Replacing bitmap
                  IconSource instances during virtualization can fail in WinUI. -->
+            <Style x:Key="ActivityFeedRowStyle" TargetType="Border">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+                <Setter Property="Padding" Value="14,10" />
+            </Style>
             <DataTemplate x:Key="TransferActivityRowTemplate">
-                <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="20,16">
-                    <Grid ColumnSpacing="16" Loaded="ActivityRow_Loaded" SizeChanged="ActivityRow_SizeChanged">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon Glyph="{Binding Glyph}" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" Width="20" Height="20" />
-                        <StackPanel x:Name="ActivityDetails" Grid.Column="1" Spacing="6">
-                            <TextBlock x:Name="ActivityFileName" Text="{Binding FileName}" Style="{StaticResource BodyStrongTextBlockStyle}"
-                                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
-                            <TextBlock Text="{Binding Location}" Style="{StaticResource CloudInletSecondaryTextStyle}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{Binding Location}" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Spacing="6" Margin="0,6,0,0">
-                            <TextBlock x:Name="ActivityFileStatus" Text="{Binding StatusLine}" TextWrapping="Wrap"
-                                       Style="{StaticResource CloudInletSecondaryTextStyle}"
+                <Border Tag="ActivityCard" Style="{StaticResource ActivityFeedRowStyle}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="32" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Border Height="32" CornerRadius="6" VerticalAlignment="Top" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <FontIcon Glyph="{Binding Glyph}" FontSize="16" />
+                        </Border>
+                        <views:ActivityCommandPanel Grid.Column="1" Loaded="ActivityRow_Loaded">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="ActivityFileName" Text="{Binding FileName}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
+                                <TextBlock Text="{Binding Location}" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="NoWrap"
+                                           TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
+                            </StackPanel>
+                            <views:ActionWrapPanel Spacing="6">
+                                <Button x:Name="ActivityOpenFolder" AutomationProperties.Name="Open folder" MinHeight="32" Visibility="{Binding Actions.OpenFolderVisibility}"
+                                        ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}" Click="ActivityOpenFolder_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <FontIcon Glyph="&#xE8B7;" FontSize="15" /><TextBlock Text="Open folder" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ActivityViewCloud" AutomationProperties.Name="View in cloud" MinHeight="32" Visibility="{Binding Actions.CloudVisibility}"
+                                        ToolTipService.ToolTip="{Binding Actions.CloudToolTip}" Click="ActivityViewCloud_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <FontIcon Glyph="&#xE753;" FontSize="15" /><TextBlock Text="View in cloud" />
+                                    </StackPanel>
+                                </Button>
+                            </views:ActionWrapPanel>
+                        </views:ActivityCommandPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4" Margin="0,3,0,0">
+                            <TextBlock x:Name="ActivityFileStatus" Text="{Binding StatusLine}" Style="{StaticResource CloudInletSecondaryTextStyle}"
                                        ToolTipService.ToolTip="{Binding TimeFullText}" />
-                            <ProgressBar Value="{Binding Progress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}"
+                            <ProgressBar x:Name="ActivityFileProgress" Margin="0,4,0,0" Value="{Binding Progress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}"
                                          Visibility="{Binding ProgressVisibility}" AutomationProperties.Name="{Binding ProgressAccessibleName}" />
-                            <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVisibility}"
-                                       Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                            <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVisibility}" Style="{StaticResource CloudInletSecondaryTextStyle}" />
                         </StackPanel>
-                        <views:ActionWrapPanel x:Name="ActivityActions" Grid.Column="2" Spacing="8" VerticalAlignment="Center"
-                                               SizeChanged="ActivityActions_SizeChanged">
-                            <Button x:Name="ActivityOpenFolder" MinWidth="132" MinHeight="36" Padding="12,6"
-                                    Visibility="{Binding Actions.OpenFolderVisibility}" ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}"
-                                    AutomationProperties.Name="Open activity folder" Click="ActivityOpenFolder_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE8B7;" FontSize="16" /><TextBlock Text="Open folder" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="ActivityViewCloud" MinWidth="132" MinHeight="36" Padding="12,6"
-                                    Visibility="{Binding Actions.CloudVisibility}" ToolTipService.ToolTip="{Binding Actions.CloudToolTip}"
-                                    AutomationProperties.Name="View activity file versions in Backblaze B2" Click="ActivityViewCloud_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE753;" FontSize="16" /><TextBlock Text="View in cloud" />
-                                </StackPanel>
-                            </Button>
-                        </views:ActionWrapPanel>
                     </Grid>
                 </Border>
             </DataTemplate>
+            <DataTemplate x:Key="CloudJobActivityTemplate">
+                <Border Tag="ActivityCard" Style="{StaticResource ActivityFeedRowStyle}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="32" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Border Height="32" CornerRadius="6" VerticalAlignment="Top" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <FontIcon Glyph="&#xE753;" FontSize="16" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        </Border>
+                        <views:ActivityCommandPanel Grid.Column="1">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="CloudJobRoute" Text="{Binding Route}" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Location}" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                            </StackPanel>
+                            <views:ActionWrapPanel Spacing="6" Visibility="{Binding ActionsVisibility}">
+                                <Button Content="Pause" Visibility="{Binding PauseVisibility}" IsEnabled="{Binding IsInteractive}" Click="CloudJobPause_Click" />
+                                <Button Content="Resume" Visibility="{Binding ResumeVisibility}" IsEnabled="{Binding IsInteractive}" Click="CloudJobResume_Click" />
+                                <Button Content="Cancel" IsEnabled="{Binding IsInteractive}" Click="CloudJobCancel_Click" />
+                            </views:ActionWrapPanel>
+                        </views:ActivityCommandPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4" Margin="0,3,0,0">
+                            <TextBlock Text="{Binding Status}" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                            <ProgressBar x:Name="CloudJobProgress" Visibility="{Binding ProgressVisibility}" Margin="0,4,0,0" Maximum="100" Value="{Binding Progress.Value}"
+                                         IsIndeterminate="{Binding Progress.IsIndeterminate}" AutomationProperties.Name="{Binding Progress.Label}" />
+                            <TextBlock x:Name="CloudJobProgressDetail" Text="{Binding Progress.Label}" ToolTipService.ToolTip="{Binding BytesSummary}"
+                                       AutomationProperties.HelpText="{Binding BytesSummary}" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                            <TextBlock Text="{Binding Job.Error}" Visibility="{Binding ErrorVisibility}" Style="{StaticResource CloudInletAttentionTextStyle}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DataTemplate>
+            <views:ActivityTemplateSelector x:Key="ActivityRowSelector" FileTemplate="{StaticResource TransferActivityRowTemplate}" JobTemplate="{StaticResource CloudJobActivityTemplate}" />
         </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -174,12 +201,18 @@
                                 </DataTemplate>
                             </BreadcrumbBar.ItemTemplate>
                         </BreadcrumbBar>
-                        <TextBlock
-                            x:Name="PageTitle"
-                            Text="Home"
-                            Style="{StaticResource TitleTextBlockStyle}"
-                            TextWrapping="Wrap"
-                            AutomationProperties.HeadingLevel="Level1" />
+                        <Grid x:Name="PageTitleRow" ColumnSpacing="12" SizeChanged="PageTitleRow_SizeChanged">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <TextBlock x:Name="PageTitle" Text="Home" VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+                            <Button x:Name="CloudTransferAction" Grid.Column="1" Visibility="Collapsed" HorizontalAlignment="Right"
+                                    Click="CloudTransfer_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="36">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="New cloud transfer" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                         <TextBlock
                             x:Name="PageDescription"
                             Style="{StaticResource CloudInletBodySecondaryTextStyle}"
@@ -248,7 +281,7 @@
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <Grid Width="64" Height="64" VerticalAlignment="Top">
+                                            <Grid Width="64" Height="64" VerticalAlignment="Top" Tag="StatusArtwork" IsHitTestVisible="False">
                                                 <IconSourceElement
                                                     IconSource="{views:FluentIcon Kind=cloud, Size=56}"  Width="56" Height="56" Tag="cloud" />
                                                 <Border
@@ -258,10 +291,10 @@
                                                     Width="20"
                                                     HorizontalAlignment="Right"
                                                     CornerRadius="10">
-                                                    <IconSourceElement
-                                                        IconSource="{Binding StatusGlyph, Converter={StaticResource FluentGlyphConverter}, ConverterParameter=12}"
-
-                                                        x:Name="OverviewStatusIcon"  Width="12" Height="12" />
+                                                    <Grid Width="12" Height="12">
+                                                        <IconSourceElement x:Name="OverviewPreviousStatusIcon" Width="12" Height="12" Opacity="0" />
+                                                        <IconSourceElement x:Name="OverviewStatusIcon" Width="12" Height="12" />
+                                                    </Grid>
                                                 </Border>
                                             </Grid>
                                             <StackPanel Grid.Column="1" Spacing="6">
@@ -424,55 +457,36 @@
                         Visibility="Collapsed"
                         MaxWidth="1240"
                         HorizontalAlignment="Center"
-                        Padding="{StaticResource CloudInletPageInset}">
-                        <Grid RowSpacing="24">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <StackPanel Spacing="12">
-                                <Grid x:Name="ActivityToolbar" ColumnSpacing="16" RowSpacing="12" SizeChanged="ActivityToolbar_SizeChanged">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                    <TextBlock x:Name="ActivityToolbarTitle" Text="Transfers and history" VerticalAlignment="Center" Style="{StaticResource CloudInletSectionHeadingStyle}" />
-                                    <Button x:Name="CloudTransferAction" Grid.Column="1" Content="New cloud transfer" Click="CloudTransfer_Click"
-                                            MinHeight="36" Style="{StaticResource AccentButtonStyle}" />
-                                </Grid>
-                                <ScrollViewer x:Name="CloudTransferJobsPanel" MaxHeight="320" Visibility="Collapsed"
-                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="CloudTransferJobRows" Spacing="12" />
-                                </ScrollViewer>
-                                <ComboBox x:Name="ActivityFilterBox" Width="200" HorizontalAlignment="Left" SelectedIndex="0"
-                                          AutomationProperties.Name="Activity filter" SelectionChanged="ActivityFilter_SelectionChanged">
-                                    <ComboBoxItem Content="All activity" Tag="All" />
-                                    <ComboBoxItem Content="In progress" Tag="Active" />
-                                    <ComboBoxItem Content="Queued" Tag="Queue" />
-                                    <ComboBoxItem Content="History" Tag="History" />
-                                </ComboBox>
-                                <TextBlock x:Name="ActivityQueueCoverage" Text="{Binding QueueCoverage}"
-                                           Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed" />
-                            </StackPanel>
-                            <ListView
-                                x:Name="ActivityList"
-                                Grid.Row="1"
-                                ItemsSource="{Binding ActivityRows}"
-                                ItemTemplate="{StaticResource TransferActivityRowTemplate}"
-                                ItemContainerStyle="{StaticResource CloudInletListItemStyle}"
-                                SelectionMode="None"
-                                HorizontalContentAlignment="Stretch" />
-                            <StackPanel
-                                x:Name="ActivityEmpty"
-                                Grid.Row="1"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Spacing="12">
-                                <IconSourceElement
-                                    IconSource="{views:FluentIcon Kind=clock, Size=48}"  Width="48" Height="48" Tag="clock" />
-                                <TextBlock
-                                    Text="{Binding ActivityEmptyMessage}"
-                                    Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                            </StackPanel>
+                        Padding="28,0,28,12" RowSpacing="8">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Grid.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FindActivity_Invoked" />
+                        </Grid.KeyboardAccelerators>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="2*" MaxWidth="260" /></Grid.ColumnDefinitions>
+                            <ComboBox x:Name="ActivityFilterBox" MinWidth="150" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Filter activity by state" SelectionChanged="ActivityFilter_SelectionChanged" />
+                            <Grid Grid.Column="2">
+                                <TextBox x:Name="ActivitySearch" Padding="34,5,10,5" PlaceholderText="Search activity"
+                                         AutomationProperties.Name="Search activity by name, path, or status" ToolTipService.ToolTip="Search activity (Ctrl+F)"
+                                         TextChanged="ActivitySearch_TextChanged" KeyDown="ActivitySearch_KeyDown" />
+                                <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="11,0,0,0"
+                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
                         </Grid>
+                        <TextBlock x:Name="ActivityQueueCoverage" Grid.Row="1" Text="{Binding QueueCoverage}" Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed" />
+                        <Border x:Name="ActivityFeed" Grid.Row="2" CornerRadius="8" VerticalAlignment="Top"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <ListView x:Name="ActivityList" ItemsSource="{Binding ActivityRows}" Padding="0"
+                                      ItemTemplateSelector="{StaticResource ActivityRowSelector}" ItemContainerStyle="{StaticResource CloudInletListItemStyle}"
+                                      ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                      ScrollViewer.VerticalScrollBarVisibility="Auto" SelectionMode="None" HorizontalContentAlignment="Stretch"
+                                      AutomationProperties.Name="Activity entries" />
+                        </Border>
+                        <StackPanel x:Name="ActivityEmpty" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="12" Spacing="8">
+                            <IconSourceElement IconSource="{views:FluentIcon Kind=clock, Size=32}" Width="32" Height="32" Tag="clock" />
+                            <TextBlock x:Name="ActivityEmptyLabel" Text="No activity yet" TextWrapping="Wrap" TextAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        </StackPanel>
                     </Grid>
                     <ScrollViewer
                         x:Name="BackupPage"
@@ -1244,12 +1258,13 @@
                                 <StackPanel x:Name="AboutSettingsDetail" Spacing="24" Visibility="Collapsed">
                                     <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="24">
                                     <StackPanel Spacing="16">
-                                    <TextBlock Text="CloudInlet app update" Style="{StaticResource SubtitleTextBlockStyle}" />
-                                    <Grid x:Name="UpdateHero" ColumnSpacing="16">
+                                    <TextBlock Text="CloudInlet app update" Style="{StaticResource CloudInletSectionHeadingStyle}" />
+                                    <Grid x:Name="UpdateHero" ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=40}"  Width="40" Height="40" Tag="sync" />
-                                        <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock x:Name="UpdateStatusText" Text="Updates are unavailable in this preview." Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=24}" Width="24" Height="24"
+                                                           VerticalAlignment="Top" Margin="0,2,0,0" Tag="sync" />
+                                        <StackPanel Grid.Column="1" Spacing="4">
+                                            <TextBlock x:Name="UpdateStatusText" Text="Updates are unavailable in this preview." Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                                             <TextBlock x:Name="UpdateTimingText" Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
                                             <ProgressBar x:Name="UpdateDownloadProgress" Visibility="Collapsed" />
                                             <TextBlock x:Name="UpdateDownloadDetail" Visibility="Collapsed" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />

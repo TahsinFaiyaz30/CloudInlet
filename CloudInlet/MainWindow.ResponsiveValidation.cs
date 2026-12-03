@@ -20,20 +20,28 @@ public sealed partial class MainWindow
         var suffix = theme == ElementTheme.Light ? "-light" : "";
         var log = Path.Combine(output, "responsive-layout.txt");
         await InitialNavigationReady.WaitAsync(TimeSpan.FromSeconds(30));
+        try { await ValidateActivityFiltersAsync(output, theme, suffix); }
+        catch (Exception error)
+        {
+            await File.AppendAllTextAsync(log, $"Activity filters: {error}{Environment.NewLine}");
+            throw;
+        }
         // Retemplating can clear native selection; it is not a request to
         // navigate Home or discard a nested settings route.
         foreach (var route in new[] { "activity", "settings/about" })
         {
             RequestNavigationRoute(route);
             Navigation.SelectedItem = null;
-            await Task.Delay(120);
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (Navigation.SelectedItem is null && wait.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(50);
             await File.AppendAllTextAsync(log, $"Native selection reset: requested={route}, actual={CurrentRoute}, selected={Navigation.SelectedItem is not null}.{Environment.NewLine}");
             AssertNavigationPresentation(route);
         }
         await ValidateActionWrappingAsync();
-        foreach (var width in new[] { 1100, 760, 980, 800, 760 })
+        foreach (var width in new[] { 1066, 1100, 760, 980, 800, 760 })
         {
-            AppWindow.Resize(new SizeInt32(width, 600));
+            var height = width == 1066 ? 713 : 600;
+            AppWindow.Resize(new SizeInt32(width, height));
             Present(ClientPreview.Connected());
             await Page("overview", "home");
             AssertActionLayoutWhenFits(DashboardActions);
@@ -54,9 +62,9 @@ public sealed partial class MainWindow
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"responsive-files-expanded-{width}{suffix}.png"));
             FileToolsExpander.IsExpanded = false;
             Present(ClientPreview.TransferQueue());
+            SelectActivityFilter(ActivityFilter.Uploading);
             await Page("activity", "transfers");
-            var activityTitle = ActivityToolbar.Children.OfType<TextBlock>().First();
-            if (NaturalTextWidth(activityTitle) + CloudTransferAction.DesiredSize.Width + ActivityToolbar.ColumnSpacing <= ActivityToolbar.ActualWidth)
+            if (NaturalTextWidth(PageTitle) + CloudTransferAction.DesiredSize.Width + PageTitleRow.ColumnSpacing <= PageTitleRow.ActualWidth)
                 Require(Grid.GetRow(CloudTransferAction) == 0, "Activity title and transfer action must share a row when they fit.");
             AssertVisibleActivityRow(_viewModel.ActiveTransfers[0]);
             var activeTransfer = _viewModel.ActiveTransfers[0];
@@ -70,18 +78,22 @@ public sealed partial class MainWindow
             AssertSingleLineWhenFits(transferStatus, "Transfer status, speed and completion");
             AssertSingleLineWhenFits(ActivityPending, "Activity summary and aggregate speed");
             Present(ClientPreview.ActivityActions());
-            ActivityFilterBox.SelectedIndex = 3;
+            SelectActivityFilter(ActivityFilter.Uploaded);
             await Page("activity", "row-actions");
             foreach (var index in new[] { 0, 2 })
             {
                 var row = _viewModel.Activity[index];
-                ActivityList.ScrollIntoView(row);
-                await Task.Delay(100); RootGrid.UpdateLayout();
+                await RevealActivityRowAsync(row);
                 AssertActivityActions(row, openFolder: true, cloud: index == 0);
-                AssertActivityActionPlacement(row);
             }
             if (width == 1100) await ValidateActivityActionAvailabilityTransitionAsync(_viewModel.Activity[0]);
-            ActivityFilterBox.SelectedIndex = 0;
+            Present(ClientPreview.SoftwareBuildHistory());
+            await Page("activity", "build-files");
+            foreach (var row in _viewModel.Activity)
+            {
+                await RevealActivityRowAsync(row);
+                AssertActivityActions(row, openFolder: true, cloud: true);
+            }
 
             var dialog = new CloudTransferDialog(_controller, WinRT.Interop.WindowNative.GetWindowHandle(this),
                 new("onedrive", "fixture", "drive", "source", "Documents", "OneDrive · Personal"),
@@ -96,7 +108,7 @@ public sealed partial class MainWindow
                 await UiSmokeCapture.SaveAsync(dialog, Path.Combine(output, $"responsive-transfer-review-{width}{suffix}.png"));
             }
             finally { dialog.Hide(); await showing; }
-            await File.AppendAllTextAsync(log, $"PASS {theme} {width}x600 physical; logical={RootGrid.ActualWidth:0.##}x{RootGrid.ActualHeight:0.##}, text-scale={_uiSettings.TextScaleFactor:0.##}: actions, tile geometry, theme choices, numeric pairs, activity actions and transfer review.{Environment.NewLine}");
+            await File.AppendAllTextAsync(log, $"PASS {theme} {width}x{height} physical; logical={RootGrid.ActualWidth:0.##}x{RootGrid.ActualHeight:0.##}, text-scale={_uiSettings.TextScaleFactor:0.##}: actions, tile geometry, theme choices, numeric pairs, activity actions and transfer review.{Environment.NewLine}");
 
             async Task Page(string route, string name)
             {
@@ -135,6 +147,7 @@ public sealed partial class MainWindow
                 }
             }
         }
+        await RunCloudJobProgressUiValidationAsync(output, theme, suffix);
         await RunUpdateUiValidationAsync(output, suffix);
 
         void Present(ClientPreview preview)
@@ -179,79 +192,40 @@ public sealed partial class MainWindow
             throw new InvalidOperationException(name + " must share one line when its complete text fits.");
     }
 
-    private void AssertActivityActionPlacement(object row)
+    private async Task RevealActivityRowAsync(object row)
     {
-        var container = ActivityList.ContainerFromItem(row) as FrameworkElement
-            ?? throw new InvalidOperationException("The activity fixture must have a realized row.");
-        var actions = FindDescendant<ActionWrapPanel>(container, item => item.Name == "ActivityActions")
-            ?? throw new InvalidOperationException("Activity actions must use the wrapping action layout.");
-        var fileName = FindDescendant<TextBlock>(container, item => item.Name == "ActivityFileName")
-            ?? throw new InvalidOperationException("The activity fixture must show its filename.");
-        if (actions.Parent is not Grid grid || fileName.Parent is not FrameworkElement text)
-            throw new InvalidOperationException("Activity text and actions must share the row layout.");
-        AssertActionLayoutWhenFits(actions);
-        var textBounds = text.TransformToVisual(grid).TransformBounds(new Rect(0, 0, text.ActualWidth, text.ActualHeight));
-        var actionBounds = actions.TransformToVisual(grid).TransformBounds(new Rect(0, 0, actions.ActualWidth, actions.ActualHeight));
-        if (textBounds.X < -1 || textBounds.Right > grid.ActualWidth + 1 || actionBounds.X < -1 || actionBounds.Right > grid.ActualWidth + 1 ||
-            !(textBounds.Right <= actionBounds.X + 1 || actionBounds.Right <= textBounds.X + 1 ||
-              textBounds.Bottom <= actionBounds.Y + 1 || actionBounds.Bottom <= textBounds.Y + 1))
-            throw new InvalidOperationException("Activity text and actions must remain separate and inside their row.");
-        var visible = actions.Children.Where(child => child.Visibility == Visibility.Visible).ToArray();
-        var actionWidth = visible.Sum(child => child.DesiredSize.Width) + Math.Max(0, visible.Length - 1) * actions.Spacing;
-        // Assess the actual leading text position, including the rendered icon
-        // and gutters. Keep a useful text column beside an unwrapped action row.
-        var remainingTextWidth = grid.ActualWidth - textBounds.X - grid.ColumnSpacing - actionWidth;
-        if (remainingTextWidth >= 240 * Math.Max(1, _uiSettings.TextScaleFactor) + 1 && Grid.GetRow(actions) != 0)
-            throw new InvalidOperationException("Activity actions must stay beside text when there is room for readable text and the complete action row.");
+        if (_viewModel.SelectedActivityFilter != ActivityFilters.For(row)) SelectActivityFilter(ActivityFilters.For(row));
+        if (!_viewModel.ActivityRows.Contains(row)) throw new InvalidOperationException("The requested activity is missing from its filter.");
+        await Task.Delay(80);
+        ActivityList.UpdateLayout();
+        ActivityList.ScrollIntoView(row);
+        await Task.Delay(80);
+        RootGrid.UpdateLayout();
     }
 
     private async Task ValidateActivityActionAvailabilityTransitionAsync(ActivityItem row)
     {
-        ActivityList.ScrollIntoView(row);
-        await Task.Delay(100); RootGrid.UpdateLayout();
-        var container = ActivityList.ContainerFromItem(row) as FrameworkElement
-            ?? throw new InvalidOperationException("The availability fixture must have a realized row.");
-        var actions = FindDescendant<ActionWrapPanel>(container, item => item.Name == "ActivityActions")
-            ?? throw new InvalidOperationException("The availability fixture must have action controls.");
-        if (actions.Parent is not Grid grid || row.Actions.Target is not { CanViewCloud: true } originalTarget)
-            throw new InvalidOperationException("The availability fixture must begin with both contextual actions.");
-        var buttons = actions.Children.OfType<Button>().ToArray();
-        if (buttons.Length != 2 || buttons.Any(button => button.Visibility != Visibility.Visible))
-            throw new InvalidOperationException("The availability fixture requires two visible buttons.");
-        foreach (var button in buttons) button.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var originalWidth = grid.ReadLocalValue(FrameworkElement.WidthProperty);
+        await RevealActivityRowAsync(row);
+        var original = row.Actions.Target ?? throw new InvalidOperationException("Expected a located file.");
         try
         {
-            // The full action row needs a second line, while the remaining
-            // folder action fits beside the text after cloud availability changes.
-            grid.Width = 20 + 2 * grid.ColumnSpacing + 240 * Math.Max(1, _uiSettings.TextScaleFactor)
-                + buttons[0].DesiredSize.Width + (actions.Spacing + buttons[1].DesiredSize.Width) / 2;
-            await Task.Delay(60); RootGrid.UpdateLayout();
-            if (Grid.GetRow(actions) != 1 || Math.Abs(buttons[0].ActualHeight - buttons[1].ActualHeight) > 0.5)
-                throw new InvalidOperationException("The availability fixture must start with a stacked, equal-height action row.");
-            var panelWidth = actions.ActualWidth;
-            var panelHeight = actions.ActualHeight;
-            row.Actions.SetTarget(originalTarget with { CanViewCloud = false }, presentation: true);
-            // Property bindings update before another layout pass. The old
-            // SizeChanged-only implementation leaves the row stacked here.
-            if (buttons[1].Visibility != Visibility.Collapsed || Math.Abs(actions.ActualWidth - panelWidth) > 0.5 ||
-                Math.Abs(actions.ActualHeight - panelHeight) > 0.5 || Grid.GetRow(actions) != 0)
-                throw new InvalidOperationException("Changing action availability must reflow the row even before the stretched panel changes size.");
+            row.Actions.SetTarget(null);
+            await Task.Delay(60);
             RootGrid.UpdateLayout();
-            AssertActivityActionPlacement(row);
-            row.Actions.SetTarget(originalTarget, presentation: true);
-            if (Grid.GetRow(actions) != 1)
-                throw new InvalidOperationException("A newly visible action must use its natural width and return below the text when needed.");
+            AssertActivityActions(row, false, false);
+            row.Actions.SetTarget(original with { CanViewCloud = false }, presentation: true);
+            await Task.Delay(60);
             RootGrid.UpdateLayout();
-            AssertActivityActionPlacement(row);
+            AssertActivityActions(row, true, false);
+            row.Actions.SetTarget(original);
+            await Task.Delay(60);
+            RootGrid.UpdateLayout();
+            AssertActivityActions(row, false, true);
         }
-        finally
-        {
-            row.Actions.SetTarget(originalTarget, presentation: true);
-            if (originalWidth == DependencyProperty.UnsetValue) grid.ClearValue(FrameworkElement.WidthProperty);
-            else grid.SetValue(FrameworkElement.WidthProperty, originalWidth);
-            RootGrid.UpdateLayout();
-        }
+        finally { row.Actions.SetTarget(null); row.Actions.SetTarget(original, presentation: true); }
+        await Task.Delay(60);
+        RootGrid.UpdateLayout();
+        AssertActivityActions(row, true, true);
     }
 
     private static void AssertActionLayout(ActionWrapPanel panel, bool requireOneRow)

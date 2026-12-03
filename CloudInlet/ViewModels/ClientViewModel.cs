@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using CloudInlet.Application;
 using CloudInlet.Core;
+using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.ViewModels;
 
@@ -10,7 +11,10 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     private readonly ClientController _controller;
     private ActivityEvent[] _lastActivity = [];
     private readonly Dictionary<string, TransferItem> _transferItems = new(StringComparer.Ordinal);
-    private string _activityFilter = "All";
+    private IReadOnlyList<CloudJobItem> _cloudJobs = [];
+    public ActivityFilter SelectedActivityFilter { get; private set; } = ActivityFilter.All;
+    public IReadOnlyList<ActivityFilter> AvailableActivityFilters { get; private set; } = [];
+    public string ActivityQuery { get; private set; } = "";
     public ClientPreview? Preview { get; private set; }
     public event PropertyChangedEventHandler? PropertyChanged;
     public ObservableCollection<ActivityItem> Activity { get; } = [];
@@ -45,15 +49,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     public bool HasActivityRows { get; private set; }
     public bool HasTransferSummary { get; private set; }
     public string TransferSummary { get; private set; } = "";
-    public string ActivityStatusSummary => HasTransfers && HasTransferSpeed
-        ? $"{TransferSummary} · {TransferSpeedSummary}" : TransferSummary;
+    public string ActivityStatusSummary => string.Join(" · ", new[] { TransferSummary, TransferSpeedSummary }.Where(part => part.Length > 0));
     public string AdditionalTransfersSummary { get; private set; } = "";
     public bool HasAdditionalTransfers { get; private set; }
     public string QueueSummary { get; private set; } = "";
-    public string ActivityEmptyMessage { get; private set; } = "No activity yet";
     public string QueueCoverage { get; private set; } = "";
-    public bool HasQueueCoverage { get; private set; }
-    public string ActivityFilter => _activityFilter;
     public string TransferSpeedSummary { get; private set; } = "";
     public bool HasTransferSpeed { get; private set; }
 
@@ -65,17 +65,18 @@ public sealed class ClientViewModel : INotifyPropertyChanged
 
     // Changed can originate from the background worker or a Cloud Files callback.
     // Both windows refresh this model on their own dispatcher.
-    public void Refresh()
+    public void Refresh(IReadOnlyList<TransferJobSnapshot>? cloudJobs = null)
     {
         var snapshot = Preview?.Snapshot ?? _controller.Snapshot;
         var settings = Preview?.Settings ?? _controller.Settings;
         var profiles = Preview is null ? _controller.BackupProfiles.Where(p => p.Settings.IsConfigured).Select(p => p.Settings).ToArray() : [settings];
         IsConfigured = profiles.Any(p => p.IsConfigured);
+        var progress = ProgressPresentation.ForSnapshot(snapshot);
         StatusTitle = snapshot.State switch
         {
             ClientState.NotConnected => "Ready to connect",
             ClientState.Connecting => "Connecting to your cloud",
-            ClientState.Syncing => "Syncing your files",
+            ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
             ClientState.Paused => "Syncing is paused",
             ClientState.Offline => "Waiting for a connection",
@@ -92,7 +93,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         };
         StatusDescription = snapshot.Message;
         HasStatusDetail = (snapshot.State is ClientState.Attention or ClientState.Offline or ClientState.Paused or ClientState.Syncing) &&
-            !string.IsNullOrWhiteSpace(snapshot.Message) &&
+            !string.IsNullOrWhiteSpace(snapshot.Message) && snapshot.Message != StatusTitle &&
             snapshot.Message is not ("Sync paused" or "Syncing is paused" or "Paused" or "Syncing" or "Syncing your files");
         HasLastSync = snapshot.LastSync.HasValue && snapshot.State == ClientState.UpToDate;
         HasPending = IsConfigured && snapshot.Pending > 0;
@@ -103,8 +104,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         StorageSummary = HasStorageSummary ? $"{snapshot.FileCount:N0} files · {FormatSize(snapshot.CloudBytes)} in cloud · {FormatSize(snapshot.LocalBytes)} on this PC" : "";
         BucketLabel = IsConfigured ? settings.BucketName : "Cloud storage";
         PauseLabel = IsTransferPauseActive ? "Resume syncing" : "Pause syncing";
-        IsProgressVisible = snapshot.State is ClientState.Syncing or ClientState.Connecting;
-        var progress = ProgressPresentation.ForSnapshot(snapshot);
+        IsProgressVisible = (snapshot.State is ClientState.Syncing or ClientState.Connecting) && progress.Label.Length > 0;
         Progress = progress.Value;
         ProgressLabel = progress.Label;
         IsProgressIndeterminate = progress.IsIndeterminate;
@@ -148,22 +148,29 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             StatusDescription = TransferSummary;
             HasStatusDetail = true;
         }
+        RefreshCloudJobs(cloudJobs ?? []);
         RefreshActivityRows();
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
 
-    public void SetActivityFilter(string filter)
+    public void SelectActivityFilter(ActivityFilter filter)
     {
-        if (filter is not ("All" or "Active" or "Queue" or "History")) throw new ArgumentOutOfRangeException(nameof(filter));
-        if (_activityFilter == filter) return;
-        _activityFilter = filter;
-        // A filter changes the list's complete logical view. Replace its source
-        // atomically so the native virtualizer cannot retain a stale anchor
-        // through hundreds of remove/insert notifications. Progress refreshes
-        // still update existing rows and retain the current scroll position.
-        RefreshActivityRows(resetView: true);
+        if (SelectedActivityFilter == filter) return;
+        SelectedActivityFilter = filter;
+        RefreshActivityRows();
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
+
+    public void SetActivityQuery(string query)
+    {
+        query = query.Trim();
+        if (ActivityQuery == query) return;
+        if (ActivityQuery.Length == 0 && query.Length > 0) SelectedActivityFilter = ActivityFilter.All;
+        ActivityQuery = query;
+        RefreshActivityRows();
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+
 
     private void RefreshTransfers(SyncSnapshot snapshot)
     {
@@ -175,65 +182,81 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             if (!liveIds.Add(transfer.Id)) continue;
             // A root needing attention does not stop another root's live
             // traffic. Global pause suppresses all displayed wire rates.
-            var displayed = snapshot.State == ClientState.Paused ? transfer with { BytesPerSecond = 0 } : transfer;
+            var displayed = snapshot.State == ClientState.Paused ? transfer with { Phase = TransferPhase.Paused, BytesPerSecond = 0 } : transfer;
             if (!_transferItems.TryGetValue(transfer.Id, out var row))
             {
                 row = new TransferItem(displayed);
                 _transferItems.Add(transfer.Id, row);
             }
             else row.Update(displayed);
-            if (transfer.Phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying) queued.Add(row);
+            if (displayed.Phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying) queued.Add(row);
             else active.Add(row);
         }
         foreach (var id in _transferItems.Keys.Where(id => !liveIds.Contains(id)).ToArray()) _transferItems.Remove(id);
         ReplaceIfChanged(ActiveTransfers, active);
         ReplaceIfChanged(QueuedTransfers, queued);
         ReplaceIfChanged(RecentTransfers, active.Take(3).ToArray());
-        var activeCount = Math.Max(snapshot.ActiveTransfers, active.Count);
-        var queueCount = Math.Max(snapshot.QueuedTransfers, queued.Count);
+        var paused = snapshot.State == ClientState.Paused;
+        var activeCount = paused ? 0 : Math.Max(snapshot.ActiveTransfers, active.Count);
+        var queueCount = Math.Max(snapshot.QueuedTransfers + (paused ? snapshot.ActiveTransfers : 0), queued.Count);
         HasTransfers = activeCount > 0;
         HasQueue = queueCount > 0;
         HasTransferSummary = HasTransfers || HasQueue;
         AdditionalTransfersSummary = activeCount > RecentTransfers.Count ? $"{activeCount - RecentTransfers.Count:N0} more in progress" : "";
         HasAdditionalTransfers = AdditionalTransfersSummary.Length > 0;
         var retryCount = queued.Count(item => item.Transfer.Phase == TransferPhase.Retrying);
+        var pausedCount = paused ? queueCount : queued.Count(item => item.Transfer.Phase == TransferPhase.Paused);
+        var waitingCount = queueCount - retryCount - pausedCount;
         TransferSummary = string.Join(" · ", new[]
         {
             activeCount > 0 ? $"{activeCount:N0} in progress" : "",
-            queueCount > retryCount ? $"{queueCount - retryCount:N0} queued" : "",
+            waitingCount > 0 ? $"{waitingCount:N0} queued" : "",
+            pausedCount > 0 ? $"{pausedCount:N0} paused" : "",
             retryCount > 0 ? $"{retryCount:N0} awaiting retry" : ""
         }.Where(value => value.Length > 0));
         QueueSummary = queueCount > 0 ? $"{queueCount:N0} file{(queueCount == 1 ? "" : "s")} queued" : "";
-        QueueCoverage = queueCount > queued.Count ? $"Showing the next {queued.Count:N0} of {queueCount:N0} queued files. This list updates as files start." : "";
-        HasQueueCoverage = QueueCoverage.Length > 0 && _activityFilter is "All" or "Queue";
+        QueueCoverage = queueCount > queued.Count ? $"Showing details for the next {queued.Count:N0} of {queueCount:N0} pending files." : "";
     }
 
-    private void RefreshActivityRows(bool resetView = false)
+    private void RefreshCloudJobs(IReadOnlyList<TransferJobSnapshot> snapshots)
     {
-        IEnumerable<object> rows = _activityFilter switch
+        if (snapshots.Count == 0) { _cloudJobs = []; return; }
+        var previous = _cloudJobs.ToDictionary(item => item.Job.Plan.Id, StringComparer.Ordinal);
+        var recent = snapshots.Where(job => job.State is TransferJobState.Completed or TransferJobState.Cancelled)
+            .OrderByDescending(job => job.Plan.CreatedUtc).Take(20);
+        var displayed = snapshots.Where(job => job.State is not (TransferJobState.Completed or TransferJobState.Cancelled))
+            .OrderByDescending(job => job.Plan.CreatedUtc).Concat(recent);
+        _cloudJobs = displayed.Select(job =>
         {
-            "Active" => ActiveTransfers,
-            "Queue" => QueuedTransfers,
-            "History" => Activity,
-            _ => ActiveTransfers.Cast<object>().Concat(QueuedTransfers).Concat(Activity)
-        };
-        var displayedRows = rows.ToArray();
-        // A wholly different view has no retained scroll anchor. Swapping its
-        // source atomically avoids a native virtualizer retaining containers
-        // from an emptied source after a resize or complete history refresh.
-        var retainedRows = new HashSet<object>(ActivityRows);
-        if (resetView || ActivityRows.Count > 0 && !displayedRows.Any(retainedRows.Contains))
-            ActivityRows = new ObservableCollection<object>(displayedRows);
-        else ReplaceIfChanged(ActivityRows, displayedRows);
-        HasActivityRows = ActivityRows.Count > 0;
-        ActivityEmptyMessage = _activityFilter switch
+            if (!previous.TryGetValue(job.Plan.Id, out var item)) return new CloudJobItem(job, Preview is null);
+            item.Update(job, Preview is null);
+            return item;
+        }).ToArray();
+    }
+
+    private void RefreshActivityRows()
+    {
+        var waitingJobs = _cloudJobs.Where(job => job.CanResume);
+        var finishedJobs = _cloudJobs.Where(job => !job.IsRunning && !job.CanResume).ToArray();
+        IEnumerable<object> history = Activity;
+        if (finishedJobs.Length > 0)
+            history = history.Concat(finishedJobs).OrderByDescending(row =>
+                row is ActivityItem file ? file.Event.Time : ((CloudJobItem)row).Job.Plan.CreatedUtc);
+        var all = ActiveTransfers.Cast<object>().Concat(_cloudJobs.Where(job => job.IsRunning))
+            .Concat(QueuedTransfers).Concat(waitingJobs).Concat(history).ToArray();
+        var present = all.Select(ActivityFilters.For).ToHashSet();
+        AvailableActivityFilters = ActivityFilters.Order.Where(tab => tab == ActivityFilter.All || tab == SelectedActivityFilter || present.Contains(tab)).ToArray();
+        var terms = ActivityQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var visible = all.Where(item => (SelectedActivityFilter == ActivityFilter.All || ActivityFilters.For(item) == SelectedActivityFilter)
+            && (terms.Length == 0 || ActivityFilters.Matches(item, terms))).ToArray();
+        if (!ActivityRows.SequenceEqual(visible))
         {
-            "Active" => "No files are transferring right now",
-            "Queue" => "No files are waiting to sync",
-            "History" => "No completed activity yet",
-            _ => "No activity yet"
-        };
-        HasQueueCoverage = QueueCoverage.Length > 0 && _activityFilter is "All" or "Queue";
+            // Preserve scroll position for live updates. A disjoint view gets a fresh virtualized source.
+            var retained = ActivityRows.ToHashSet();
+            if (ActivityRows.Count > 0 && !visible.Any(retained.Contains)) ActivityRows = new ObservableCollection<object>(visible);
+            else ReplaceIfChanged(ActivityRows, visible);
+        }
+        HasActivityRows = visible.Length > 0;
     }
 
     private static void ReplaceIfChanged<T>(ObservableCollection<T> collection, IReadOnlyList<T> rows)
@@ -367,7 +390,9 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public Microsoft.UI.Xaml.Visibility SpeedVisibility => SpeedText.Length > 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public double Progress => ProgressPresentation.ForTransfer(_transfer).Value;
     public bool IsIndeterminate => ProgressPresentation.ForTransfer(_transfer).IsIndeterminate;
-    public Microsoft.UI.Xaml.Visibility ProgressVisibility => _transfer.Phase == TransferPhase.Queued ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
+    public Microsoft.UI.Xaml.Visibility ProgressVisibility =>
+        _transfer.Phase == TransferPhase.Queued || (_transfer.Phase is TransferPhase.Paused or TransferPhase.Retrying && _transfer.TotalBytes <= 0)
+            ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility DetailVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
     public string Detail => "";
     public string TimeFullText => "";
@@ -468,6 +493,25 @@ public sealed record ClientPreview(AppSettings Settings, SyncSnapshot Snapshot, 
                 { Location = new(settings.RootPath, null, "Pictures/Old account.png", "previous-bucket", settings.Prefix) },
             new(now.AddMinutes(-4), ActivityKind.Upload, "Pictures/Legacy history.png", "History without a recorded cloud location", 1234)
         ] };
+    }
+
+    public static ClientPreview SoftwareBuildHistory()
+    {
+        var sample = Connected();
+        const string project = "Documents/GitHub/cloudbay/CloudInlet/";
+        const string framework = "net8.0-windows10.0.19041.0/win-x64/";
+        string[] paths = [
+            project + "bin/x64/Debug/" + framework + "Microsoft.Graphics.winmd",
+            project + "bin/Debug/" + framework + "netstandard.dll",
+            project + "bin/Release/" + framework + "System.Net.WebHeaderCollection.dll",
+            project + "bin/Release/" + framework + "Views/DashboardPage.xbf",
+            project + "obj/x64/Release/" + framework + "intermediatexaml/Generated Files/XamlTypeInfo.g.cs"
+        ];
+        long[] sizes = [22876, 100629, 67369, 9104, 47213];
+        var now = DateTimeOffset.Now;
+        return sample with { Activity = paths.Select((path, index) =>
+            new ActivityEvent(now.AddMinutes(-index), ActivityKind.Upload, path, "Uploaded", sizes[index])
+            { Location = new(sample.Settings.RootPath, null, path, sample.Settings.BucketId, sample.Settings.Prefix) }).ToArray() };
     }
 
     public static ClientPreview TransferQueue(int queueCount = 360)

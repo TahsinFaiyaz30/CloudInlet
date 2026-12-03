@@ -62,6 +62,14 @@ public sealed class ProgressPresentationTests
     }
 
     [TestMethod]
+    public void MetadataChecksHaveNoByteCaptionAndAnActualQueuedTransferKeepsItsCaption()
+    {
+        var scan = new SyncSnapshot(ClientState.Syncing, "Checking local files: 61,232 files, 12,089 folders checked");
+        Assert.AreEqual("", ProgressPresentation.ForSnapshot(scan).Label);
+        Assert.AreEqual("Waiting for transfer size", ProgressPresentation.ForSnapshot(scan with { QueuedTransfers = 1 }).Label);
+    }
+
+    [TestMethod]
     public void PreparationVerificationAndRetryDoNotPretendToMeasureTheirCompletion()
     {
         foreach (var phase in new[] { TransferPhase.Queued, TransferPhase.Hashing, TransferPhase.Verifying })
