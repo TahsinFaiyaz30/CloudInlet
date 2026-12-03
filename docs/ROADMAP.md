@@ -16,3 +16,7 @@ Planned S3-compatible connections include Cloudflare R2, Wasabi, DigitalOcean Sp
 Planned server and enterprise connections include OpenStack Swift, Rackspace Cloud Files, SFTP, FTP/FTPS, WebDAV, SMB, Files.com, DRACOON, iRODS, and Spectra BlackPearl. Each integration will need its own authentication, capabilities, error handling, and acceptance tests. Features such as native version history and metadata retention vary by provider; the catalog does not promise identical behavior across protocols.
 
 The catalog follows the families and profiles in [Mountain Duck's official protocol documentation](https://docs.mountainduck.io/protocols/) and its [S3 provider documentation](https://docs.mountainduck.io/protocols/s3/providers/), checked on 2026-10-03. It is a CloudInlet roadmap, not a claim that those integrations are implemented or affiliated with their providers.
+
+## Native sync performance
+
+**Deferred, researched 3 December 2026.** Process changed paths, replay edits made while CloudInlet was closed, and schedule B2 checks independently. The handoff includes the Windows test result, implementation order, and a 60,000-file idle acceptance check. [OneDrive-style incremental sync plan](INCREMENTAL_SYNC_PLAN.md)

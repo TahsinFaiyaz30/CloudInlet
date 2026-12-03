@@ -1,5 +1,9 @@
 # CloudInlet configuration and verification handoff
 
+## Deferred sync work · 3 December 2026
+
+The owner deferred the OneDrive-style sync work. For questions about the repeated “Checking local files” passes or the plan for a quieter backup engine, the research handoff records the sources, the Windows restart test, and where to resume. [Incremental sync plan](INCREMENTAL_SYNC_PLAN.md)
+
 ## CloudInlet 1.2.6 · 26 November 2026
 
 GitHub published 1.2.6 from `94c1c7c3f52820637cc9ed745ff0baaa7424695d`. Cloud services now contains both setup and connector management. OneDrive and Backblaze B2 remain independently versioned at 1.0.0. Windows CI passed, including EXE/MSI upgrade tests. [Release](https://github.com/TahsinFaiyaz30/CloudInlet/releases/tag/v1.2.6) · [Windows CI](https://github.com/TahsinFaiyaz30/CloudInlet/actions/runs/45838222723)

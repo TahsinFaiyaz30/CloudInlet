@@ -1,0 +1,38 @@
+# OneDrive-style incremental sync for CloudInlet
+
+**Deferred on 3 December 2026.** The owner wants to return to this after other work. The research and a Windows feasibility test are complete. Implementation is unscheduled. When asked what we researched or how we planned to make CloudInlet sync like OneDrive, summarize this plan.
+
+## Why the app repeatedly checks files
+
+The owner saw “Checking local files”, “Comparing local and cloud files”, “Checking folder changes”, and “Checking Windows file status” recur on a backup with over 60,000 files. The goal is to make the cost of a typical save follow the number of changed files and let an idle PC stay quiet.
+
+At the time of the research, a recursive Windows file watcher and a timer both woke the same reconciliation path after a 700 ms delay. The default idle wait after a pass was 60 seconds. A normal completed pass read the SQLite baseline, walked the local folder, listed the configured B2 prefix, compared both sides, then walked the local folder again to refresh storage totals and report scan issues. The counter measures entries inspected. The scanner reads size, write time, and Windows placeholder state. Upload and integrity checks can separately read file contents. Look for `Start`, `BackgroundAsync`, `ReconcileAsync`, `ScanLocal`, and `ReadLocal`. [Sync engine](../CloudInlet.Core/Sync/SyncEngine.cs) · [PollSeconds default](../CloudInlet.Core/Models.cs) · [SQLite manifest](../CloudInlet.Core/Sync/SyncManifest.cs)
+
+## What the research established
+
+- **OneDrive desktop sync.** For Microsoft 365, Microsoft documents that Windows Push Notification Services wakes the client for cloud changes. The client queues the work and can process metadata changes such as renames separately from file downloads. OneDrive can still run a full sync after a reset. [How OneDrive sync works](https://learn.microsoft.com/en-us/sharepoint/sync-process) · [Reset OneDrive](https://support.microsoft.com/en-us/onedrive/reset-onedrive)
+- **Microsoft’s public API for other apps.** Graph’s drive delta API returns an initial inventory, followed by a checkpoint for subsequent changes, including deletions. Follow every page before accepting the new checkpoint. An expired checkpoint can return HTTP 410 and require rebuilding the inventory. This is a design reference and a possible capability for a future native OneDrive connector. [Graph drive delta](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) · [Microsoft’s guidance for sync and backup apps](https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/scan-guidance)
+- **Discovery and transfer costs.** Files On-Demand lets Explorer show online-only files using placeholders. Differential sync reduces the bytes transferred when parts of a large file change. Incremental discovery addresses the owner’s idle-scan problem first. [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows) · [OneDrive differential sync](https://learn.microsoft.com/en-us/sharepoint/network-utilization-planning)
+- **Windows feasibility test.** An unelevated, unpackaged .NET desktop process watched a temporary folder and detected an edit and both paths of a rename. It obtained the folder tracker with `StorageFolder.TryGetChangeTracker()`, enabled it, established a baseline, and exited. A file was created while the process was closed. A fresh process reopened the tracker and read the change. The test covered an ordinary local folder. Registered Cloud Files roots, online-only placeholders, and the Store package still need acceptance. Windows documents how to acknowledge batches and recover when change history overflows. [Windows change tracking](https://learn.microsoft.com/en-us/windows/apps/develop/files/change-tracking-filesystem)
+- **B2 has a different remote interface.** B2 is CloudInlet’s current native Windows backup connector. Its `nextFileName` value advances through an inventory by name. Reusing it tomorrow would skip changes to earlier names. B2 offers event notifications for uploads, deletes, and hide markers through a reachable HTTPS receiver. The basic desktop design should work without that infrastructure. [B2 listing API](https://www.backblaze.com/apidocs/b2-list-file-names) · [B2 event notifications](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide) · [Current listing contract](../CloudInlet.ConnectorSdk/Backup/ICloudStore.cs)
+
+## Implementation order when resumed
+
+1. **Start with local changes.** Count full local walks, paths inspected, content bytes read, and B2 list requests separately. Reuse the SQLite manifest for a durable queue per backup root. Coalesce repeated saves, retain both sides of renames, and inspect the affected subtree for a folder moved into the root. For an ordinary file edit, compare that path with its baseline and current cloud version. Update storage totals from affected entries, including hydration and eviction.
+2. **Make restart and recovery reliable.** Start tracking before the first inventory and drain changes that arrive during it. Save each batch as durable local work before acknowledging it to Windows. Replaying a batch after a crash must be safe. Preserve upload receipts, conflict copies, deletion review, and exclusion rules. Treat an unavailable folder or incomplete cloud listing as unknown. If tracking is unavailable or a checkpoint is lost, reconcile the affected root. Retain an explicit full check for manual recovery. [Existing sync safeguards](../CloudInlet.Core/Sync/SyncEngine.cs) · [Backup connector contract](../CloudInlet.ConnectorSdk/Backup/IBackupSession.cs)
+3. **Schedule cloud discovery independently.** A B2 inventory can run without walking the PC. Back off during quiet periods and choose a maximum interval based on acceptable delay for edits made on another device. Local saves should start promptly at any point in that interval. A B2 notification receiver is an optional later improvement. If native OneDrive sync is added, its connector can use Graph delta checkpoints. Keep provider-specific capabilities compatible with existing connector packs.
+
+## How to tell it worked
+
+Use an isolated backup root and synthetic files. These are future acceptance checks.
+
+| Scenario | Expected result |
+| --- | --- |
+| Healthy baseline, 60,000 files, ten idle minutes | Zero full local walks and zero file-content reads by the idle scanner. Record B2 list requests separately. |
+| Save one file several times | The latest version syncs promptly. Work stays within the affected paths. Unrelated file contents stay untouched. |
+| Edit while closed, restart, or interrupt a batch before acknowledgement | Changes are replayed. Repeated events converge on the same result without duplicate uploads. |
+| Rename a folder, lose change history, or disconnect a drive mid-scan | A rename covers its descendants. Lost tracking triggers recovery for that root. Partial information never authorizes deletion. |
+| Change a file on a second device, or edit both copies offline | Independent cloud discovery finds the remote version. Existing conflict and deletion protections still apply. |
+| Use a registered Cloud Files root in the unpackaged and Store builds | Idle checks preserve online-only files. Explicit opens hydrate as expected. Storage totals remain correct after pinning and freeing space. |
+
+**First step on return.** Measure an idle baseline and a one-file edit on a registered test root, then prototype the durable local queue. The B2 polling interval and optional notification service remain open decisions.
