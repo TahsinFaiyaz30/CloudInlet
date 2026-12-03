@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.12",
+  "previousTag": "v1.2.11",
+  "summary": "Find files in a searchable Activity feed, follow transfers in a smaller tray window, and recognize your backup folder in File Explorer.",
+  "categories": [
+    {
+      "title": "Activity",
+      "items": [
+        {
+          "text": "Scroll through file transfers, cloud jobs and recent history in one list. Search by name or path, or choose a state such as Paused, Retrying or Conflicts from the dropdown.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        },
+        {
+          "text": "Open folder and View in cloud show labeled icons and fit inside the row even with long paths. Progress bars keep a consistent width, and hovering anywhere on a row animates its activity icon.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        },
+        {
+          "text": "Cloud copies, moves and folder backups show their progress and available controls in the feed. Paused files and files awaiting retry have separate counts.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        }
+      ]
+    },
+    {
+      "title": "Home and the tray window",
+      "items": [
+        {
+          "text": "The tray window keeps sync status and overall speeds visible as you scroll. Each transfer groups its speed, percentage and byte counts together, and the window shrinks when idle.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        },
+        {
+          "text": "Home and the tray window now say “Checking for changes” during file checks. Transfer meters appear when there is transfer work. The sync icon animates automatically and respects the Windows animation setting.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        },
+        {
+          "text": "The tray settings gear fits inside its button. Icons keep their intended size when text is enlarged, and the navigation pane retains the selected page after a layout reset.",
+          "commits": ["b6e99ce64669a75fd9ea8a04b743807f9941c7dc"]
+        }
+      ]
+    },
+    {
+      "title": "File Explorer",
+      "items": [
+        {
+          "text": "The CloudInlet backup folder and its navigation entry show the CloudInlet logo with a connector badge sized for Explorer’s small icons. Existing custom folder icons are preserved.",
+          "commits": ["ff1832020a258a6663b884d871cc2dcf5820063b"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update through your usual CloudInlet channel. The Explorer artwork is applied when CloudInlet connects to your configured backup."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build completed with zero warnings or errors. All 1,344 non-live desktop tests passed, including native checks for the Explorer folder icon and sync-root registration. Release automation passed 153 assertions.",
+      "Dark and light Windows desktop previews verified continuous scrolling, folder and cloud button placement, status animation and the fixed tray header. This UI release was tested with isolated sample activity. Live cloud-provider acceptance was outside this run."
+    ],
+    "links": [
+      {"label": "Native Explorer checks", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ff1832020a258a6663b884d871cc2dcf5820063b/CloudInlet.Tests/NativeFolderAppearanceTests.cs"}
+    ]
+  },
+  "storeStatus": "Microsoft manages certification and rollout of this version through the Store."
+}
