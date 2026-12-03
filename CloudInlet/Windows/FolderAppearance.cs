@@ -12,6 +12,138 @@ namespace CloudInlet.Windows;
 public static class FolderAppearance
 {
     public sealed record IconResource(string Path, int Index);
+    private const string RootIconDirectory = @".cloudbay\Explorer";
+
+    // The root INI uses a portable relative path. The generated images live with CloudInlet's excluded local metadata.
+    internal static async Task SetRootIconAsync(string path, string? cachedIcon, CancellationToken ct)
+    {
+        var root = ValidateDirectory(path);
+        var ini = Path.Combine(root, "desktop.ini");
+        var requested = cachedIcon is null ? null : Path.Combine(RootIconDirectory, Path.GetFileName(cachedIcon)) + ",0";
+        var exists = File.Exists(ini);
+        if (exists)
+        {
+            // A cosmetic update must never recall an online-only file or write through a link.
+            string contents;
+            using (var file = new FileStream(OpenResidentFile(ini), FileAccess.Read))
+            {
+                if (file.Length > 256 * 1024) return;
+                using var reader = new StreamReader(file, detectEncodingFromByteOrderMarks: true);
+                contents = await reader.ReadToEndAsync(ct);
+            }
+            var values = ReadShellValues(contents);
+            var current = values.GetValueOrDefault("IconResource");
+            var iconFile = values.GetValueOrDefault("IconFile");
+            if (iconFile is not null && !IsRootArtwork(iconFile) || current is not null && !IsRootArtwork(current)) return;
+            if (requested is null)
+            {
+                if (current is null && iconFile is null) return;
+                ct.ThrowIfCancellationRequested();
+                UpdateShellIcon(root, null);
+                if (contents.Equals($"[.ShellClassInfo]\r\nIconResource={current}\r\n", StringComparison.Ordinal))
+                    File.Delete(ini);
+                else
+                {
+                    WriteRootResource(ini, null);
+                    if (iconFile is not null)
+                    {
+                        WritePrivateProfileString(".ShellClassInfo", "IconFile", null, ini);
+                        WritePrivateProfileString(".ShellClassInfo", "IconIndex", null, ini);
+                    }
+                }
+                NotifyRootIconChanged(root);
+                return;
+            }
+        }
+        if (cachedIcon is null || requested is null) return;
+        var metadata = Path.Combine(root, ".cloudbay");
+        var freshMetadata = !Directory.Exists(metadata);
+        Directory.CreateDirectory(metadata);
+        ValidateDirectory(metadata);
+        if (freshMetadata) ApplyAttributes(metadata, FileAttributes.Hidden);
+        var icons = Path.Combine(metadata, "Explorer");
+        Directory.CreateDirectory(icons);
+        ValidateDirectory(icons);
+        var copy = Path.Combine(icons, Path.GetFileName(cachedIcon));
+        if (!File.Exists(copy))
+        {
+            var temporary = Path.Combine(icons, Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.Copy(cachedIcon, temporary);
+                try { File.Move(temporary, copy); }
+                catch (IOException) when (File.Exists(copy)) { }
+            }
+            finally { File.Delete(temporary); }
+        }
+        EnsureRegularFile(copy);
+        if (!exists)
+        {
+            await EnsureIconAsync(root, new(Path.Combine(RootIconDirectory, Path.GetFileName(cachedIcon)), 0), ct);
+            UpdateShellIcon(root, Path.Combine(RootIconDirectory, Path.GetFileName(cachedIcon)));
+            NotifyRootIconChanged(root);
+            return;
+        }
+        var changed = !string.Equals(GetIconResource(root)?.Path, copy, StringComparison.OrdinalIgnoreCase);
+        if (changed)
+        {
+            WriteRootResource(ini, requested);
+            UpdateShellIcon(root, Path.Combine(RootIconDirectory, Path.GetFileName(cachedIcon)));
+        }
+        ApplyAttributes(ini, FileAttributes.Hidden | FileAttributes.System);
+        ApplyAttributes(root, FileAttributes.ReadOnly);
+        if (changed) NotifyRootIconChanged(root);
+    }
+
+    private static void NotifyRootIconChanged(string root)
+    {
+        // Notify both the item and its containing view when Explorer switches an existing cached icon.
+        const uint pathAndFlush = 0x0005 | 0x1000;
+        SHChangeNotify(0x00002000, pathAndFlush, root, IntPtr.Zero);
+        if (Path.GetDirectoryName(root) is { } parent) SHChangeNotify(0x00001000, pathAndFlush, parent, IntPtr.Zero);
+    }
+
+    private static void WriteRootResource(string ini, string? value)
+    {
+        if (!WritePrivateProfileString(".ShellClassInfo", "IconResource", value, ini))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    private static bool IsRootArtwork(string value) => value.StartsWith(RootIconDirectory + @"\CloudInlet-1-", StringComparison.OrdinalIgnoreCase);
+
+    private static void UpdateShellIcon(string root, string? relativeIcon)
+    {
+        // The Shell API also invalidates the cached folder settings. The Unicode INI covers long paths.
+        if (root.Length >= 260) return;
+        var buffer = Marshal.StringToCoTaskMemUni(relativeIcon ?? "");
+        var settings = new ShellFolderSettings { Size = (uint)Marshal.SizeOf<ShellFolderSettings>(), Mask = 0x10, IconPath = buffer };
+        try { Marshal.ThrowExceptionForHR(SHGetSetFolderCustomSettings(ref settings, root, 2)); }
+        finally { Marshal.FreeCoTaskMem(buffer); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShellFolderSettings
+    {
+        public uint Size, Mask;
+        public IntPtr ViewId, WebTemplate;
+        public uint WebTemplateLength;
+        public IntPtr WebTemplateVersion, InfoTip;
+        public uint InfoTipLength;
+        public IntPtr ClassId;
+        public uint Flags;
+        public IntPtr IconPath;
+        public uint IconLength;
+        public int IconIndex;
+        public IntPtr Logo;
+        public uint LogoLength;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHGetSetFolderCustomSettings(ref ShellFolderSettings settings, string path, uint mode);
+
+    [DllImport("kernel32.dll", EntryPoint = "WritePrivateProfileStringW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WritePrivateProfileString(string section, string key, string? value, string path);
 
     /// <summary>Completes local Shell appearance after a verified copy without reopening network metadata.</summary>
     public static Task PreserveAfterVerifiedCopyAsync(string source, string destination, CancellationToken cancellationToken = default)

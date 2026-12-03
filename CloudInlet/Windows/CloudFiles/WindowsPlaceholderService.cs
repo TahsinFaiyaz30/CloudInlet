@@ -90,7 +90,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
         ConnectAsync(rootPath, accountIdentity, hydrate, cancellationToken, beforeNewRegistration: null);
 
     public async Task ConnectAsync(string rootPath, string accountIdentity, HydrationHandler hydrate,
-        CancellationToken cancellationToken, Action? beforeNewRegistration, bool canonicalRegistration = false)
+        CancellationToken cancellationToken, Action? beforeNewRegistration, bool canonicalRegistration = false, string? explorerIcon = null)
     {
         ArgumentNullException.ThrowIfNull(hydrate);
         ArgumentException.ThrowIfNullOrWhiteSpace(accountIdentity);
@@ -116,7 +116,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
                 Id = id,
                 Path = await StorageFolder.GetFolderFromPathAsync(root),
                 DisplayNameResource = BuildInfo.ProductName + " – Backblaze B2",
-                IconResource = Path.Combine(AppContext.BaseDirectory, "Assets", BuildInfo.IconFileName) + ",0",
+                IconResource = (explorerIcon ?? Path.Combine(AppContext.BaseDirectory, "Assets", BuildInfo.IconFileName)) + ",0",
                 ProviderId = ProviderId,
                 Version = BuildInfo.Version,
                 HydrationPolicy = StorageProviderHydrationPolicy.Full,

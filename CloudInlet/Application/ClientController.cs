@@ -271,6 +271,16 @@ public sealed partial class ClientController : IAsyncDisposable
         }
     }
 
+    private static bool IsFolderArtworkError(Exception error) => error is IOException or UnauthorizedAccessException or
+        System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception or ArgumentException;
+
+    private async Task RefreshRootArtworkAsync(string root, string? icon, CancellationToken ct)
+    {
+        try { await FolderAppearance.SetRootIconAsync(root, icon, ct); }
+        catch (Exception error) when (IsFolderArtworkError(error))
+        { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information, "", "The Explorer folder icon could not be refreshed.")); }
+    }
+
     private async Task OpenConnectionAsync(B2Credentials credentials, AppSettings settings, CancellationToken ct, IBackupSession? verified = null)
     {
         SetStatus(new(ClientState.Connecting, "Connecting to Backblaze B2"));
@@ -290,6 +300,15 @@ public sealed partial class ClientController : IAsyncDisposable
             // Each account/root/prefix retains its own baseline across registration loss.
             var stateName = SyncRootMigrationIdentity.StateName(settings, settings.RootPath, settings.Prefix);
             var manifest = new SyncManifest(Path.Combine(_storage.DirectoryPath, "State", stateName + ".sqlite"));
+            string? explorerIcon = null;
+            try
+            {
+                var artwork = Connectors.Snapshot.Installed.GetValueOrDefault(WindowsBackupConnector)?.Current.Manifest.LogoPng;
+                explorerIcon = await ExplorerRootIcon.CreateAsync(Path.Combine(_storage.DirectoryPath, "ExplorerIcons"),
+                    Path.Combine(AppContext.BaseDirectory, "Assets", "CloudInlet-256.png"), artwork, ct);
+            }
+            catch (Exception error) when (IsFolderArtworkError(error))
+            { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information, "", "The Explorer connector badge could not be loaded.")); }
             placeholders = new WindowsPlaceholderService();
             placeholders.ConfigureTransferLimits(TransferLimits.For(settings).Downloads);
             await placeholders.ConnectAsync(settings.RootPath, settings.AccountId + ":" + settings.BucketId + ":" + settings.Prefix,
@@ -297,8 +316,10 @@ public sealed partial class ClientController : IAsyncDisposable
                 {
                     await HydrateTrackedAsync(cloud, file, settings.Prefix, BuildInfo.ProductName, offset, length, destination, token,
                         new(settings.RootPath, null, "", settings.BucketId, settings.Prefix));
-                }, ct, manifest.PrepareForNewRegistration, SyncRootMigrationIdentity.IsCanonical(settings, settings.RootPath));
+                }, ct, manifest.PrepareForNewRegistration, SyncRootMigrationIdentity.IsCanonical(settings, settings.RootPath), explorerIcon);
             _cloud = cloud; _placeholders = placeholders; Settings = settings;
+            if (explorerIcon is not null)
+                await RefreshRootArtworkAsync(settings.RootPath, explorerIcon, ct);
             foreach (var folder in settings.Backups)
             {
                 try { await Task.Run(() => FolderAppearance.EnsureKnownFolderAsync(folder, ct), ct); }

@@ -51,6 +51,10 @@
     <Compile Include="../CloudInlet/Windows/TrayIconImages.cs" Link="Windows/TrayIconImages.cs" />
     <Compile Include="../CloudInlet/Windows/KnownFolderPolicy.cs" Link="Native/KnownFolderPolicy.cs" />
     <Compile Include="../CloudInlet/Windows/FolderAppearance.cs" Link="Native/FolderAppearance.cs" />
+    <Compile Include="../CloudInlet/Windows/ExplorerRootIcon.cs" Link="Native/ExplorerRootIcon.cs" />
+    <None Include="../CloudInlet/Assets/CloudInlet-256.png" Link="Assets/CloudInlet-256.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../connectors/BackblazeB2/logo.png" Link="TestArtwork/b2.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../connectors/OneDrive/logo.png" Link="TestArtwork/onedrive.png" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../CloudInlet/Windows/FolderIconResourceReader.cs" Link="Native/FolderIconResourceReader.cs" />
     <Compile Include="../CloudInlet/ViewModels/ProgressPresentation.cs" Link="Presentation/ProgressPresentation.cs" />
   </ItemGroup>

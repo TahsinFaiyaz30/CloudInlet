@@ -35,5 +35,6 @@
     <Compile Include="../../CloudInlet/Windows/KnownFolderBackup.cs" Link="Native/KnownFolderBackup.cs" />
     <Compile Include="../../CloudInlet/Windows/KnownFolderPolicy.cs" Link="Native/KnownFolderPolicy.cs" />
     <Compile Include="../../CloudInlet/Windows/FolderAppearance.cs" Link="Native/FolderAppearance.cs" />
+    <Compile Include="../../CloudInlet/Windows/ExplorerRootIcon.cs" Link="Native/ExplorerRootIcon.cs" />
   </ItemGroup>
 </Project>

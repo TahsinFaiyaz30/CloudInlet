@@ -14,6 +14,95 @@ namespace CloudInlet.Tests;
 [DoNotParallelize]
 public sealed class NativeFolderAppearanceTests
 {
+    public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    public async Task ExplorerResolvesTheConnectorBadgedRootIconAndKeepsOtherFolderSettings()
+    {
+        await IsolatedAsync(async sandbox =>
+        {
+            var root = Directory.CreateDirectory(Path.Combine(sandbox, "CloudInlet")).FullName;
+            var ini = Path.Combine(root, "desktop.ini");
+            await File.WriteAllTextAsync(ini, "[.ShellClassInfo]\r\nInfoTip=My backup\r\n", Encoding.Unicode);
+            var cache = Path.Combine(sandbox, "icons");
+            var product = Path.Combine(AppContext.BaseDirectory, "Assets", "CloudInlet-256.png");
+            var badges = Path.Combine(AppContext.BaseDirectory, "TestArtwork");
+            string? previous = null;
+            foreach (var provider in new[] { "b2", "onedrive" })
+            {
+                var icon = await ExplorerRootIcon.CreateAsync(cache, product, await File.ReadAllBytesAsync(Path.Combine(badges, provider + ".png")), default);
+                Assert.AreNotEqual(previous, icon);
+                previous = icon;
+                await FolderAppearance.SetRootIconAsync(root, icon, default);
+                var resolved = FolderAppearance.GetIconResource(root);
+                Assert.AreEqual(Path.Combine(root, ".cloudbay", "Explorer", Path.GetFileName(icon)), resolved?.Path);
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                ShellFileInfo shell;
+                do
+                {
+                    Assert.AreNotEqual(IntPtr.Zero, SHGetFileInfo(root, 0, out shell, (uint)Marshal.SizeOf<ShellFileInfo>(), 0x1000));
+                    if (string.Equals(resolved!.Path, shell.DisplayName, StringComparison.OrdinalIgnoreCase)) break;
+                    await Task.Delay(100);
+                } while (timer.Elapsed < TimeSpan.FromSeconds(5));
+                Assert.AreEqual(resolved!.Path, shell.DisplayName, true, "Explorer must select this folder's connector icon.");
+                Assert.AreEqual(0, shell.IconIndex);
+                Assert.IsTrue(PathRules.IsExcluded(Path.GetRelativePath(root, resolved.Path), Array.Empty<string>()));
+                using var frames = new BinaryReader(File.OpenRead(icon));
+                frames.ReadUInt32();
+                Assert.AreEqual(7, (int)frames.ReadUInt16());
+                frames.BaseStream.Position = 6 + 16 * 6 + 8;
+                var length = frames.ReadInt32();
+                frames.BaseStream.Position = frames.ReadInt32();
+                var exports = Directory.CreateDirectory(Path.Combine(TestContext.TestRunDirectory!, "Explorer artwork"));
+                var png = Path.Combine(exports.FullName, "Explorer-" + provider + ".png");
+                await File.WriteAllBytesAsync(png, frames.ReadBytes(length));
+                TestContext.AddResultFile(png);
+            }
+            await FolderAppearance.SetRootIconAsync(root, null, default);
+            var retained = await File.ReadAllTextAsync(ini);
+            StringAssert.Contains(retained, "InfoTip=My backup");
+            Assert.IsFalse(retained.Contains("IconResource", StringComparison.OrdinalIgnoreCase));
+            Assert.AreNotEqual(IntPtr.Zero, SHGetFileInfo(root, 0, out var restored, (uint)Marshal.SizeOf<ShellFileInfo>(), 0x1000));
+            Assert.IsFalse(restored.DisplayName.Contains("CloudInlet-1-", StringComparison.OrdinalIgnoreCase));
+            File.SetAttributes(ini, FileAttributes.Normal);
+            await File.WriteAllTextAsync(ini, "[.ShellClassInfo]\r\nIconResource=personal.ico,0\r\n", Encoding.Unicode);
+            await FolderAppearance.SetRootIconAsync(root, previous, default);
+            StringAssert.Contains(await File.ReadAllTextAsync(ini), "IconResource=personal.ico,0");
+        });
+    }
+
+    [TestMethod]
+    public async Task WindowsSyncRootRegistrationPublishesTheSameExplorerIcon()
+    {
+        await IsolatedAsync(async sandbox =>
+        {
+            var logo = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "TestArtwork", "b2.png"));
+            var icon = await ExplorerRootIcon.CreateAsync(sandbox, Path.Combine(AppContext.BaseDirectory, "Assets", "CloudInlet-256.png"), logo, default);
+            await NativeIsolatedAsync(async (service, root, _, token) =>
+            {
+                var registration = StorageProviderSyncRootManager.GetSyncRootInformationForId(service.RegistrationId);
+                Assert.AreEqual(icon + ",0", registration.IconResource);
+                await FolderAppearance.SetRootIconAsync(root, icon, token);
+                Assert.AreEqual(Path.GetFileName(icon), Path.GetFileName(FolderAppearance.GetIconResource(root)?.Path));
+                await FolderAppearance.SetRootIconAsync(root, null, token);
+                Assert.IsNull(FolderAppearance.GetIconResource(root));
+            }, explorerIcon: icon);
+        });
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShellFileInfo
+    {
+        public IntPtr Icon;
+        public int IconIndex;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName;
+    }
+
+    [DllImport("shell32.dll", EntryPoint = "SHGetFileInfoW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfo(string path, uint attributes, out ShellFileInfo info, uint size, uint flags);
+
     [TestMethod]
     public async Task SourceCustomizationIsPreservedWithoutOverwritingIniContents()
     {
@@ -405,7 +494,7 @@ public sealed class NativeFolderAppearanceTests
     }
 
     private static async Task NativeIsolatedAsync(Func<WindowsPlaceholderService, string, Dictionary<string, byte[]>, CancellationToken, Task> test,
-        Action? onFetch = null)
+        Action? onFetch = null, string? explorerIcon = null)
     {
         var parent = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         var root = Path.Combine(parent, "CloudInlet-NativeAppearance-" + Guid.NewGuid().ToString("N"));
@@ -418,7 +507,7 @@ public sealed class NativeFolderAppearanceTests
             {
                 onFetch?.Invoke();
                 await destination.WriteAsync(versions[cloud.FileId].AsMemory(checked((int)offset), checked((int)length)), token);
-            }, timeout.Token);
+            }, timeout.Token, beforeNewRegistration: null, explorerIcon: explorerIcon);
             using (var handle = CloudFilesNative.CreateFileW(root, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
             {
                 if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());

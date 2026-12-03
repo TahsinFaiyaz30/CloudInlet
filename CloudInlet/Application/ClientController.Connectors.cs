@@ -36,8 +36,9 @@ public sealed partial class ClientController
         return new(folder, File.Exists(source) ? ConnectorFormat.Parse<ConnectorSource>(File.ReadAllBytes(source)) : null);
     }
 
+    private const string WindowsBackupConnector = "b2";
     internal static IBackupSession OpenBackup(ConnectorManager connectors, TransferBandwidthBudget? bandwidth = null, string? accountId = null, Func<HttpMessageHandler>? transport = null) =>
-        connectors.Provider("b2").Open(new(accountId ?? "", bandwidth ?? new()) { CreateHttpHandler = transport }) as IBackupSession ??
+        connectors.Provider(WindowsBackupConnector).Open(new(accountId ?? "", bandwidth ?? new()) { CreateHttpHandler = transport }) as IBackupSession ??
         throw new InvalidDataException("The installed Backblaze connector lacks the folder backup contract.");
 
     public string[] RequiredConnectors(params string[] additional)

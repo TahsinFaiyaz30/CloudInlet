@@ -106,6 +106,7 @@ public sealed partial class ClientController
             // abandoned-source maintenance remains responsible for eventual cleanup.
             await CloseConnectionAsync();
             foreach (var registration in registrations) _unregisterSyncRoot(registration);
+            if (Directory.Exists(Settings.RootPath)) await RefreshRootArtworkAsync(Settings.RootPath, null, cancellationToken);
             await _cloudTransferProviderGate.WaitAsync(cancellationToken);
             try { _cloudTransferB2?.Dispose(); _cloudTransferB2 = null; }
             finally { _cloudTransferProviderGate.Release(); }
