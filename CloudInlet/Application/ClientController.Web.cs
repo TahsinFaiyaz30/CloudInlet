@@ -10,7 +10,27 @@ public sealed partial class ClientController
     private static readonly HttpClient WebApi = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 32_768 };
     private WebWorkspace? _webWorkspace;
-    internal WebWorkspace Web => _webWorkspace ??= new(_storage.DirectoryPath, WebApi);
+    internal WebWorkspace Web => _accountOwner?.Web ?? (_webWorkspace ??= new(_storage.DirectoryPath, WebApi));
+
+    internal async Task<Uri> OpenBackupWebAsync(CloudInlet.Core.ActivityActionTarget? item, CancellationToken token)
+    {
+        var workspace = Web.Load() ?? throw new InvalidOperationException("Set up CloudInlet Web first.");
+        var settings = Settings;
+        if (item is not null && !CloudInlet.Core.ActivityLocationResolver.MatchesCurrentRoot(item.Location, settings))
+            throw new IOException("This activity belongs to a backup that is no longer connected.");
+        var mode = await Web.AccessModeAsync(token);
+        WebDestination? target = null;
+        if (settings.IsConfigured)
+        {
+            var root = GetB2TransferRoot(settings.BucketId, settings.BucketName);
+            var prefix = (item?.Location.Prefix ?? settings.Prefix).Trim('/');
+            var path = string.Join("/", new[] { prefix, item?.Location.RelativePath?.Replace('\\', '/').Trim('/') }.Where(p => !string.IsNullOrEmpty(p)));
+            var storage = CloudInlet.Core.WebStorageScope.Id(root.Provider, settings.AccountId, root.ContainerId);
+            target = WebDestination.ForBackup(workspace.Folders, loc => loc.Provider == root.Provider && loc.ContainerId == root.ContainerId &&
+                (loc.AccountId == root.AccountId || loc.AccountId == settings.AccountId || UsesBackupBucket(loc)), storage, path, item is { IsFolder: false }, item is null);
+        }
+        return await Web.OpenInBrowserAsync(target?.ConnectionId, mode.Mode == "pairing", token, target);
+    }
 
     internal async Task<int> PublishWebFolderAsync(TransferLocation location, DateTimeOffset expiry, IProgress<int>? progress, CancellationToken token)
     {

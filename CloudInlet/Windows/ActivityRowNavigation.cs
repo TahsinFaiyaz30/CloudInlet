@@ -5,7 +5,9 @@ namespace CloudInlet.Windows;
 
 internal static class ActivityRowNavigation
 {
-    internal static Task<string> ResolveFolderAsync(ActivityActionTarget target, AppSettings settings) => Task.Run(() =>
+    internal sealed record ExplorerTarget(string Folder, string? File);
+
+    internal static Task<ExplorerTarget> ResolveFolderAsync(ActivityActionTarget target, AppSettings settings) => Task.Run(() =>
     {
         if (!ActivityLocationResolver.MatchesCurrentRoot(target.Location, settings))
             throw new IOException("This activity belongs to a backup location that is no longer connected.");
@@ -19,6 +21,13 @@ internal static class ActivityRowNavigation
         // (whose LinkTarget is null) as links.
         if (new DirectoryInfo(root).LinkTarget is not null || new DirectoryInfo(folder).LinkTarget is not null)
             throw new IOException("This activity folder has changed to a linked location. Choose its backup folder in Files instead.");
-        return folder;
+        string? file = null;
+        if (!target.IsFolder && folder.Equals(target.ContainingFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            var candidate = PathRules.FullPath(root, target.Location.RelativePath);
+            var info = new FileInfo(candidate);
+            if (info.Exists && info.LinkTarget is null) file = candidate;
+        }
+        return new ExplorerTarget(folder, file);
     });
 }

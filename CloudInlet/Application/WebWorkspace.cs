@@ -11,6 +11,20 @@ namespace CloudInlet.Application;
 internal sealed record WebFolder(TransferLocation Location, string RequestId, string? ConnectionId);
 internal sealed record WebProfile(string WebOrigin, string ApiOrigin, byte[] OwnerKey, string? WorkspaceId, List<WebFolder> Folders,
     bool SetupComplete = false);
+internal sealed record WebDestination(string? ConnectionId, string? Storage, string Path, bool Reveal, bool WholeBucket)
+{
+    internal static WebDestination ForBackup(IEnumerable<WebFolder> folders, Func<TransferLocation, bool> belongs,
+        string storage, string path, bool reveal, bool wholeBucket)
+    {
+        var matches = folders.Where(f => f.ConnectionId is not null && belongs(f.Location))
+            .Select(f => (f.ConnectionId, Prefix: f.Location.Path.Trim('/')))
+            .Where(f => f.Prefix.Length == 0 || path == f.Prefix || path.StartsWith(f.Prefix + "/", StringComparison.Ordinal));
+        var match = (wholeBucket ? matches.OrderBy(f => f.Prefix.Length) : matches.OrderByDescending(f => f.Prefix.Length)).FirstOrDefault();
+        if (match.ConnectionId is null) return new(null, storage, path, reveal, wholeBucket);
+        var relative = wholeBucket ? "" : path[match.Prefix.Length..].TrimStart('/');
+        return new(match.ConnectionId, null, relative, reveal && relative.Length > 0, wholeBucket);
+    }
+}
 internal sealed record WebAccessMode(string Mode, string? Username);
 internal sealed record WebDevice(string Id, string Name, JsonElement Created, [property: JsonPropertyName("last_used")] JsonElement LastUsed, JsonElement Revoked)
 {
@@ -27,6 +41,8 @@ internal sealed class WebWorkspace(string directory, HttpClient http)
     private static readonly byte[] Entropy = "CloudInlet.WebWorkspace.v1"u8.ToArray();
     private readonly string _path = Path.Combine(directory, "web-workspace.dpapi");
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    internal bool HasSavedProfile => File.Exists(_path);
 
     internal WebProfile? Load()
     {
@@ -80,12 +96,12 @@ internal sealed class WebWorkspace(string directory, HttpClient http)
             using var request = Authorized(profile, HttpMethod.Post, "/api/pairings");
             request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof = Base64Url(Derive("CloudInlet pair v1\n"u8, key)), box = Seal(key, plain) });
             var id = await SendForIdAsync(request, token);
-            return new Uri(profile.WebOrigin + "/#pair=" + id + "." + Base64Url(key));
+            return new Uri(profile.WebOrigin + "/?workspace=" + profile.WorkspaceId + "#pair=" + id + "." + Base64Url(key));
         }
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(plain); CryptographicOperations.ZeroMemory(vaultKey); }
     }
 
-    internal async Task<Uri> OpenInBrowserAsync(string? connectionId, bool pair, CancellationToken token)
+    internal async Task<Uri> OpenInBrowserAsync(string? connectionId, bool pair, CancellationToken token, WebDestination? destination = null)
     {
         var profile = ReadyProfile();
         if (connectionId is not null && (!ValidId(connectionId) || !profile.Folders.Any(folder => folder.ConnectionId == connectionId)))
@@ -94,8 +110,15 @@ internal sealed class WebWorkspace(string directory, HttpClient http)
         {
             Query = "workspace=" + profile.WorkspaceId + (connectionId is null ? "" : "&location=" + connectionId)
         };
-        if (pair)
-            target.Fragment = (await CreatePairingAsync(token)).Fragment[1..];
+        var fragment = new List<string>();
+        if (pair) fragment.Add((await CreatePairingAsync(token)).Fragment[1..]);
+        if (destination is not null)
+        {
+            if (destination.Storage is not null) fragment.Add("storage=" + destination.Storage);
+            if (destination.Path.Length > 0) fragment.Add((destination.Reveal ? "reveal=" : "folder=") + Uri.EscapeDataString(destination.Path));
+            if (destination.WholeBucket && destination.Storage is not null) fragment.Add("root=1");
+        }
+        target.Fragment = string.Join("&", fragment);
         return target.Uri;
     }
 

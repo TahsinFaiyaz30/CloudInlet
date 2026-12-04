@@ -466,7 +466,7 @@ public sealed partial class MainWindow : Window
         SyncCategory.Description = settings.FilesOnDemand ? "Files on demand is on · Windows manages downloaded files." : "Keep your files downloaded on this PC.";
         AppearanceCategory.Description = settings.Theme == "System" ? "Use your Windows theme." : $"{settings.Theme} theme";
         OpenFolderButton.IsEnabled = _viewModel.IsConfigured;
-        OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        OpenBackupWebButton.Visibility = OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.Visibility = _viewModel.IsConfigured && snapshot.State is not (ClientState.Syncing or ClientState.Connecting or ClientState.Attention) ? Visibility.Visible : Visibility.Collapsed;
         DashboardPauseButton.Visibility = canPauseTransfers && (snapshot.State != ClientState.Attention || _viewModel.IsTransferPauseActive) ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.IsEnabled = _viewModel.IsConfigured && !_busy;
@@ -1710,7 +1710,7 @@ public sealed partial class MainWindow : Window
         {
             var profile = AccountForLocation(target.Location) ?? throw new IOException("This backup account is no longer connected.");
             var folder = await ActivityRowNavigation.ResolveFolderAsync(target, profile.Settings);
-            if (!_closed && AccountForLocation(target.Location) == profile) SystemIntegration.OpenFolder(folder);
+            if (!_closed && AccountForLocation(target.Location) == profile) SystemIntegration.Reveal(folder);
         }
         catch (Exception error) { ShowError(error); }
     }

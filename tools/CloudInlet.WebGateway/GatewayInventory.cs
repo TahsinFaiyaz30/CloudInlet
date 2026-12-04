@@ -87,6 +87,20 @@ internal sealed class GatewayInventory
         return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
+    internal async Task<(string Storage, string Path)> WebLocationAsync(CancellationToken ct)
+    {
+        var location = await ResolveLocation(ct);
+        var account = location.AccountId;
+        var path = location.Path;
+        if (_session is IConnectorFolderScope scoped)
+        {
+            var scope = await scoped.GetFolderScopeAsync(location, ct);
+            account = scope.AccountScope;
+            path = scope.Path;
+        }
+        return (CloudInlet.Core.WebStorageScope.Id(location.Provider, account, location.ContainerId), path.Trim('/'));
+    }
+
     internal async Task<(TransferLocation Location, bool FixedPrefix)> ResolveScope(CancellationToken ct)
     {
         var location = await ResolveLocation(ct);

@@ -64,6 +64,23 @@ public static class SystemIntegration
             return "Sync paused while Battery Saver is on";
         return null;
     }
+    internal static void Reveal(ActivityRowNavigation.ExplorerTarget target)
+    {
+        if (target.File is null) { OpenFolder(target.Folder); return; }
+        // Let Shell select the item by PIDL, including names with commas or spaces.
+        var item = ILCreateFromPathW(target.File);
+        if (item == IntPtr.Zero) { OpenFolder(target.Folder); return; }
+        try
+        {
+            if (SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0) < 0) OpenFolder(target.Folder);
+        }
+        finally { ILFree(item); }
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr ILCreateFromPathW(string path);
+    [DllImport("shell32.dll")] private static extern void ILFree(IntPtr item);
+    [DllImport("shell32.dll")] private static extern int SHOpenFolderAndSelectItems(IntPtr item, uint count, IntPtr children, uint flags);
+
     public static void OpenFolder(string path)
     {
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException("The sync folder is not available yet.");

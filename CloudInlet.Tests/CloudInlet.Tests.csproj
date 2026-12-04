@@ -39,6 +39,7 @@
     <Compile Include="../CloudInlet/Application/SavedProfileLocation.cs" Link="Application/SavedProfileLocation.cs" />
     <Compile Include="../CloudInlet/Application/DisconnectMode.cs" Link="Application/DisconnectMode.cs" />
     <Compile Include="../CloudInlet/Windows/SystemIntegration.cs" Link="Native/SystemIntegration.cs" />
+    <Compile Include="../CloudInlet/Windows/ActivityRowNavigation.cs" Link="Native/ActivityRowNavigation.cs" />
     <Compile Include="../CloudInlet/Windows/UpdateInstallation.cs" Link="Windows/UpdateInstallation.cs" />
     <Compile Include="../CloudInlet/Windows/UpgradeBaseline.cs" Link="Windows/UpgradeBaseline.cs" />
     <Compile Include="../CloudInlet/Windows/StoreStateRoutingPolicy.cs" Link="Windows/StoreStateRoutingPolicy.cs" />

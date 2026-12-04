@@ -10,7 +10,7 @@ namespace CloudInlet.WebGateway;
 internal sealed record GatewayTicket(string WorkspaceId, string ConnectionId, string Scope, string[] Selection,
     string[] Permissions, DateTimeOffset ExpiresAt);
 
-internal enum GatewayRoute { Files, Content, Versions, Trash, Restore, Edit, Organize }
+internal enum GatewayRoute { Location, Files, Content, Versions, Trash, Restore, Edit, Organize }
 
 internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inventory, HttpClient api, ICloudStore? store,
     ConnectorCapabilities capabilities = ConnectorCapabilities.None)
@@ -71,10 +71,16 @@ internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inv
             var remaining = ticket.ExpiresAt - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) { http.Response.StatusCode = 403; return; }
             valid.CancelAfter(remaining);
-            if (route is GatewayRoute.Versions or GatewayRoute.Trash or GatewayRoute.Restore or GatewayRoute.Organize && ticket.Scope != "owner")
+            if (route is GatewayRoute.Location or GatewayRoute.Versions or GatewayRoute.Trash or GatewayRoute.Restore or GatewayRoute.Organize && ticket.Scope != "owner")
             { http.Response.StatusCode = 403; return; }
             if (id is not null && (id.Length != 64 || !id.All(char.IsAsciiHexDigit)))
             { http.Response.StatusCode = 404; return; }
+            if (route == GatewayRoute.Location)
+            {
+                var location = await inventory.WebLocationAsync(valid.Token);
+                await http.Response.WriteAsJsonAsync(new { storage = location.Storage, path = location.Path }, valid.Token);
+                return;
+            }
             if (route == GatewayRoute.Edit)
             {
                 if (!_editsEnabled || !GatewayEdit.Permitted(ticket)) { http.Response.StatusCode = 403; return; }

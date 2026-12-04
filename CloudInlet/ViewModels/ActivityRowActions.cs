@@ -21,8 +21,9 @@ public sealed class ActivityRowActions : INotifyPropertyChanged
     public string? OpenFolderPath { get; private set; }
     public Visibility OpenFolderVisibility => OpenFolderPath is not null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CloudVisibility => Target?.CanViewCloud == true ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WebVisibility => Target is null ? Visibility.Collapsed : Visibility.Visible;
     public string OpenFolderToolTip => OpenFolderPath is null ? "Open folder" : "Open folder · " + OpenFolderPath;
-    public string CloudToolTip => "View retained file versions in Backblaze B2";
+    public string CloudToolTip => "View version history";
 
     public void SetTarget(ActivityActionTarget? target, bool presentation = false)
     {

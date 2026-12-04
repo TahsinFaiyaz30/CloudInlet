@@ -116,6 +116,20 @@ public sealed class WebWorkspaceTests
         var passwordUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, false, default);
         Assert.AreEqual(WebOrigin + "/?workspace=" + WorkspaceId + "&location=" + ConnectionId, passwordUrl.AbsoluteUri);
         Assert.AreEqual(requestCount, fixture.Calls.Count);
+        var roots = new[] { new WebFolder(location with { Path = "" }, "", ConnectionId),
+            new WebFolder(location with { Path = "library/team" }, "", PairId) };
+        var item = WebDestination.ForBackup(roots, l => l.AccountId == "account", "scope", "library/team/A + #.pdf", true, false);
+        Assert.AreEqual(PairId, item.ConnectionId);
+        Assert.AreEqual("A + #.pdf", item.Path);
+        var root = WebDestination.ForBackup(roots, _ => true, "scope", "library/team", false, true);
+        Assert.AreEqual(ConnectionId, root.ConnectionId);
+        Assert.AreEqual("", root.Path);
+        var elsewhere = WebDestination.ForBackup(roots, _ => false, "scope", "private/file", true, false);
+        Assert.IsNull(elsewhere.ConnectionId);
+        Assert.AreEqual("scope", elsewhere.Storage);
+        var reveal = await fixture.Store.OpenInBrowserAsync(ConnectionId, false, default, item with { ConnectionId = ConnectionId });
+        Assert.AreEqual(passwordUrl.Query, reveal.Query);
+        Assert.AreEqual("#reveal=A%20%2B%20%23.pdf", reveal.Fragment);
         var pairingUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, true, default);
         Assert.AreEqual(passwordUrl.Query, pairingUrl.Query);
         StringAssert.StartsWith(pairingUrl.Fragment, "#pair=" + PairId + ".");

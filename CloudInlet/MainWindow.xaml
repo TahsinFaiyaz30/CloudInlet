@@ -40,10 +40,16 @@
                                         <FontIcon Glyph="&#xE8B7;" FontSize="15" /><TextBlock Text="Open folder" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="ActivityViewCloud" AutomationProperties.Name="View in cloud" MinHeight="32" Visibility="{Binding Actions.CloudVisibility}"
+                                <Button AutomationProperties.Name="Open in web" MinHeight="32" Visibility="{Binding Actions.WebVisibility}"
+                                        ToolTipService.ToolTip="Show in CloudInlet Web" Click="ActivityOpenWeb_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <FontIcon Glyph="&#xE774;" FontSize="15" /><TextBlock Text="Open in web" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ActivityViewCloud" AutomationProperties.Name="Version history" MinHeight="32" Visibility="{Binding Actions.CloudVisibility}"
                                         ToolTipService.ToolTip="{Binding Actions.CloudToolTip}" Click="ActivityViewCloud_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <FontIcon Glyph="&#xE753;" FontSize="15" /><TextBlock Text="View in cloud" />
+                                        <FontIcon Glyph="&#xE753;" FontSize="15" /><TextBlock Text="Version history" />
                                     </StackPanel>
                                 </Button>
                             </views:ActionWrapPanel>
@@ -338,6 +344,9 @@
                                                 Style="{StaticResource AccentButtonStyle}"
                                                 Click="OpenFolder_Click"
                                                 MinHeight="36" />
+                                            <Button
+                                                x:Name="OpenBackupWebButton" Content="Open in web"
+                                                Click="OpenBackupWeb_Click" MinHeight="36" />
                                             <Button
                                                 x:Name="SyncNowButton"
                                                 Content="Sync now"
@@ -734,6 +743,8 @@
                                                     <views:ActionWrapPanel
                                                         x:Name="FileActions"
                                                         Spacing="8">
+                                                        <Button Content="Show in folder" Click="RevealSelectedFile_Click" />
+                                                        <Button Content="Open in web" Click="SelectedFileWeb_Click" />
                                                         <Button Content="Keep on this device" Click="PinFile_Click" />
                                                         <Button Content="Free up space" Click="FreeSpace_Click" />
                                                         <Button Content="Version history" Click="Versions_Click" />

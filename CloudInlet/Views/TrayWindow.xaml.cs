@@ -233,6 +233,7 @@ public sealed partial class TrayWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TrayOpenFolder, TrayPrimaryLabel.Text);
         QuickSyncNow.IsEnabled = settings.IsConfigured && !_busy;
         QuickOpenFolder.IsEnabled = settings.IsConfigured;
+        TrayOpenWeb.Visibility = settings.IsConfigured || _controller.Web.HasSavedProfile ? Visibility.Visible : Visibility.Collapsed;
         PauseMenu.Visibility = _viewModel.IsTransferPauseActive ? Visibility.Collapsed : Visibility.Visible;
         ResumeMenu.Visibility = _viewModel.IsTransferPauseActive ? Visibility.Visible : Visibility.Collapsed;
         var canPauseTransfers = _viewModel.Preview is null ? _controller.CanPauseTransfers :
@@ -314,14 +315,34 @@ public sealed partial class TrayWindow : Window
 
     private void UpdateScrollRegion()
     {
-        TrayScrollRegion.Visibility = TrayStatusDetail.Visibility == Visibility.Visible || TrayTransferPanel.Visibility == Visibility.Visible ||
-            _viewModel.HasTransferSummary || _viewModel.HasActivity || TrayError.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        TrayPinnedDetail.Visibility = TrayStatusDetail.Visibility == Visibility.Visible || TrayTransferPanel.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
+        TrayScrollRegion.Visibility = _viewModel.HasTransfers || _viewModel.HasQueue || _viewModel.HasActivity || TrayError.IsOpen
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void StatusRow_Entered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
+    {
+        if (!new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+        var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(TrayStatusArtwork);
+        visual.CenterPoint = new System.Numerics.Vector3(16, 16, 0);
+        var pulse = visual.Compositor.CreateVector3KeyFrameAnimation();
+        pulse.InsertKeyFrame(.4f, new System.Numerics.Vector3(1.1f, 1.1f, 1));
+        pulse.InsertKeyFrame(1, System.Numerics.Vector3.One);
+        pulse.Duration = TimeSpan.FromMilliseconds(260);
+        visual.StartAnimation("Scale", pulse);
+    }
+
+    private void StatusRow_Exited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
+    {
+        var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(TrayStatusArtwork);
+        visual.StopAnimation("Scale");
+        visual.Scale = System.Numerics.Vector3.One;
     }
 
     private void UpdateFooterLayout()
     {
         if (_closed || TrayRoot.ActualWidth <= 0) return;
-        var hasActivity = TrayViewActivity.Visibility == Visibility.Visible;
         var availableWidth = TrayRoot.ActualWidth - TrayFooter.Padding.Left - TrayFooter.Padding.Right;
         double NaturalWidth(Button button)
         {
@@ -333,13 +354,22 @@ public sealed partial class TrayWindow : Window
         // Native text scaling and changing captions participate in the actual
         // measure, so large text gets full-width actions without a fixed scale
         // threshold or a change to the user's Windows accessibility setting.
-        _footerStacked = hasActivity && Math.Max(NaturalWidth(TrayOpenFolder), NaturalWidth(TrayViewActivity)) * 2 + 12 > availableWidth;
-        TrayPrimaryColumn.Width = new GridLength(1, GridUnitType.Star);
-        TrayActivityColumn.Width = hasActivity && !_footerStacked ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        TrayFooter.ColumnSpacing = hasActivity && !_footerStacked ? 12 : 0;
-        TrayFooter.RowSpacing = hasActivity && _footerStacked ? 12 : 0;
-        Grid.SetRow(TrayViewActivity, _footerStacked ? 1 : 0);
-        Grid.SetColumn(TrayViewActivity, _footerStacked ? 0 : 1);
+        var buttons = new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity }.Where(b => b.Visibility == Visibility.Visible).ToArray();
+        const double gap = 6;
+        _footerStacked = buttons.Length > 1 && buttons.Max(NaturalWidth) * buttons.Length + gap * (buttons.Length - 1) > availableWidth;
+        TrayFooter.ColumnSpacing = TrayFooter.RowSpacing = gap;
+        var columns = new[] { TrayPrimaryColumn, TrayWebColumn, TrayActivityColumn };
+        var visibleColumns = _footerStacked ? 1 : buttons.Length;
+        for (int index = 0; index < columns.Length; index++)
+            columns[index].Width = index < visibleColumns ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        for (int index = 0; index < buttons.Length; index++)
+        {
+            Grid.SetRow(buttons[index], _footerStacked ? index : 0);
+            Grid.SetColumn(buttons[index], _footerStacked ? 0 : index);
+            Grid.SetColumnSpan(buttons[index], _footerStacked || buttons.Length == 1 ? 3 : index == buttons.Length - 1 ? 3 - index : 1);
+        }
+        TrayFooter.ColumnSpacing = visibleColumns > 1 ? gap : 0;
+        TrayFooter.RowSpacing = _footerStacked ? gap : 0;
     }
 
     private void ResizeToContent()
@@ -434,10 +464,25 @@ public sealed partial class TrayWindow : Window
         {
             var folder = await ActivityRowNavigation.ResolveFolderAsync(target, _controller.Settings);
             if (_closed || !ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings)) return;
-            SystemIntegration.OpenFolder(folder);
+            SystemIntegration.Reveal(folder);
             AppWindow.Hide();
         }
         catch (Exception error) { ShowError(error); }
+    }
+
+    private async void OpenInWeb_Click(object sender, RoutedEventArgs args)
+    {
+        if (_viewModel.Preview is not null || App.MainWindow is not { } main) return;
+        AppWindow.Hide();
+        await main.OpenBackupWebAsync(_controller);
+    }
+
+    private async void ActivityOpenWeb_Click(object sender, RoutedEventArgs args)
+    {
+        if (_viewModel.Preview is not null || App.MainWindow is not { } main ||
+            sender is not FrameworkElement { DataContext: IActivityActionRow row } || row.Actions.Target is not { } item) return;
+        AppWindow.Hide();
+        await main.OpenActivityWebAsync(item);
     }
 
     private async void ActivityViewCloud_Click(object sender, RoutedEventArgs args)
@@ -737,10 +782,10 @@ public sealed partial class TrayWindow : Window
                 TrayActivityLabel.FontSize *= 2;
                 UpdateFooterLayout();
                 TrayRoot.UpdateLayout();
-                if (!_footerStacked || Grid.GetRow(TrayViewActivity) != 1 || Grid.GetColumn(TrayViewActivity) != 0)
+                if (!_footerStacked || Grid.GetRow(TrayViewActivity) != (TrayOpenWeb.Visibility == Visibility.Visible ? 2 : 1) || Grid.GetColumn(TrayViewActivity) != 0)
                     throw new InvalidOperationException("Large tray action text must stack rather than overflow two narrow columns.");
                 AssertFooterWithinViewport();
-                foreach (var button in new[] { TrayOpenFolder, TrayViewActivity })
+                foreach (var button in new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity })
                 {
                     var content = (FrameworkElement)button.Content;
                     if (content.DesiredSize.Width + button.Padding.Left + button.Padding.Right +
@@ -816,13 +861,13 @@ public sealed partial class TrayWindow : Window
                                 ?? throw new InvalidOperationException("A quick-settings menu label was not rendered: " + caption);
                             return label.TransformToVisual(presenter).TransformPoint(new global::Windows.Foundation.Point()).X;
                         }).ToArray();
-                        if (positions.Length != 7 || positions.Max() - positions.Min() > 0.5 ||
+                        if (positions.Length != 8 || positions.Max() - positions.Min() > 0.5 ||
                             MeteredQuickSetting.IsChecked != enabled || BatteryQuickSetting.IsChecked != enabled ||
                             MeteredQuickSetting.Icon is null || BatteryQuickSetting.Icon is null)
                             throw new InvalidOperationException("Quick-settings normal, submenu and toggle labels must share one aligned text column.");
                     });
                 await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-quick-settings-assertions.txt"),
-                    $"PASS {theme} {(enabled ? "checked" : "unchecked")}: seven labels share the same text column; pause options have native network/battery icons and independent checkbox state.{Environment.NewLine}");
+                    $"PASS {theme} {(enabled ? "checked" : "unchecked")}: eight labels share the same text column; pause options have native network/battery icons and independent checkbox state.{Environment.NewLine}");
             }
         }
         finally { _viewModel.SetPreview(priorPreview); Refresh(); }
@@ -889,7 +934,7 @@ public sealed partial class TrayWindow : Window
             gearOrigin.X + QuickSettingsIcon.ActualWidth > gearPresenter.ActualWidth - gearPadding.Right + 0.5 ||
             gearOrigin.Y + QuickSettingsIcon.ActualHeight > gearPresenter.ActualHeight - gearPadding.Bottom + 0.5)
             throw new InvalidOperationException("The quick settings presenter must leave room for every edge of the gear.");
-        if (!hasActivityAction && Math.Abs(TrayOpenFolder.ActualWidth - (TrayRoot.ActualWidth - TrayFooter.Padding.Left - TrayFooter.Padding.Right)) > 1)
+        if (!hasActivityAction && TrayOpenWeb.Visibility == Visibility.Collapsed && Math.Abs(TrayOpenFolder.ActualWidth - (TrayRoot.ActualWidth - TrayFooter.Padding.Left - TrayFooter.Padding.Right)) > 1)
             throw new InvalidOperationException("A quiet tray's primary action must fill its footer without a gap for the hidden action.");
         if (hasHistory && TrayContentScroll.ScrollableHeight <= 0.5 &&
             TrayActivitySection.ContainerFromIndex(_viewModel.RecentActivity.Count - 1) is FrameworkElement lastEntry)
@@ -923,6 +968,11 @@ public sealed partial class TrayWindow : Window
             if ((button.Visibility == Visibility.Visible) != expected)
                 throw new InvalidOperationException("Tray activity actions must match their exact current root and file identity.");
             if (!expected) continue;
+            var leading = FindActivityDescendant<Grid>(container, grid => Equals(grid.Tag, "TrayActivityRow"));
+            if (leading?.Children.FirstOrDefault() is not IconElement icon ||
+                !ReferenceEquals(FluentIconMotion.ActivityCardIcon(leading), icon) ||
+                !ReferenceEquals(FluentIconMotion.ActivityCardIcon(button), icon) || icon.IsHitTestVisible)
+                throw new InvalidOperationException("Hovering anywhere on a tray row must target the same leading icon.");
             var position = button.TransformToVisual(container).TransformPoint(new global::Windows.Foundation.Point());
             if (button.ActualWidth < 32 || button.ActualHeight < 32 || position.X < 0 || position.Y < 0 ||
                 position.X + button.ActualWidth > container.ActualWidth + 1 || position.Y + button.ActualHeight > container.ActualHeight + 1 ||
@@ -933,10 +983,10 @@ public sealed partial class TrayWindow : Window
 
     private void AssertFooterWithinViewport()
     {
-        foreach (var button in new[] { TrayOpenFolder, TrayViewActivity }.Where(button => button.Visibility == Visibility.Visible))
+        foreach (var button in new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity }.Where(button => button.Visibility == Visibility.Visible))
         {
             var origin = button.TransformToVisual(TrayRoot).TransformPoint(new global::Windows.Foundation.Point(0, 0));
-            if (button.ActualHeight < 48 || origin.Y < 0 || origin.Y + button.ActualHeight > TrayRoot.ActualHeight + 1)
+            if (button.ActualHeight < 32 || origin.Y < 0 || origin.Y + button.ActualHeight > TrayRoot.ActualHeight + 1)
                 throw new InvalidOperationException("Tray footer actions must retain their target size and remain inside the window.");
         }
     }
@@ -944,7 +994,7 @@ public sealed partial class TrayWindow : Window
     private async Task CheckPinnedStatusAsync(FrameworkElement bodyItem, string output, string captureName)
     {
         double Top(FrameworkElement element) => element.TransformToVisual(TrayRoot).TransformPoint(new global::Windows.Foundation.Point()).Y;
-        double title = Top(TrayStatusTitle), footer = Top(TrayFooter), body = Top(bodyItem);
+        double title = Top(TrayStatusTitle), details = Top(TrayPinnedDetail), footer = Top(TrayFooter), body = Top(bodyItem);
         if (TrayContentScroll.ScrollableHeight <= 1 || Top(TrayContentScroll) < title + TrayStatusTitle.ActualHeight - 1)
             throw new InvalidOperationException("The transfer and history viewport must start below the fixed status.");
         var start = TrayContentScroll.VerticalOffset;
@@ -953,7 +1003,7 @@ public sealed partial class TrayWindow : Window
         TrayRoot.UpdateLayout();
         var distance = TrayContentScroll.VerticalOffset - start;
         if (Math.Abs(distance) <= 1 || Math.Abs(Top(bodyItem) - body + distance) > 1 ||
-            Math.Abs(Top(TrayStatusTitle) - title) > 0.5 || Math.Abs(Top(TrayFooter) - footer) > 0.5)
+            Math.Abs(Top(TrayStatusTitle) - title) > 0.5 || (TrayPinnedDetail.Visibility == Visibility.Visible && Math.Abs(Top(TrayPinnedDetail) - details) > 0.5) || Math.Abs(Top(TrayFooter) - footer) > 0.5)
             throw new InvalidOperationException("Scrolling must move activity while the status and footer stay in place.");
         await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(output, captureName + ".png"));
         await File.AppendAllTextAsync(Path.Combine(output, "tray-assertions.txt"),

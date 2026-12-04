@@ -149,6 +149,14 @@ try
     { using var response = await Send(path, credential, range, ifMatch); Check((int)response.StatusCode == expected, $"{path} returned {(int)response.StatusCode}, expected {expected}"); }
     var owner = Ticket();
     await Status(401, "/v1/files");
+    await Status(401, "/v1/location");
+    await Status(403, "/v1/location", Ticket("share", ["file"]));
+    using (var locationReply = await Send("/v1/location", owner))
+    {
+        var meta = await locationReply.Content.ReadFromJsonAsync<JsonElement>();
+        Check(locationReply.IsSuccessStatusCode && meta.GetProperty("storage").GetString()?.Length == 64 &&
+            meta.GetProperty("path").ValueKind == JsonValueKind.String, "owner can resolve the configured gateway for a desktop deep link");
+    }
     await Status(403, "/v1/files", Ticket(checkWorkspace: "another-workspace"));
     await Status(403, "/v1/files", Ticket(checkConnection: "another-connection"));
     await Status(403, "/v1/files", Ticket(seconds: -5));

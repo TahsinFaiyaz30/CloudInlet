@@ -29,6 +29,8 @@ internal static class FluentIconMotion
     {
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
         {
+            if (current is Grid { Tag: "TrayActivityRow" } row && row.Children.FirstOrDefault() is IconElement leading)
+                return leading;
             if (current is Border { Tag: "ActivityCard", Child: Grid grid } && grid.Children.Count > 0 &&
                 grid.Children[0] is Border { Child: IconElement icon }) return icon;
             if (current is ItemsControl or NavigationViewItem) break;
