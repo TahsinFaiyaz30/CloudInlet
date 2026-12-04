@@ -20,6 +20,10 @@
           ]
         },
         {
+          "text": "Large owner libraries can finish loading across several short requests. The gateway shares one metadata scan between browser polls and checks authorization again before returning the files.",
+          "commits": ["d439a882e89eba44b0bc0f1d848fac434775f7fd"]
+        },
+        {
           "text": "Open your backup from Mini CloudInlet, or open an activity item's original folder on the web. CloudInlet uses the account, container and folder scope to find the location.",
           "commits": [
             "6884ff58f1423ff38f92f95347b8a6302abf7dc7",
@@ -87,7 +91,7 @@
   "validation": {
     "items": [
       "The Windows Release build completed with zero warnings and errors. All 1,361 non-live desktop tests passed, including sharing previously unuploaded files, repairing a missing cloud copy and password-protected link encryption. Release automation passed 153 assertions.",
-      "The isolated HTTPS gateway passed 63 assertions. Dark and light Windows previews checked tray layout and hover behavior. Browser verification covered active-owner navigation, a different active account, password-protected file sharing, an encrypted archive on a phone and revocation. Live connector mutation and Windows Share sheet selection were outside these automated checks."
+      "The isolated HTTPS gateway passed 65 assertions, including revocation during a library listing. Dark and light Windows previews checked tray layout and hover behavior. Browser verification covered active-owner navigation, a different active account, password-protected file sharing, an encrypted archive on a phone and revocation. Live connector mutation and Windows Share sheet selection were outside these automated checks."
     ],
     "links": [
       {
