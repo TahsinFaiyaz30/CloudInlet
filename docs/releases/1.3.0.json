@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "version": "1.3.0",
+  "previousTag": "v1.2.12",
+  "summary": "Open your backup in CloudInlet Web and share verified cloud files or folders directly from Windows.",
+  "categories": [
+    {
+      "title": "CloudInlet Web",
+      "items": [
+        {
+          "text": "Set up a web workspace in Cloud services. Choose single-use browser pairing or enable a username and password. Manage and revoke browser access from the desktop app.",
+          "commits": [
+            "6884ff58f1423ff38f92f95347b8a6302abf7dc7"
+          ]
+        },
+        {
+          "text": "Publish a folder with temporary, version-specific read permissions. Direct access works while the PC is off until those permissions expire. An always-on connector gateway can serve a live folder, byte ranges and the recovery or file-management operations its connector supports.",
+          "commits": [
+            "6884ff58f1423ff38f92f95347b8a6302abf7dc7"
+          ]
+        },
+        {
+          "text": "Open your backup from Mini CloudInlet, or open an activity item's original folder on the web. CloudInlet uses the account, container and folder scope to find the location.",
+          "commits": [
+            "6884ff58f1423ff38f92f95347b8a6302abf7dc7",
+            "255a45fd0b3e993c2410b8f8a1945070f1121e7a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Sharing from File Explorer",
+      "items": [
+        {
+          "text": "Share files and folders through the Windows Share sheet in the Store package or the Explorer commands in the desktop installers. Choose an audience, link duration, a sharing password and download visibility in a native dialog. Compatible gateways can also offer text editing.",
+          "commits": [
+            "2902c72263a3668a9e5ece5a1a59e5057811164b"
+          ]
+        },
+        {
+          "text": "Share a pending file in place. For an item outside the chosen backup, CloudInlet copies it into Shared files, runs the configured backup and checks the cloud versions before issuing a link. The original stays where you selected it.",
+          "commits": [
+            "2902c72263a3668a9e5ece5a1a59e5057811164b"
+          ]
+        },
+        {
+          "text": "Explorer links carry encrypted original-location information for the owner. The active owner's web account opens the file or folder in My files. Other accounts use the recipient permissions.",
+          "commits": [
+            "2902c72263a3668a9e5ece5a1a59e5057811164b"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Mini CloudInlet and navigation",
+      "items": [
+        {
+          "text": "Keep scan details and overall progress visible while scrolling through activity. Hover anywhere on an activity row to animate its leading icon. The footer fits Open folder, Open in web and Activity into compact controls.",
+          "commits": [
+            "255a45fd0b3e993c2410b8f8a1945070f1121e7a"
+          ]
+        },
+        {
+          "text": "Reveal an activity file in its local Explorer folder or select the same file on the web. The desktop file tools retain access to version history.",
+          "commits": [
+            "255a45fd0b3e993c2410b8f8a1945070f1121e7a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Storage connectors",
+      "items": [
+        {
+          "text": "The connector SDK adds optional contracts for temporary file permissions, conditional text edits and file organization. The Backblaze B2 and OneDrive updates provide version-aware reads. OneDrive also supports reviewed copy and move operations within a drive.",
+          "commits": [
+            "6884ff58f1423ff38f92f95347b8a6302abf7dc7"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet and install the compatible connector through Cloud services. Enter the HTTPS address of your CloudInlet Web deployment during desktop setup.",
+    "Use the updated gateway for Explorer links to gateway-backed locations. Keep that gateway online for remote access. Direct provider permissions can expire sooner than the requested link duration."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build completed with zero warnings and errors. All 1,361 non-live desktop tests passed, including sharing previously unuploaded files, repairing a missing cloud copy and password-protected link encryption. Release automation passed 153 assertions.",
+      "The isolated HTTPS gateway passed 63 assertions. Dark and light Windows previews checked tray layout and hover behavior. Browser verification covered active-owner navigation, a different active account, password-protected file sharing, an encrypted archive on a phone and revocation. Live connector mutation and Windows Share sheet selection were outside these automated checks."
+    ],
+    "links": [
+      {
+        "label": "Windows sharing and sync verification",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/2902c72263a3668a9e5ece5a1a59e5057811164b/CloudInlet.Tests/SyncEngineTests.cs"
+      },
+      {
+        "label": "Gateway verification",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/tree/2902c72263a3668a9e5ece5a1a59e5057811164b/tools/CloudInlet.WebGateway/Verification"
+      }
+    ]
+  },
+  "storeStatus": "Microsoft manages certification and rollout of this version through the Store."
+}
