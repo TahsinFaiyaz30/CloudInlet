@@ -17,7 +17,9 @@ The central directory lists the current version and SDK compatibility of each pr
 
 ### CloudInlet Web
 
-Open **Cloud services → Set up CloudInlet Web** and enter your deployment's HTTPS address. Pair your browser, then choose the cloud folder you want to open. You can authorize another device with a one-use link or switch the workspace to password sign-in. Share links open in a recipient's browser and can have an expiry.
+Open **Cloud services → Set up CloudInlet Web** and enter your deployment's HTTPS address. Pair your browser, then choose the cloud folder you want to open. You can authorize another device with a one-use link or switch the workspace to password sign-in. Share links can expire, require a separate password, or be limited to invited email addresses when the deployment has email delivery. The active owner's browser opens the original file or folder in My files.
+
+The Store install appears in the Windows Share sheet. With the EXE or MSI install, select **Show more options → Share with CloudInlet**, or use **Send to → CloudInlet** for several files and folders. All distributions also offer **Share files** and **Share a folder** under CloudInlet Web in the app. Choose a backup, set link permissions and select **Create link**. Items outside the chosen backup are copied to its **Shared files** folder. CloudInlet verifies the cloud copies before enabling **Copy link**.
 
 The Windows app can publish version-specific, temporary file permissions from a compatible connector. Those versions stay available while the PC is off until the permissions expire. For a live folder or a connector that keeps its credentials on the owner's machine, run a gateway on a separate always-on host. File contents travel directly between the browser and the storage or gateway. [Gateway setup and supported operations](tools/CloudInlet.WebGateway/README.md) · [Connector development](docs/CONNECTORS.md)
 

@@ -81,9 +81,9 @@ public sealed class TransferJobEngine : IAsyncDisposable
         }
     }
 
-    public bool BeginBackupPass(string jobId)
+    public bool BeginBackupPass(string jobId, IReadOnlyList<string>? reviewedPaths = null)
     {
-        lock (_gate) return !_running.ContainsKey(jobId) && _journal.BeginBackupPass(jobId);
+        lock (_gate) return !_running.ContainsKey(jobId) && _journal.BeginBackupPass(jobId, reviewedPaths);
     }
 
     public void WaitForConnectors(string jobId)

@@ -66,10 +66,19 @@ Source: "{#MetadataFile}"; DestDir: "{app}"; DestName: "distribution.json"; Flag
 Source: "{#HelperFile}"; DestDir: "{tmp}"; Flags: dontcopy
 
 [Icons]
+Name: "{usersendto}\{#ProductName}"; Filename: "{app}\CloudInlet.exe"; Parameters: "--share"; WorkingDir: "{app}"
 Name: "{userprograms}\{#ProductName}"; Filename: "{app}\CloudInlet.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\CloudInlet.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\*\shell\{#StartupName}.Share"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Share with {#ProductName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\{#StartupName}.Share"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\CloudInlet.exe"
+Root: HKCU; Subkey: "Software\Classes\*\shell\{#StartupName}.Share"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKCU; Subkey: "Software\Classes\*\shell\{#StartupName}.Share\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CloudInlet.exe"" --share ""%1"""
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#StartupName}.Share"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Share with {#ProductName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#StartupName}.Share"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\CloudInlet.exe"
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#StartupName}.Share"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\{#StartupName}.Share\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CloudInlet.exe"" --share ""%1"""
 ; Existing registrations retain their identity; fresh installations use CloudInlet.
 Root: HKCU; Subkey: "{code:DistributionKey}"; ValueType: string; ValueName: "InstallDirectory"; ValueData: "{app}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "{code:DistributionKey}"; ValueType: string; ValueName: "Version"; ValueData: "{#AppVersion}"

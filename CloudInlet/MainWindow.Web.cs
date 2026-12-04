@@ -8,6 +8,28 @@ namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
+    internal async Task ShowExplorerShareAsync(string[] paths)
+    {
+        if (_closed) return;
+        ShowWindow();
+        try
+        {
+            await InitialNavigationReady;
+            if (_controller.Web.Load() is not { SetupComplete: true })
+            {
+                using var setup = new WebWorkspaceDialog(_controller, PickerOwner, ConnectorToken)
+                    { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
+                await ShowModalAsync(setup);
+                if (_closed || _controller.Web.Load() is not { SetupComplete: true }) return;
+            }
+            using var share = new ExplorerShareDialog(_controller, paths, ConnectorToken)
+                { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
+            await ShowModalAsync(share);
+        }
+        catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
+        catch (Exception error) { if (!_closed) ShowWarning("Share with CloudInlet", error.GetBaseException().Message); }
+    }
+
     internal async Task OpenBackupWebAsync(ClientController profile, ActivityActionTarget? item = null)
     {
         if (_closed || _viewModel.Preview is not null) return;
@@ -80,6 +102,7 @@ public sealed partial class MainWindow
             using var dialog = new WebWorkspaceDialog(_controller, PickerOwner, ConnectorToken)
                 { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
             await ShowModalAsync(dialog);
+            if (dialog.ShareSelection is { } selection) await ShowExplorerShareAsync(selection);
         }
         catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
         catch (Exception error) { if (!_closed) ShowWarning("CloudInlet Web", error.GetBaseException().Message); }

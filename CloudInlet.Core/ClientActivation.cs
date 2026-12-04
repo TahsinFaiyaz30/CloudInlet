@@ -36,12 +36,12 @@ public static class ClientActivation
     }
 
     public static bool IsSupportedCommand(string? command) => command is "show" or "launch" or "quit" or "tray" ||
-        NotificationCommandCodec.TryDecode(command, out _);
+        NotificationCommandCodec.TryDecode(command, out _) || ExplorerShareSelection.TryDecode(command, out _);
 
     /// <summary>Byte-mode pipes can split a write. Read to EOF with a strict limit instead of acting on a prefix.</summary>
     public static async Task<string?> ReadCommandAsync(Stream stream, CancellationToken cancellationToken = default)
     {
-        var bytes = new byte[NotificationCommandCodec.MaximumLength + 1];
+        var bytes = new byte[ExplorerShareSelection.MaxCommandBytes + 1];
         var length = 0;
         while (length < bytes.Length)
         {

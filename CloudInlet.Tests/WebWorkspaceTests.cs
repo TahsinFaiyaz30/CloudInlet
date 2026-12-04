@@ -27,6 +27,28 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task NativeProtectedLinkSealsItsProviderPermissionAndOriginalLocationForTheRightReaders()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        const string password = "fixture sharing password";
+        var result = await fixture.Store.CreateShareAsync("Sample", new(1, true, false, [], password),
+            [new("item", "file.txt", 3, "v1", false, expiry, "https://storage.example.invalid/read-only", expiry)],
+            null, [], expiry, [new("Folder/file.txt", false, "file.txt")], "Backup", null, null, default);
+        var request = fixture.Calls.Last(); Assert.AreEqual("/api/shares", request.Path);
+        StringAssert.StartsWith(result.Link.Fragment, "#locked=");
+        Assert.IsFalse(request.Body.Contains(password) || request.Body.Contains("storage.example") || request.Body.Contains("Folder/file"));
+        var secret = Decode(result.Link.Fragment.Split('.')[1]);
+        var key = WebWorkspace.SharingKey(password, secret);
+        Assert.AreNotEqual(B64(WebWorkspace.Derive("CloudInlet share v1\n"u8, secret)), Read(request.Body, "proof"));
+        Assert.AreEqual(B64(WebWorkspace.Derive("CloudInlet share v1\n"u8, key)), Read(request.Body, "proof"));
+        StringAssert.Contains(Open(key, Read(request.Body, "box")), "storage.example");
+        var vault = WebWorkspace.Derive("CloudInlet library v1\n"u8, fixture.Store.Load()!.OwnerKey);
+        StringAssert.Contains(Open(vault, Read(request.Body, "ownerBox")), "Folder/file.txt");
+    }
+
+    [TestMethod]
     public void RequiresAnOriginAndAllowsHttpOnlyForLoopback()
     {
         foreach (var invalid in new[] { "http://library.example.invalid", WebOrigin + "/path", WebOrigin + "?q=1", WebOrigin + "#secret",
@@ -211,6 +233,7 @@ public sealed class WebWorkspaceTests
             if (path == "/api/access-mode" && request.Method == HttpMethod.Put) _mode = "pairing";
             object response = path switch
             {
+                "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
                 "/api/account" or "/api/access-mode" => new { mode = _mode, username = _mode == "password" ? "reader_1" : null },

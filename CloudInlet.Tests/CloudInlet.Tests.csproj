@@ -33,6 +33,7 @@
     <Compile Include="../CloudInlet/Application/ClientController.CloudPurge.cs" Link="Application/ClientController.CloudPurge.cs" />
     <Compile Include="../CloudInlet/Application/ClientController.Web.cs" Link="Application/ClientController.Web.cs" />
     <Compile Include="../CloudInlet/Application/WebWorkspace.cs" Link="Application/WebWorkspace.cs" />
+    <Compile Include="../CloudInlet/Application/WebWorkspace.Sharing.cs" Link="Application/WebWorkspace.Sharing.cs" />
     <Compile Include="../CloudInlet/Application/ClientController.Disconnect.cs" Link="Application/ClientController.Disconnect.cs" />
     <Compile Include="../CloudInlet/Application/CloudImportJournal.cs" Link="Application/CloudImportJournal.cs" />
     <Compile Include="../CloudInlet/Application/ClientStorage.cs" Link="Application/ClientStorage.cs" />

@@ -1,0 +1,159 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CloudInlet.Core.Transfers;
+
+namespace CloudInlet.Application;
+
+internal sealed record ShareOptions(int Days, bool Download, bool Edit, string[] Emails, string Password);
+internal sealed record GatewayShare(string ConnectionId, string Origin, string Prefix, bool CanEdit);
+internal sealed record NativeTarget(string Path, bool Directory, string? Alias = null);
+internal sealed record ShareResult(Uri Link, DateTimeOffset Expires);
+
+internal sealed partial class WebWorkspace
+{
+    private static readonly HttpClient GatewayHttp = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = TimeSpan.FromSeconds(46), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
+    private sealed record GatewayRegistration(string Id, string Box);
+    private sealed record GatewayList(GatewayRegistration[] Connections);
+    private sealed record GatewayBox(string Mode, string Gateway);
+    private sealed record Lease(string Ticket);
+    private sealed record Scope(string Storage, string Path, bool CanEdit);
+    private sealed record GatewayFile(string Id, string Path, bool Directory, long Size, string? SourceVersion);
+    private sealed record GatewayCaps(bool Edit);
+    private sealed record GatewayFiles(GatewayFile[] Entries, GatewayCaps? Capabilities);
+    private sealed record Health(bool EmailInvites);
+
+    internal async Task<bool> EmailInvitesAsync(CancellationToken ct)
+    {
+        using var response = await http.GetAsync(ReadyProfile().ApiOrigin + "/api/health", ct);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Health>(cancellationToken: ct))?.EmailInvites == true;
+    }
+
+    private async Task<string> GatewayTicket(WebProfile profile, string connection, CancellationToken ct)
+    {
+        using var request = Authorized(profile, HttpMethod.Post, "/api/tickets");
+        request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, connectionId = connection });
+        using var reply = await http.SendAsync(request, ct);
+        reply.EnsureSuccessStatusCode();
+        var lease = await reply.Content.ReadFromJsonAsync<Lease>(cancellationToken: ct);
+        if (lease?.Ticket is not { Length: 43 } ticket || !ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new InvalidDataException("Invalid connector session.");
+        return ticket;
+    }
+
+    private static async Task<T> GatewayRead<T>(string origin, string path, string ticket, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, origin + path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+        using var response = await GatewayHttp.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct) ?? throw new IOException("Invalid gateway response.");
+    }
+
+    private static byte[] Unseal(byte[] key, string box)
+    {
+        var buffer = Convert.FromBase64String(box.Replace('-', '+').Replace('_', '/').PadRight((box.Length + 3) / 4 * 4, '='));
+        if (buffer.Length < 28) throw new InvalidDataException("Invalid encrypted connector.");
+        var plain = new byte[buffer.Length - 28];
+        using var cipher = new AesGcm(key, 16);
+        cipher.Decrypt(buffer.AsSpan(0, 12), buffer.AsSpan(12, plain.Length), buffer.AsSpan(12 + plain.Length), plain, "CloudInlet vault v1"u8);
+        return plain;
+    }
+
+    internal async Task<GatewayShare?> FindShareGatewayAsync(string storage, IReadOnlyList<string> paths, CancellationToken ct)
+    {
+        var profile = ReadyProfile();
+        using var request = Authorized(profile, HttpMethod.Get, "/api/gateway-connections?workspaceId=" + profile.WorkspaceId);
+        using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        var list = await response.Content.ReadFromJsonAsync<GatewayList>(cancellationToken: ct);
+        var vault = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
+        try
+        {
+            GatewayShare? closest = null;
+            foreach (var registration in list?.Connections ?? [])
+            {
+                ct.ThrowIfCancellationRequested();
+                var decrypted = Unseal(vault, registration.Box);
+                string origin;
+                try { origin = Origin(JsonSerializer.Deserialize<GatewayBox>(decrypted, Json)?.Gateway ?? ""); }
+                finally { CryptographicOperations.ZeroMemory(decrypted); }
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(TimeSpan.FromSeconds(6));
+                try
+                {
+                    var lease = await GatewayTicket(profile, registration.Id, limit.Token);
+                    var scope = await GatewayRead<Scope>(origin, "/v1/location", lease, limit.Token);
+                    if (scope.Storage == storage && paths.All(p => scope.Path == "" || p == scope.Path || p.StartsWith(scope.Path + "/", StringComparison.Ordinal)) &&
+                        (closest is null || closest.Prefix.Length < scope.Path.Length))
+                        closest = new(registration.Id, origin, scope.Path, scope.CanEdit);
+                }
+                catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or OperationCanceledException) { }
+            }
+            return closest;
+        }
+        finally { CryptographicOperations.ZeroMemory(vault); }
+    }
+
+    internal async Task<(string[] Selection, bool CanEdit)> ReviewGatewayAsync(GatewayShare route, string prefix,
+        IReadOnlyList<string> selected, IReadOnlyList<TransferEntry> reviewed, CancellationToken ct)
+    {
+        var ticket = await GatewayTicket(ReadyProfile(), route.ConnectionId, ct);
+        var listing = await GatewayRead<GatewayFiles>(route.Origin, "/v1/files", ticket, ct);
+        string Relative(string path) => string.Join("/", new[] { prefix.Trim('/'), path }.Where(p => p.Length != 0))[route.Prefix.Length..].Trim('/');
+        var byPath = listing.Entries.ToDictionary(x => x.Path, StringComparer.Ordinal);
+        foreach (var entry in reviewed)
+            if (!byPath.TryGetValue(Relative(entry.RelativePath), out var listed) || listed.Directory != entry.IsFolder ||
+                !entry.IsFolder && (listed.Size != entry.Size || listed.SourceVersion != entry.Version))
+                throw new IOException("The gateway has not confirmed every selected cloud version. Refresh its connector and try again.");
+        var roots = selected.Select(Relative).ToHashSet(StringComparer.Ordinal);
+        var ids = listing.Entries.Where(x => roots.Contains(x.Path) || roots.Contains("") && !x.Path.Contains('/')).Select(x => x.Id).ToArray();
+        if (ids.Length == 0 || ids.Length > 5000) throw new IOException("Choose a nonempty gateway selection of up to 5,000 items.");
+        return (ids, listing.Capabilities?.Edit == true);
+    }
+
+    internal static byte[] SharingKey(string password, byte[] linkKey)
+    {
+        if (password.Length == 0) return linkKey.ToArray();
+        if (password.Length is < 12 or > 1024) throw new ArgumentException("Use a sharing password of 12–1,024 characters.");
+        var input = Encoding.UTF8.GetBytes(password);
+        byte[] salt = [.. "CloudInlet share password v1\n"u8, .. linkKey];
+        try { return Rfc2898DeriveBytes.Pbkdf2(input, salt, 600_000, HashAlgorithmName.SHA256, 32); }
+        finally { CryptographicOperations.ZeroMemory(input); }
+    }
+
+    internal async Task<ShareResult> CreateShareAsync(string name, ShareOptions options, IReadOnlyList<WebFile> entries,
+        GatewayShare? gateway, string[] selection, DateTimeOffset expiry, IReadOnlyList<NativeTarget> targets, string libraryName,
+        string? preferred, IReadOnlyList<NativeTarget>? preferredTargets, CancellationToken ct)
+    {
+        var profile = ReadyProfile();
+        var secret = RandomNumberGenerator.GetBytes(32);
+        var key = await Task.Run(() => SharingKey(options.Password, secret), ct);
+        var vault = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
+        var plain = JsonSerializer.SerializeToUtf8Bytes(new { name, mode = gateway is null ? "direct" : "gateway", gateway = gateway?.Origin, entries, expiresAt = expiry }, Json);
+        var owner = JsonSerializer.SerializeToUtf8Bytes(new { name, key = Base64Url(secret), locked = options.Password.Length > 0, targets, native = gateway is null,
+            contentKey = gateway is null && options.Password.Length > 0 ? Base64Url(key) : null, libraryName, preferred, preferredTargets }, Json);
+        try
+        {
+            using var request = Authorized(profile, HttpMethod.Post, "/api/shares");
+            var permissions = new List<string> { "view" };
+            if (options.Download) permissions.Add("download");
+            if (options.Edit) permissions.Add("edit");
+            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, connectionId = gateway?.ConnectionId,
+                proof = Base64Url(Derive("CloudInlet share v1\n"u8, key)), box = Seal(key, plain), ownerBox = Seal(vault, owner),
+                selection, permissions, emails = options.Emails, expiresAt = expiry });
+            var id = await SendForIdAsync(request, ct);
+            return new(new Uri(profile.WebOrigin + (options.Password.Length == 0 ? "/#share=" : "/#locked=") + id + "." + Base64Url(secret)), expiry);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(secret); CryptographicOperations.ZeroMemory(vault);
+            CryptographicOperations.ZeroMemory(plain); CryptographicOperations.ZeroMemory(owner);
+        }
+    }
+}

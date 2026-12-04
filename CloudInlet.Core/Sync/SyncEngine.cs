@@ -6,7 +6,7 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Core.Sync;
 
 /// <summary>Reconciles complete local and remote snapshots against a durable last-synced baseline.</summary>
-public sealed class SyncEngine : IAsyncDisposable
+public sealed partial class SyncEngine : IAsyncDisposable
 {
     private readonly ICloudStore _cloud;
     private readonly IPlaceholderService _placeholders;

@@ -19,6 +19,7 @@ internal sealed class WebWorkspaceDialog : ContentDialog, IDisposable
     private WebAccessMode _access = new("pairing", null);
     private Func<Task>? _saveAccess;
     private bool _busy, _closed;
+    internal string[]? ShareSelection { get; private set; }
 
     internal WebWorkspaceDialog(ClientController controller, nint owner, CancellationToken token)
     {
@@ -79,6 +80,16 @@ internal sealed class WebWorkspaceDialog : ContentDialog, IDisposable
                 throw new IOException("Windows could not copy the pairing link. Try again.");
             _status.Message = "Pairing link copied. Open it on your device within five minutes.";
             _status.Severity = InfoBarSeverity.Success; _status.IsOpen = true;
+        });
+        AddButton("Share files…", async () =>
+        {
+            var files = await Windows.DesktopPickers.PickFilesAsync(_owner, "Share files", cancellationToken: _lifetime.Token);
+            if (files.Count > 0) { ShareSelection = files.ToArray(); Hide(); }
+        });
+        AddButton("Share a folder…", async () =>
+        {
+            var folder = await Windows.DesktopPickers.PickFolderAsync(_owner, "Share folder", _lifetime.Token);
+            if (folder is not null) { ShareSelection = [folder]; Hide(); }
         });
         AddButton("Manage devices", Devices);
         AddButton("Add a cloud folder", () => { PickFolder(); return Task.CompletedTask; });

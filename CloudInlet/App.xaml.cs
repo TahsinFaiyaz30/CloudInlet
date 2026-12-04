@@ -221,6 +221,19 @@ public partial class App : Microsoft.UI.Xaml.Application
             Environment.ExitCode = ClientActivation.ExitCode(await ClientActivation.SendAsync(_pipeName, "quit"));
             Exit(); return;
         }
+        string? shareCommand = null;
+        global::Windows.ApplicationModel.DataTransfer.ShareTarget.ShareOperation? shareOperation = null;
+        if (!(isSmoke || isLive))
+        {
+            try { (shareCommand, shareOperation) = await ReadShareActivationAsync(commandLine); }
+            catch (Exception error)
+            {
+                _startupIssue = new StartupIssueWindow();
+                try { await _startupIssue.ShowErrorAsync(error); }
+                finally { Exit(); }
+                return;
+            }
+        }
         _singleInstance = new Mutex(true, @"Local\CloudBay.Client." + sid + isolationSuffix, out var first);
         if (!first)
         {
@@ -238,8 +251,13 @@ public partial class App : Microsoft.UI.Xaml.Application
                 if (_notifications is not null) await _notifications.DisposeAsync();
                 Exit(); return;
             }
-            var activation = ClientLaunchPolicy.SecondaryCommand(commandLine);
-            Environment.ExitCode = ClientActivation.ExitCode(await ClientActivation.SendAsync(_pipeName, activation));
+            var activation = shareCommand ?? ClientLaunchPolicy.SecondaryCommand(commandLine);
+            Environment.ExitCode = ClientActivation.ExitCode(await ClientActivation.SendAsync(_pipeName, activation, timeout: TimeSpan.FromSeconds(15)));
+            if (shareOperation is not null)
+            {
+                if (Environment.ExitCode == 0) shareOperation.ReportCompleted();
+                else shareOperation.ReportError("Restart CloudInlet and try sharing again.");
+            }
             Exit(); return;
         }
         try
@@ -322,6 +340,11 @@ public partial class App : Microsoft.UI.Xaml.Application
             _startupStage = "Start client controller";
             await clientStartup;
             _startupCompleted = true;
+            if (ExplorerShareSelection.TryDecode(shareCommand, out var sharedPaths))
+            {
+                _ = MainWindow.ShowExplorerShareAsync(sharedPaths);
+                shareOperation?.ReportCompleted();
+            }
             if (activityPreview)
             {
                 _startupStage = "Open Activity preview";
@@ -559,6 +582,8 @@ public partial class App : Microsoft.UI.Xaml.Application
                     {
                         if (ShouldShowLaunchWindow(Array.Empty<string>(), isSecondaryLaunch: true)) MainWindow.ShowWindow();
                     });
+                else if (ExplorerShareSelection.TryDecode(command, out var sharedPaths))
+                    MainWindow?.DispatcherQueue.TryEnqueue(() => _ = MainWindow.ShowExplorerShareAsync(sharedPaths));
                 else if (command == "show")
                     MainWindow?.DispatcherQueue.TryEnqueue(() => MainWindow.ShowWindow());
                 else if (command == "quit")

@@ -34,7 +34,7 @@ internal sealed record WebDevice(string Id, string Name, JsonElement Created, [p
 internal sealed record WebFile(string Id, string Path, long Size, string Version, bool Directory, DateTimeOffset Modified,
     string? Url, DateTimeOffset? ExpiresAt);
 
-internal sealed class WebWorkspace(string directory, HttpClient http)
+internal sealed partial class WebWorkspace(string directory, HttpClient http)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };

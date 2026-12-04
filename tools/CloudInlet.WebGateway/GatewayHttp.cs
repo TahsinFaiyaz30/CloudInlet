@@ -78,7 +78,7 @@ internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inv
             if (route == GatewayRoute.Location)
             {
                 var location = await inventory.WebLocationAsync(valid.Token);
-                await http.Response.WriteAsJsonAsync(new { storage = location.Storage, path = location.Path }, valid.Token);
+                await http.Response.WriteAsJsonAsync(new { storage = location.Storage, path = location.Path, canEdit = _editsEnabled }, valid.Token);
                 return;
             }
             if (route == GatewayRoute.Edit)
@@ -122,7 +122,7 @@ internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inv
                 if (ticket.Scope == "owner")
                 {
                     var organizer = _organizeEnabled ? endpoint as IWebOrganizeEndpoint : null;
-                    await http.Response.WriteAsJsonAsync(new { name = settings.Location.DisplayName, entries,
+                    await http.Response.WriteAsJsonAsync(new { name = settings.Location.DisplayName, entries = visible.Select(v => new { v.Web.Id, v.Web.Path, v.Web.Size, v.Web.Version, v.Web.Directory, v.Web.Modified, v.Web.Mime, sourceVersion = v.Source?.Version }),
                         capabilities = _recovery.Capabilities(fixedPrefix) with {
                             Edit = edit, Copy = organizer?.CanWebCopy == true, Move = organizer?.CanWebMove == true } }, valid.Token);
                 }

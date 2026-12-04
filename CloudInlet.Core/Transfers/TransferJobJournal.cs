@@ -106,7 +106,7 @@ public sealed class TransferJobJournal : IDisposable
         }
     }
 
-    internal bool BeginBackupPass(string jobId)
+    internal bool BeginBackupPass(string jobId, IReadOnlyList<string>? reviewedPaths = null)
     {
         lock (_gate)
         {
@@ -123,6 +123,14 @@ public sealed class TransferJobJournal : IDisposable
                 """, ("$id", jobId), ("$complete", (int)TransferItemState.Completed), ("$ready", (int)TransferJobState.Discovering));
             reset.Transaction = transaction;
             reset.ExecuteNonQuery();
+            // An explicitly shared file may have been removed in the cloud since the last backup.
+            foreach (var relative in reviewedPaths ?? [])
+            {
+                using var recheck = Command("DELETE FROM backup_baseline WHERE job_id=$id AND (path=$path OR substr(path,1,length($path)+1)=$path || '/')",
+                    ("$id", jobId), ("$path", PathRules.ValidateRelative(relative)));
+                recheck.Transaction = transaction;
+                recheck.ExecuteNonQuery();
+            }
             transaction.Commit();
             return true;
         }

@@ -151,6 +151,9 @@ $registryExclusionsXml
   <Extensions><desktop:Extension Category="windows.startupTask" Executable="CloudInlet.exe" EntryPoint="Windows.FullTrustApplication">
    <desktop:StartupTask TaskId="CloudBayStartup" Enabled="false" DisplayName="CloudInlet" />
   </desktop:Extension>
+  <uap:Extension Category="windows.shareTarget">
+   <uap:ShareTarget><uap:SupportedFileTypes><uap:SupportsAnyFileType /></uap:SupportedFileTypes><uap:DataFormat>StorageItems</uap:DataFormat></uap:ShareTarget>
+  </uap:Extension>
   <desktop3:Extension Category="windows.cloudFiles">
    <desktop3:CloudFiles IconResource="Assets\CloudInlet-32.png" />
   </desktop3:Extension>

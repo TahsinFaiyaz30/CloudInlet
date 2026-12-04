@@ -11,6 +11,26 @@ namespace CloudInlet.Tests;
 public sealed class SyncEngineTests
 {
     [TestMethod]
+    public async Task ExplicitFolderShareUploadsPendingFilesAndRepairsARemotelyMissingLocalCopy()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        Directory.CreateDirectory(h.Path("Shared/Empty"));
+        File.WriteAllText(h.Path("Shared/new.txt"), "private fixture");
+        File.WriteAllText(h.Path("outside.txt"), "another item");
+        var progress = new Progress<string>();
+        var items = await h.Engine.PrepareShareAsync([h.Path("Shared")], progress, default);
+        CollectionAssert.AreEquivalent(new[] { "Shared", "Shared/new.txt", "Shared/Empty" }, items.Select(i => i.RelativePath).ToArray());
+        Assert.AreEqual("private fixture", h.Store.Text("CloudInlet/Shared/new.txt"));
+        var uploads = h.Store.Uploads;
+        await h.Engine.PrepareShareAsync([h.Path("Shared/new.txt")], progress, default);
+        Assert.AreEqual(uploads, h.Store.Uploads, "An existing verified file should not upload again.");
+        h.Store.Remove("CloudInlet/Shared/new.txt");
+        await h.Engine.PrepareShareAsync([h.Path("Shared/new.txt")], progress, default);
+        Assert.AreEqual("private fixture", File.ReadAllText(h.Path("Shared/new.txt")));
+        Assert.AreEqual("private fixture", h.Store.Text("CloudInlet/Shared/new.txt"));
+    }
+
+    [TestMethod]
     public async Task MissingRegistrationRestoresAbsentFilesWithoutSendingCloudDeletions()
     {
         await using var h = new Harness();

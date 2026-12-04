@@ -148,11 +148,23 @@ $wxs = Join-Path $stagingRoot 'CloudInlet.wxs'
         <RegistryValue Root="HKCU" Key="$(Xml $registry)" Name="InstallDirectory" Value="[INSTALLDIR]" Type="string" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="$(Xml $registry)" Name="Version" Value="$Version" Type="string" />
         <RegistryValue Root="HKCU" Key="$(Xml $registry)" Name="BuildFlavor" Value="$Configuration" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\$startupName.Share" Name="MUIVerb" Value="Share with $(Xml $productName)" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\$startupName.Share" Name="Icon" Value="[INSTALLDIR]CloudInlet.exe" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\$startupName.Share" Name="MultiSelectModel" Value="Single" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\$startupName.Share\command" Value="&quot;[INSTALLDIR]CloudInlet.exe&quot; --share &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\$startupName.Share" Name="MUIVerb" Value="Share with $(Xml $productName)" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\$startupName.Share" Name="Icon" Value="[INSTALLDIR]CloudInlet.exe" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\$startupName.Share" Name="MultiSelectModel" Value="Single" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\$startupName.Share\command" Value="&quot;[INSTALLDIR]CloudInlet.exe&quot; --share &quot;%1&quot;" Type="string" />
       </Component>
       <Component Id="StartupComponent" Guid="$(Stable-Guid "$Configuration|Msi|$Version|cloudinlet-startup")" Bitness="always64">
         <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="$startupName" Value="&quot;[INSTALLDIR]CloudInlet.exe&quot; --background" Type="string" KeyPath="yes" />
       </Component>
     </Directory></Directory></StandardDirectory>
+    <StandardDirectory Id="SendToFolder"><Component Id="ExplorerShareShortcut" Guid="$(Stable-Guid "$Configuration|Msi|explorer-share")" Bitness="always64">
+      <Shortcut Id="CloudInletSendTo" Name="$(Xml $productName)" Target="[INSTALLDIR]CloudInlet.exe" Arguments="--share" WorkingDirectory="INSTALLDIR" Icon="CloudInletIcon" />
+      <RegistryValue Root="HKCU" Key="$(Xml $registry)" Name="ExplorerShareShortcut" Value="1" Type="integer" KeyPath="yes" />
+    </Component></StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"><Component Id="StartMenuShortcut" Guid="$(Stable-Guid "$Configuration|Msi|$Version|startmenu")" Bitness="always64">
       <Shortcut Id="CloudInletStartMenu" Name="$(Xml $productName)" Target="[INSTALLDIR]CloudInlet.exe" WorkingDirectory="INSTALLDIR" Icon="CloudInletIcon" />
       <RegistryValue Root="HKCU" Key="$(Xml $registry)" Name="StartMenuShortcut" Value="1" Type="integer" KeyPath="yes" />
@@ -163,7 +175,7 @@ $wxs = Join-Path $stagingRoot 'CloudInlet.wxs'
     </Component></StandardDirectory>
     <Feature Id="Main" Title="$(Xml $productName)" Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLDIR">
       $componentRefs
-      <ComponentRef Id="DistributionMetadata" /><ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DistributionMetadata" /><ComponentRef Id="StartMenuShortcut" /><ComponentRef Id="ExplorerShareShortcut" />
       <Feature Id="Startup" Title="Start with Windows" Description="Start CloudInlet in the background when you sign in." Level="1"><ComponentRef Id="StartupComponent" /></Feature>
       <Feature Id="DesktopShortcut" Title="Desktop shortcut" Description="Create a CloudInlet shortcut on the desktop." Level="2"><ComponentRef Id="DesktopShortcutComponent" /></Feature>
     </Feature>
