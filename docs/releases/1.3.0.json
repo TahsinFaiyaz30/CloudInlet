@@ -36,9 +36,10 @@
       "title": "Sharing from File Explorer",
       "items": [
         {
-          "text": "Share files and folders through the Windows Share sheet in the Store package or the Explorer commands in the desktop installers. Choose an audience, link duration, a sharing password and download visibility in a native dialog. Compatible gateways can also offer text editing.",
+          "text": "Share files and folders through the Windows Share sheet in the Store package or the Explorer commands in the desktop installers. Choose an audience, link duration, a sharing password and download visibility in a native dialog that fits its controls to the window. Compatible gateways can also offer text editing.",
           "commits": [
-            "2902c72263a3668a9e5ece5a1a59e5057811164b"
+            "2902c72263a3668a9e5ece5a1a59e5057811164b",
+            "5d4fe52d40d2f10d91f0ab3a770c3f6381bd5d1e"
           ]
         },
         {
@@ -91,7 +92,7 @@
   "validation": {
     "items": [
       "The Windows Release build completed with zero warnings and errors. All 1,361 non-live desktop tests passed, including sharing previously unuploaded files, repairing a missing cloud copy and password-protected link encryption. Release automation passed 153 assertions.",
-      "The isolated HTTPS gateway passed 65 assertions, including revocation during a library listing. Dark and light Windows previews checked tray layout and hover behavior. Browser verification covered active-owner navigation, a different active account, password-protected file sharing, an encrypted archive on a phone and revocation. Live connector mutation and Windows Share sheet selection were outside these automated checks."
+      "The isolated HTTPS gateway passed 65 assertions, including revocation during a library listing. Dark and light Windows previews checked tray behavior and the native sharing dialog for a file and folder selection. Browser verification covered active-owner navigation, a different active account, password-protected file sharing, an encrypted archive on a phone and revocation. Live connector mutation and Windows Share sheet selection were outside these automated checks."
     ],
     "links": [
       {
