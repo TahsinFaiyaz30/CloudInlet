@@ -66,7 +66,7 @@ try
                     try { await next(); }
                     catch (Exception) { GatewayHttp.Fail(context, 503); }
                 });
-                var gateway = new GatewayHttp(settings, new(settings, connection), api, connection as ICloudStore, capabilities);
+                var gateway = new GatewayHttp(settings, new(settings, connection), api, connection as ICloudStore, capabilities, app.Lifetime.ApplicationStopping);
                 app.MapGet("/v1/location", (HttpContext http) => gateway.Handle(http, GatewayRoute.Location));
                 app.MapGet("/v1/files", (HttpContext http) => gateway.Handle(http, GatewayRoute.Files));
                 app.MapMethods("/v1/content/{id}", ["GET", "HEAD"], (HttpContext http, string id) => gateway.Handle(http, GatewayRoute.Content, id));

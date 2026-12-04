@@ -13,7 +13,7 @@ internal sealed record GatewayTicket(string WorkspaceId, string ConnectionId, st
 internal enum GatewayRoute { Location, Files, Content, Versions, Trash, Restore, Edit, Organize }
 
 internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inventory, HttpClient api, ICloudStore? store,
-    ConnectorCapabilities capabilities = ConnectorCapabilities.None)
+    ConnectorCapabilities capabilities = ConnectorCapabilities.None, CancellationToken stopping = default)
 {
     private readonly SemaphoreSlim _requests = new(settings.MaxConcurrentRequests);
     private readonly GatewayRecovery _recovery = new(settings, inventory, store);
@@ -113,7 +113,17 @@ internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inv
             }
             var exactFileRead = route == GatewayRoute.Content && id is not null &&
                 (ticket.Scope == "owner" || ticket.Selection.Contains(id, StringComparer.Ordinal));
-            var (endpoint, items, fixedPrefix) = await inventory.ReadAsync(exactFileRead, valid.Token);
+            var polling = route == GatewayRoute.Files && ticket.Scope == "owner" && http.Request.Query["wait"] == "async";
+            var listing = polling ? inventory.OwnerListing(stopping) : inventory.ReadAsync(exactFileRead, valid.Token);
+            if (polling && !listing.IsCompleted && await Task.WhenAny(listing, Task.Delay(TimeSpan.FromSeconds(2), valid.Token)) != listing)
+            {
+                valid.Token.ThrowIfCancellationRequested();
+                http.Response.StatusCode = 202;
+                http.Response.Headers.RetryAfter = "2";
+                return;
+            }
+            var (endpoint, items, fixedPrefix) = await listing.WaitAsync(valid.Token);
+            if (route == GatewayRoute.Files && await Inspect(http, authorization, valid.Token) is null) return;
             var visible = GatewayInventory.Visible(items, ticket, fixedPrefix);
             if (route == GatewayRoute.Files)
             {

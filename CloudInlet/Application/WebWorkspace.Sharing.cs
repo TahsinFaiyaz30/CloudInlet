@@ -103,8 +103,21 @@ internal sealed partial class WebWorkspace
     internal async Task<(string[] Selection, bool CanEdit)> ReviewGatewayAsync(GatewayShare route, string prefix,
         IReadOnlyList<string> selected, IReadOnlyList<TransferEntry> reviewed, CancellationToken ct)
     {
-        var ticket = await GatewayTicket(ReadyProfile(), route.ConnectionId, ct);
-        var listing = await GatewayRead<GatewayFiles>(route.Origin, "/v1/files", ticket, ct);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromMinutes(5));
+        var profile = ReadyProfile();
+        GatewayFiles listing;
+        while (true)
+        {
+            var ticket = await GatewayTicket(profile, route.ConnectionId, budget.Token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, route.Origin + "/v1/files?wait=async");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+            using var response = await GatewayHttp.SendAsync(request, budget.Token);
+            if (response.StatusCode == System.Net.HttpStatusCode.Accepted) { await Task.Delay(2000, budget.Token); continue; }
+            response.EnsureSuccessStatusCode();
+            listing = await response.Content.ReadFromJsonAsync<GatewayFiles>(cancellationToken: budget.Token) ?? throw new IOException("Invalid gateway response.");
+            break;
+        }
         string Relative(string path) => string.Join("/", new[] { prefix.Trim('/'), path }.Where(p => p.Length != 0))[route.Prefix.Length..].Trim('/');
         var byPath = listing.Entries.ToDictionary(x => x.Path, StringComparer.Ordinal);
         foreach (var entry in reviewed)

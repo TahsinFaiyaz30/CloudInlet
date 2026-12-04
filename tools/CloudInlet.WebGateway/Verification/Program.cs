@@ -161,6 +161,10 @@ try
     await Status(403, "/v1/files", Ticket(checkConnection: "another-connection"));
     await Status(403, "/v1/files", Ticket(seconds: -5));
     await Status(403, "/v1/files", Ticket(permissions: []));
+    await Status(200, "/v1/files?wait=async", owner);
+    var revokedWhileListing = Ticket();
+    lock (tokens) revokeAfterInspection.Add(revokedWhileListing);
+    await Status(403, "/v1/files?wait=async", revokedWhileListing);
     using var listed = await Send("/v1/files", owner);
     Check(listed.IsSuccessStatusCode, "owner metadata");
     Check(listed.Headers.GetValues("Access-Control-Allow-Origin").Single() == options.WebOrigin, "exact browser CORS origin");

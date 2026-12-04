@@ -20,6 +20,9 @@ internal sealed class GatewayInventory
     private sealed record Snapshot(long Completed, long Generation, bool FixedPrefix, ITransferEndpoint Endpoint, GatewayItem[] Items);
     private long _generation;
     private Snapshot? _latest;
+    private readonly object _ownerGate = new();
+    private Task<(ITransferEndpoint Endpoint, GatewayItem[] Items, bool FixedPrefix)>? _ownerListing;
+    private long _ownerGeneration, _ownerFinished;
     public GatewayInventory(GatewaySettings settings, IConnectorSession session)
         => (_settings, _session) = (settings, session);
 
@@ -114,7 +117,28 @@ internal sealed class GatewayInventory
         return (location, fixedPrefix);
     }
 
-    public async Task<(ITransferEndpoint Endpoint, GatewayItem[] Items, bool FixedPrefix)> ReadAsync(bool exactFileRead, CancellationToken ct)
+    // A large owner listing survives short HTTP requests. Concurrent browser polls share one bounded metadata scan.
+    public Task<(ITransferEndpoint Endpoint, GatewayItem[] Items, bool FixedPrefix)> OwnerListing(CancellationToken stopping)
+    {
+        lock (_ownerGate)
+        {
+            var generation = Volatile.Read(ref _generation);
+            if (_ownerGeneration == generation && _ownerListing is { } existing &&
+                (!existing.IsCompleted || Stopwatch.GetElapsedTime(Volatile.Read(ref _ownerFinished)) < TimeSpan.FromSeconds(5)))
+                return existing;
+            _ownerGeneration = generation;
+            return _ownerListing = Load();
+        }
+        async Task<(ITransferEndpoint Endpoint, GatewayItem[] Items, bool FixedPrefix)> Load()
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            budget.CancelAfter(TimeSpan.FromMinutes(4));
+            try { return await ReadAsync(false, budget.Token, TimeSpan.FromMinutes(4)).ConfigureAwait(false); }
+            finally { Volatile.Write(ref _ownerFinished, Stopwatch.GetTimestamp()); }
+        }
+    }
+
+    public async Task<(ITransferEndpoint Endpoint, GatewayItem[] Items, bool FixedPrefix)> ReadAsync(bool exactFileRead, CancellationToken ct, TimeSpan? budget = null)
     {
         var requested = Stopwatch.GetTimestamp();
         await _discoveryGate.WaitAsync(ct);
@@ -125,10 +149,10 @@ internal sealed class GatewayInventory
             // immutable file. Movable folder membership is rediscovered for a folder share.
             var generation = Volatile.Read(ref _generation);
             if (_latest is { } previous && previous.Generation == generation && (previous.Completed >= requested || exactFileRead && previous.FixedPrefix &&
-                Stopwatch.GetElapsedTime(previous.Completed) < TimeSpan.FromSeconds(15)))
+                Stopwatch.GetElapsedTime(previous.Completed) < TimeSpan.FromSeconds(90)))
                 return (previous.Endpoint, previous.Items, previous.FixedPrefix);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(40));
+            timeout.CancelAfter(budget ?? TimeSpan.FromSeconds(100));
             ct = timeout.Token;
             var (location, fixedPrefix) = await ResolveScope(ct);
             var endpoint = _session.OpenEndpoint(location);
