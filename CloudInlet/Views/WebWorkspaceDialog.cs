@@ -29,7 +29,7 @@ internal sealed class WebWorkspaceDialog : ContentDialog, IDisposable
         var panel = new StackPanel { Spacing = 12 };
         _interaction.Content = _body;
         panel.Children.Add(_interaction); panel.Children.Add(_status);
-        Content = SourceImportDialog.ScrollContent(panel, 620, 680);
+        Content = SourceImportDialog.ScrollContent(panel, 620);
         PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true;

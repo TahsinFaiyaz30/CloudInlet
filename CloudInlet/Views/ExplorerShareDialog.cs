@@ -52,7 +52,7 @@ internal sealed class ExplorerShareDialog : ContentDialog, IDisposable
         _body.Children.Add(SourceImportDialog.Text("People who can preview a file can save its contents. Direct file permissions may expire before the selected date."));
         _controls.Content = _body;
         var panel = new StackPanel { Spacing = 10 }; panel.Children.Add(_controls); panel.Children.Add(_progress); panel.Children.Add(_status);
-        Content = SourceImportDialog.ScrollContent(panel, 480, 560);
+        Content = SourceImportDialog.ScrollContent(panel, 480);
         _destination.SelectionChanged += async (_, _) => await RefreshDestination();
         Loaded += async (_, _) =>
         {
