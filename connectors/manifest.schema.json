@@ -16,7 +16,7 @@
     "assembly": { "$ref": "#/$defs/dll" },
     "entryPoint": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Full name of a public concrete type with a public parameterless constructor." },
     "kind": { "enum": ["provider", "component"], "default": "provider" },
-    "capabilities": { "type": "string", "pattern": "^(None|(?:Browse|Read|Write|DeleteExactVersion|Verify|ResumableUpload|ServerCopy|FolderBackup|ObjectKeys|HierarchicalFolders|Checksums|AccountSetup)(?:, (?:Browse|Read|Write|DeleteExactVersion|Verify|ResumableUpload|ServerCopy|FolderBackup|ObjectKeys|HierarchicalFolders|Checksums|AccountSetup))*)$" },
+    "capabilities": { "type": "string", "pattern": "^(None|(?:Browse|Read|Write|DeleteExactVersion|Verify|ResumableUpload|ServerCopy|FolderBackup|ObjectKeys|HierarchicalFolders|Checksums|AccountSetup|Purge|WebReadGrant|WebConditionalEdit|WebOrganize)(?:, (?:Browse|Read|Write|DeleteExactVersion|Verify|ResumableUpload|ServerCopy|FolderBackup|ObjectKeys|HierarchicalFolders|Checksums|AccountSetup|Purge|WebReadGrant|WebConditionalEdit|WebOrganize))*)$" },
     "dependencies": {
       "type": "array", "maxItems": 32,
       "items": {

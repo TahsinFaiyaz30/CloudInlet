@@ -3,7 +3,7 @@ using CloudInlet.Core.B2;
 namespace CloudInlet.Core.Transfers;
 
 /// <summary>B2 Native API adapter. All file payloads remain in bounded RAM and HTTPS streams.</summary>
-public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint, CloudInlet.Connectors.IConnectorVersionPurgeEndpoint
+public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint, CloudInlet.Connectors.IConnectorVersionPurgeEndpoint, CloudInlet.Connectors.IWebReadGrantEndpoint
 {
     private readonly B2CloudStore _store;
     private readonly string _prefix;
@@ -12,6 +12,17 @@ public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderClean
     private readonly Dictionary<string, CloudObject> _discovered = new(StringComparer.Ordinal);
     private readonly Queue<string> _discoveryOrder = new();
     public TransferLocation Location { get; }
+    private string? _webBucketName;
+
+    public async Task<CloudInlet.Connectors.WebReadGrant> CreateReadGrantAsync(TransferEntry reviewed, DateTimeOffset requestedExpiry, CancellationToken token)
+    {
+        if (reviewed.IsFolder) throw new ArgumentException("Select a B2 file version.");
+        await OpenSource(reviewed).ValidateAsync(token).ConfigureAwait(false);
+        _webBucketName ??= (await _store.ListBucketsAsync(token).ConfigureAwait(false))
+            .SingleOrDefault(bucket => bucket.Id == Location.ContainerId)?.Name
+            ?? throw new UnauthorizedAccessException("The selected B2 bucket is unavailable.");
+        return _store.CreateWebReadGrant(Location.ContainerId, _webBucketName, ToObject(reviewed), requestedExpiry);
+    }
 
     public B2TransferEndpoint(B2CloudStore store, TransferLocation location)
     {

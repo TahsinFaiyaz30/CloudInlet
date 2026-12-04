@@ -121,7 +121,7 @@ public sealed partial class MainWindow
         (ConnectorCapabilities.ServerCopy, "Server-side copy"), (ConnectorCapabilities.FolderBackup, "Folder backup"),
         (ConnectorCapabilities.ObjectKeys, "Object keys"), (ConnectorCapabilities.HierarchicalFolders, "Folder hierarchy"),
         (ConnectorCapabilities.Checksums, "Checksums"), (ConnectorCapabilities.AccountSetup, "Connect accounts"),
-        (ConnectorCapabilities.Purge, "Purge reviewed cloud files")
+        (ConnectorCapabilities.Purge, "Purge reviewed cloud files"), (ConnectorCapabilities.WebReadGrant, "Direct web access")
     ];
 
     private async void RefreshCatalog_Click(object sender, RoutedEventArgs args) =>

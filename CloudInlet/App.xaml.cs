@@ -359,7 +359,8 @@ public partial class App : Microsoft.UI.Xaml.Application
             File.Delete(failurePath);
             try
             {
-                if (commandLine.Contains("--ui-smoke-connectors")) await MainWindow.RunConnectorUiValidationAsync(output);
+                if (commandLine.Contains("--ui-smoke-web")) await MainWindow.RunWebWorkspaceUiValidationAsync(output);
+                else if (commandLine.Contains("--ui-smoke-connectors")) await MainWindow.RunConnectorUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-updates")) await MainWindow.RunUpdateOnlyUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-layout"))
                 {
@@ -388,6 +389,7 @@ public partial class App : Microsoft.UI.Xaml.Application
     private static string LiveStateDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "CloudBay", "UiLive", "Client");
     private static string UiSmokeOutput => Path.Combine(Environment.CurrentDirectory, "artifacts",
+        Environment.GetCommandLineArgs().Contains("--ui-smoke-web") ? "ui-smoke-web" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-connectors") ? "ui-smoke-connectors" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-updates") ? "ui-smoke-updates" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-tray") ? "ui-smoke-tray" : "ui-smoke");

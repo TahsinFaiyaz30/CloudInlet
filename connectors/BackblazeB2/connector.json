@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "sdk": {
-    "min": "1.2.0",
+    "min": "1.3.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -17,11 +17,11 @@
   ],
   "assembly": "CloudInlet.Connectors.BackblazeB2.dll",
   "entryPoint": "CloudInlet.Core.B2.B2Connector",
-  "capabilities": "Browse, Read, Write, DeleteExactVersion, Verify, ResumableUpload, ServerCopy, FolderBackup, ObjectKeys, Checksums, AccountSetup, Purge",
+  "capabilities": "Browse, Read, Write, DeleteExactVersion, Verify, ResumableUpload, ServerCopy, FolderBackup, ObjectKeys, Checksums, AccountSetup, Purge, WebReadGrant",
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Recovers stalled PC uploads by checking B2 version history before sending the file again. Reuses confirmed uploads after a lost response and verifies that deleted files and folders have left the current B2 listing.",
+  "releaseNotes": "Provides temporary read access to selected immutable file versions for CloudInlet Web.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

@@ -9,7 +9,7 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Core.OneDrive;
 
 /// <summary>Replayable Graph source/destination adapter. Only metadata, sessions and receipts are durable.</summary>
-public sealed class OneDriveTransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint
+public sealed partial class OneDriveTransferEndpoint : ITransferEndpoint, ITransferFolderCleanup, CloudInlet.Connectors.IConnectorPurgeEndpoint, CloudInlet.Connectors.IWebReadGrantEndpoint, CloudInlet.Connectors.IWebOrganizeEndpoint
 {
     public const int FragmentBytes = 5 * 1024 * 1024; // 16 * 320 KiB; below Graph's 60 MiB fragment maximum.
     public const int SmallFileBytes = 1024 * 1024;
@@ -86,6 +86,9 @@ public sealed class OneDriveTransferEndpoint : ITransferEndpoint, ITransferFolde
     }
 
     public ITransferSourceFile OpenSource(TransferEntry entry) => new OneDriveSource(_client, Location.ContainerId, entry);
+
+    public Task<CloudInlet.Connectors.WebReadGrant> CreateReadGrantAsync(TransferEntry reviewed, DateTimeOffset requestedExpiry, CancellationToken token) =>
+        _client.CreateWebReadGrantAsync(Location.ContainerId, ToItem(reviewed), requestedExpiry, token);
 
     public async Task<TransferReceipt?> ReconcileAsync(TransferUploadRequest request, ITransferSourceFile source,
         TransferCheckpoint? checkpoint, CancellationToken cancellationToken = default)

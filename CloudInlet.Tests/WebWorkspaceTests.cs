@@ -1,0 +1,214 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CloudInlet.Application;
+using CloudInlet.Core.Transfers;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace CloudInlet.Tests;
+
+[TestClass]
+public sealed class WebWorkspaceTests
+{
+    private const string WebOrigin = "https://library.example.invalid";
+    private const string WorkspaceId = "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww";
+    private const string ConnectionId = "cccccccccccccccccccccccccccccccc";
+    private const string PairId = "pppppppppppppppppppppppppppppppp";
+
+    [TestMethod]
+    public void OwnerAndBrowserKeysMatchOtherImplementations()
+    {
+        var owner = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        Assert.AreEqual("4cjOZxA0ff2AruETrsr-TMQyfY64Ofcn4cNiEh4jsg4", WebWorkspace.Proof(owner));
+        Assert.AreEqual("XUKaEsaUlnISIXUW68iR6Go-KQf99jBlXo-iHvoN8Kk", B64(WebWorkspace.Derive("CloudInlet library v1\n"u8, owner)));
+        Assert.AreEqual("065jik_2wiz0-BJyLbG-7bDVaup_-1XFHT-EmttiE_s", B64(WebWorkspace.Derive("CloudInlet pair v1\n"u8, owner)));
+    }
+
+    [TestMethod]
+    public void RequiresAnOriginAndAllowsHttpOnlyForLoopback()
+    {
+        foreach (var invalid in new[] { "http://library.example.invalid", WebOrigin + "/path", WebOrigin + "?q=1", WebOrigin + "#secret",
+                     "https://account:password@example.invalid", "file:///test", "javascript:alert(1)" })
+            Assert.ThrowsException<ArgumentException>(() => WebWorkspace.Origin(invalid));
+        Assert.AreEqual("http://127.0.0.1:4173", WebWorkspace.Origin("http://127.0.0.1:4173/"));
+        Assert.AreEqual(WebOrigin, WebWorkspace.Origin(WebOrigin + "/"));
+    }
+
+    [TestMethod]
+    public async Task InterruptedEnrollmentReusesDpapiOwnerAndRefusesOriginChange()
+    {
+        using var fixture = new WorkspaceFixture { LosePathOnce = "/api/workspaces" };
+        await Assert.ThrowsExceptionAsync<HttpRequestException>(() => fixture.Enroll());
+        var pending = fixture.Store.Load()!;
+        Assert.IsNull(pending.WorkspaceId);
+        var restored = new WebWorkspace(fixture.DirectoryPath, fixture.Client);
+        var enrolled = await restored.EnrollAsync(WebOrigin, "", default);
+        Assert.AreEqual(WorkspaceId, enrolled.WorkspaceId);
+        Assert.IsFalse(enrolled.SetupComplete);
+        CollectionAssert.AreEqual(pending.OwnerKey, enrolled.OwnerKey);
+        var requests = fixture.Calls;
+        Assert.AreEqual(2, requests.Count);
+        var proof = Read(requests[0].Body, "proof");
+        Assert.AreEqual(WebWorkspace.Proof(enrolled.OwnerKey), proof);
+        Assert.AreEqual(proof, Read(requests[1].Body, "proof"));
+        foreach (var savedFile in Directory.EnumerateFiles(fixture.DirectoryPath))
+        {
+            var disk = File.ReadAllBytes(savedFile);
+            Assert.AreEqual(-1, disk.AsSpan().IndexOf(enrolled.OwnerKey));
+            Assert.AreEqual(-1, disk.AsSpan().IndexOf(Encoding.UTF8.GetBytes(WebOrigin)));
+        }
+        await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => restored.EnrollAsync("https://other.example.invalid", "", default));
+        Assert.AreEqual(2, requests.Count);
+    }
+
+    [TestMethod]
+    public async Task PairingAndPasswordWrapOnlyTheLibraryKey()
+    {
+        using var fixture = new WorkspaceFixture();
+        var profile = await fixture.Enroll();
+        var vault = WebWorkspace.Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
+        var link = await fixture.Store.CreatePairingAsync(default);
+        Assert.AreEqual(WebOrigin + "/", link.GetLeftPart(UriPartial.Path));
+        var fragment = link.Fragment.Split('.');
+        Assert.AreEqual("#pair=" + PairId, fragment[0]);
+        var pairKey = Decode(fragment[1]);
+        Assert.AreEqual(32, pairKey.Length);
+        var pair = fixture.Calls.Last();
+        Assert.AreEqual("/api/pairings", pair.Path);
+        Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), pair.Bearer);
+        Assert.AreEqual(B64(WebWorkspace.Derive("CloudInlet pair v1\n"u8, pairKey)), Read(pair.Body, "proof"));
+        Assert.AreEqual(B64(vault), Read(Open(pairKey, Read(pair.Body, "box")), "key"));
+        Assert.IsFalse(pair.Body.Contains(B64(profile.OwnerKey), StringComparison.Ordinal));
+        Assert.IsFalse(pair.Body.Contains(fragment[1], StringComparison.Ordinal));
+        Assert.AreNotEqual(link.AbsoluteUri, (await fixture.Store.CreatePairingAsync(default)).AbsoluteUri);
+
+        const string password = "an isolated test passphrase";
+        await fixture.Store.SetAccessModeAsync(" Reader_1 ", password, default);
+        var account = fixture.Calls.Last();
+        Assert.AreEqual("/api/account", account.Path);
+        Assert.AreEqual("reader_1", Read(account.Body, "username"));
+        Assert.IsFalse(account.Body.Contains(password, StringComparison.Ordinal));
+        var salt = Decode(Read(account.Body, "salt"));
+        Assert.AreEqual(16, salt.Length);
+        var derived = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, 600_000, HashAlgorithmName.SHA256, 64);
+        Assert.AreEqual(B64(derived[..32]), Read(account.Body, "loginProof"));
+        Assert.AreEqual(B64(vault), Read(Open(derived[32..], Read(account.Body, "box")), "key"));
+        Assert.AreEqual("password", (await fixture.Store.AccessModeAsync(default)).Mode);
+        Assert.IsTrue(fixture.Store.Load()!.SetupComplete);
+        foreach (var savedFile in Directory.EnumerateFiles(fixture.DirectoryPath))
+            Assert.AreEqual(-1, File.ReadAllBytes(savedFile).AsSpan().IndexOf(Encoding.UTF8.GetBytes(password)));
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        Assert.AreEqual("PUT", fixture.Calls.Last().Method);
+        Assert.AreEqual("pairing", (await fixture.Store.AccessModeAsync(default)).Mode);
+    }
+
+    [TestMethod]
+    public async Task OpensOnlyAPublishedFolderAndKeepsThePairingSecretInTheFragment()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.OpenInBrowserAsync(ConnectionId, true, default));
+        var location = new TransferLocation("fixture", "account", "bucket", "folder", "library", "My library");
+        await fixture.Store.PublishAsync(location, [], default);
+        var requestCount = fixture.Calls.Count;
+        var passwordUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, false, default);
+        Assert.AreEqual(WebOrigin + "/?workspace=" + WorkspaceId + "&location=" + ConnectionId, passwordUrl.AbsoluteUri);
+        Assert.AreEqual(requestCount, fixture.Calls.Count);
+        var pairingUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, true, default);
+        Assert.AreEqual(passwordUrl.Query, pairingUrl.Query);
+        StringAssert.StartsWith(pairingUrl.Fragment, "#pair=" + PairId + ".");
+        await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.OpenInBrowserAsync("bad&location=other", true, default));
+    }
+
+    [TestMethod]
+    public async Task RecoveredConnectionUpdatesTheOriginalWithFreshEncryptedGrants()
+    {
+        using var fixture = new WorkspaceFixture { LosePathOnce = "/api/connections" };
+        var profile = await fixture.Enroll();
+        var folder = new TransferLocation("mock", "test-account", "container", "folder", "nested", "Folder");
+        var file = new WebFile("file", "private.txt", 8, "v1", false, DateTimeOffset.UtcNow,
+            "https://objects.example.invalid/private.txt?read=first", DateTimeOffset.UtcNow.AddHours(1));
+        await Assert.ThrowsExceptionAsync<HttpRequestException>(() => fixture.Store.PublishAsync(folder, [file], default));
+        Assert.IsNull(fixture.Store.Load()!.Folders.Single().ConnectionId);
+        var refreshed = file with { Version = "v2", Url = "https://objects.example.invalid/private.txt?read=second" };
+        await fixture.Store.PublishAsync(folder, [refreshed], default);
+        var calls = fixture.Calls.Skip(1).ToList();
+        CollectionAssert.AreEqual(new[] { "POST", "POST", "PUT" }, calls.Select(c => c.Method).ToArray());
+        Assert.AreEqual(calls[0].Idempotency, calls[1].Idempotency);
+        Assert.AreEqual(32, calls[0].Idempotency!.Length);
+        Assert.AreEqual("/api/connections/" + ConnectionId, calls[2].Path);
+        Assert.IsTrue(calls.All(c => c.Bearer == WebWorkspace.Proof(profile.OwnerKey)));
+        Assert.IsTrue(calls.All(c => !c.Body.Contains("private.txt", StringComparison.Ordinal)));
+        var box = Read(calls[2].Body, "box");
+        var vault = WebWorkspace.Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
+        using var catalog = JsonDocument.Parse(Open(vault, box));
+        Assert.AreEqual("nested", catalog.RootElement.GetProperty("name").GetString());
+        Assert.AreEqual(refreshed.Url, catalog.RootElement.GetProperty("entries")[0].GetProperty("url").GetString());
+        Assert.AreEqual(ConnectionId, fixture.Store.Load()!.Folders.Single().ConnectionId);
+        await fixture.Store.PublishAsync(folder, [], default);
+        var refresh = fixture.Calls.Last();
+        Assert.AreEqual("PUT", refresh.Method);
+        using var empty = JsonDocument.Parse(Open(vault, Read(refresh.Body, "box")));
+        Assert.AreEqual(0, empty.RootElement.GetProperty("entries").GetArrayLength());
+        Assert.IsFalse(empty.RootElement.TryGetProperty("expiresAt", out _));
+    }
+
+    private static string B64(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('/', '_').Replace('+', '-');
+    private static byte[] Decode(string value) => Convert.FromBase64String(value.Replace('_', '/').Replace('-', '+').PadRight((value.Length + 3) / 4 * 4, '='));
+    private static string Open(byte[] key, string box)
+    {
+        var sealedBytes = Decode(box);
+        var result = new byte[sealedBytes.Length - 28];
+        using var aes = new AesGcm(key, 16);
+        aes.Decrypt(sealedBytes.AsSpan(0, 12), sealedBytes.AsSpan(12, result.Length), sealedBytes.AsSpan(12 + result.Length), result, "CloudInlet vault v1"u8);
+        return Encoding.UTF8.GetString(result);
+    }
+    private static string Read(string json, string property)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.GetProperty(property).GetString()!;
+    }
+
+    private sealed record Request(string Method, string Path, string Body, string? Bearer, string? Idempotency);
+    private sealed class WorkspaceFixture : HttpMessageHandler
+    {
+        public readonly string DirectoryPath = Directory.CreateTempSubdirectory("CloudInlet-Web-Test-").FullName;
+        public readonly List<Request> Calls = [];
+        public readonly HttpClient Client;
+        public readonly WebWorkspace Store;
+        public string? LosePathOnce;
+        private string _mode = "pairing";
+        public WorkspaceFixture()
+        {
+            Client = new(this, disposeHandler: false);
+            Store = new(DirectoryPath, Client);
+        }
+        public Task<WebProfile> Enroll() => Store.EnrollAsync(WebOrigin, "", default);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            Calls.Add(new(request.Method.Method, path, body, request.Headers.Authorization?.Parameter,
+                request.Headers.TryGetValues("Idempotency-Key", out var values) ? values.Single() : null));
+            if (LosePathOnce == path) { LosePathOnce = null; throw new HttpRequestException("Lost test acknowledgement."); }
+            if (path == "/api/account") _mode = "password";
+            if (path == "/api/access-mode" && request.Method == HttpMethod.Put) _mode = "pairing";
+            object response = path switch
+            {
+                "/api/workspaces" => new { id = WorkspaceId },
+                "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
+                "/api/account" or "/api/access-mode" => new { mode = _mode, username = _mode == "password" ? "reader_1" : null },
+                "/api/connections" or "/api/connections/" + ConnectionId => new { id = ConnectionId },
+                _ => throw new InvalidOperationException("Unexpected test request.")
+            };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(response, response.GetType()) };
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { Client.Dispose(); Directory.Delete(DirectoryPath, recursive: true); }
+            base.Dispose(disposing);
+        }
+    }
+}

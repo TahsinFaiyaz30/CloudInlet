@@ -83,7 +83,7 @@ public sealed class CapabilityNames : JsonConverter<ConnectorCapabilities>
 
 public static class ConnectorFormat
 {
-    public const string SdkVersion = "1.2.0";
+    public const string SdkVersion = "1.3.0";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false, Converters = { new JsonStringEnumConverter() }

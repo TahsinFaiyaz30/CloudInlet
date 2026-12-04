@@ -1118,6 +1118,25 @@ public sealed class B2TransferEndpointTests
     }
 
     [TestMethod]
+    public async Task WebReadGrantSignsOnlyTheNamedImmutableB2Object()
+    {
+        using var server = new Server();
+        server.Seed("exact-version", "bucket", "dest/report +1.txt", 42, null);
+        using var store = await ConnectAsync(server);
+        var endpoint = new B2TransferEndpoint(store, Location);
+        var selected = (await endpoint.DiscoverAsync()).Entries.Single();
+        var grant = await endpoint.CreateReadGrantAsync(selected, DateTimeOffset.UtcNow.AddDays(12), default);
+        Assert.AreEqual("s3.us-west-001.backblazeb2.com", grant.Url.Host);
+        Assert.AreEqual("/bucket/dest/report%20%2B1.txt", grant.Url.AbsolutePath);
+        StringAssert.Contains(grant.Url.Query, "versionId=exact-version");
+        StringAssert.Contains(grant.Url.Query, "X-Amz-Expires=604800");
+        StringAssert.Contains(grant.Url.Query, "X-Amz-Signature=");
+        Assert.IsFalse(grant.Url.AbsoluteUri.Contains("test-secret"));
+        Assert.IsFalse(grant.Url.AbsoluteUri.Contains("account-token"));
+        Assert.AreEqual("exact-version", grant.Version);
+    }
+
+    [TestMethod]
     public async Task RestrictedFilenamePrefixAtBucketRootPreservesCompleteRelativeNames()
     {
         using var server = new Server();
@@ -1364,7 +1383,7 @@ public sealed class B2TransferEndpointTests
                 Interlocked.Increment(ref AuthorizationCalls);
                 var keyId = Encoding.UTF8.GetString(Convert.FromBase64String(request.Headers.Authorization!.Parameter!)).Split(':')[0];
                 return Json(new { accountId, authorizationToken = "account-token", apiInfo = new { storageApi = new
-                { apiUrl = "https://api.invalid", downloadUrl = "https://download.invalid", absoluteMinimumPartSize = 5_000_000,
+                { apiUrl = "https://api.invalid", downloadUrl = "https://download.invalid", s3ApiUrl = "https://s3.us-west-001.backblazeb2.com", absoluteMinimumPartSize = 5_000_000,
                     recommendedPartSize = RecommendedPartSize, allowed = new { buckets = (object?)null,
                         capabilities = new[] { "listBuckets", "listFiles", "writeFiles", "readFiles", "deleteFiles" }, namePrefix = KeyPrefixes.GetValueOrDefault(keyId) } } } });
             }

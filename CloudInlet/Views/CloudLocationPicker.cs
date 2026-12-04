@@ -25,7 +25,7 @@ internal sealed class CloudLocationPicker : IDisposable
     private readonly bool _purge;
     private readonly Action _changed;
     private readonly Action<Exception> _error;
-    private readonly Action<string> _connect;
+    private readonly Action<string>? _connect;
     private readonly CancellationTokenSource _lifetime;
     private readonly StackPanel _view = new() { Spacing = 12 };
     private readonly ContentControl _interaction = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -53,7 +53,7 @@ internal sealed class CloudLocationPicker : IDisposable
     internal CloudLocationSelection? Selection => _choice is null ? null : new(_choice.Provider, _choice.AccountId, Location);
 
     internal CloudLocationPicker(ClientController controller, nint owner, string heading, CancellationToken token,
-        Action changed, Action<Exception> error, Action<string> connect, Func<ConnectorCapabilities> required, bool cloudOnly = false, bool purge = false)
+        Action changed, Action<Exception> error, Action<string>? connect, Func<ConnectorCapabilities> required, bool cloudOnly = false, bool purge = false)
     {
         _required = required; _cloudOnly = cloudOnly; _purge = purge;
         _controller = controller; _owner = owner; _heading = heading; _changed = changed; _error = error; _connect = connect;
@@ -109,7 +109,7 @@ internal sealed class CloudLocationPicker : IDisposable
         foreach (var provider in _controller.Connectors.AvailableProviders(_required()))
         {
             var accounts = _controller.ServiceAccounts(provider);
-            if (accounts.Count == 0)
+            if (accounts.Count == 0 && _connect is not null)
                 yield return new(provider.Id, null, provider.Name, "Not connected", false, provider.LogoPng);
             foreach (var account in accounts)
                 yield return new(provider.Id, account.Id, account.Name == provider.Name ? provider.Name : provider.Name + " · " + account.Name,
@@ -164,6 +164,7 @@ internal sealed class CloudLocationPicker : IDisposable
         if (choice.Provider != "local" && _controller.Connectors.Issue(choice.Provider) is { } reason)
         {
             _view.Children.Add(SourceImportDialog.Text(reason, true));
+            if (_connect is null) return;
             var install = SourceImportDialog.ActionButton("Install required connectors");
             install.Click += (_, _) => _connect("install:" + choice.Provider);
             _view.Children.Add(install); return;
@@ -171,6 +172,7 @@ internal sealed class CloudLocationPicker : IDisposable
         if (!choice.Connected)
         {
             _view.Children.Add(SourceImportDialog.Text("Connect this service to choose an account and folder.", true));
+            if (_connect is null) return;
             var connect = SourceImportDialog.ActionButton("Connect " + choice.Name);
             connect.Click += (_, _) => _connect(choice.Provider);
             _view.Children.Add(connect); return;
@@ -198,7 +200,7 @@ internal sealed class CloudLocationPicker : IDisposable
             _view.Children.Add(_folderSearch); _view.Children.Add(_navigation);
             _view.Children.Add(_folderScroll); _view.Children.Add(_empty);
         }
-        if (!_purge && (choice.Provider == "onedrive" || _controller.Connectors.Snapshot.Installed[choice.Provider].Current.Manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup)))
+        if (!_purge && _connect is not null && (choice.Provider == "onedrive" || _controller.Connectors.Snapshot.Installed[choice.Provider].Current.Manifest.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup)))
         {
             var another = SourceImportDialog.ActionButton("Connect another account");
             another.Click += (_, _) => _connect(choice.Provider); _view.Children.Add(another);

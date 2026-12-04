@@ -44,6 +44,107 @@ public sealed class OneDriveTransferTests
     private const string ClientId = "00000000-0000-0000-0000-000000000001";
     private static readonly TransferLocation Location = new("onedrive", "account", "drive", "root", "", "OneDrive");
 
+    [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task WebOrganizationPersistsTheOutcomeAndNeverReissuesAConfirmedMutation(bool move)
+    {
+        var mutations = 0;
+        string? checkpoint = null;
+        var saved = new List<string>();
+        var resultId = move ? "source" : "copy";
+        var digest = Convert.ToHexString(SHA256.HashData("test"u8));
+        Dictionary<string, object?> FileRow(string id)
+        {
+            var row = Item(id, "draft.txt", 4, "reviewed", false);
+            row["file"] = new { hashes = new { sha256Hash = digest } };
+            return row;
+        }
+        using var http = new HttpClient(new DelegateHandler(async (request, ct) =>
+        {
+            var uri = request.RequestUri!;
+            var path = Uri.UnescapeDataString(uri.AbsolutePath);
+            if (uri.Host == "fixture.sharepoint.com")
+            {
+                Assert.IsNull(request.Headers.Authorization);
+                return Json(new { status = "completed", resourceId = "copy" });
+            }
+            if (request.Method == HttpMethod.Patch || request.Method == HttpMethod.Post)
+            {
+                mutations++;
+                Assert.IsNotNull(checkpoint);
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Assert.AreEqual("parent", body.RootElement.GetProperty("parentReference").GetProperty("id").GetString());
+                if (move)
+                {
+                    Assert.AreEqual(HttpMethod.Patch, request.Method);
+                    Assert.AreEqual("reviewed", request.Headers.GetValues("If-Match").Single());
+                    return Json(FileRow(resultId));
+                }
+                Assert.AreEqual(HttpMethod.Post, request.Method);
+                return new HttpResponseMessage(HttpStatusCode.Accepted)
+                    { Headers = { Location = new Uri("https://fixture.sharepoint.com/monitor") } };
+            }
+            if (path.EndsWith("/root")) return Json(Item("root", "Drive", 0, "root-tag", true));
+            if (path.EndsWith(":/Team:")) return Json(Item("parent", "Team", 0, "folder-tag", true));
+            if (path.EndsWith(":/Team/draft.txt:") && mutations > 0) return Json(FileRow(resultId));
+            if (path.EndsWith(":/draft.txt:") && (!move || mutations == 0)) return Json(FileRow("source"));
+            return Json(new { error = new { code = "itemNotFound" } }, HttpStatusCode.NotFound);
+        }));
+        var endpoint = new OneDriveTransferEndpoint(Client(http), Location);
+        var item = new CloudInlet.Connectors.WebOrganizeItem("fixture", move ? TransferOperation.Move : TransferOperation.Copy,
+            new("source", "draft.txt", "reviewed", 4, DateTimeOffset.UnixEpoch), new("Team", "parent"), "Team/draft.txt");
+        Task Save(string value) { checkpoint = value; saved.Add(value); return Task.CompletedTask; }
+        await endpoint.OrganizeAsync(item, false, null, Save, default);
+        await endpoint.OrganizeAsync(item, true, checkpoint, Save, default);
+        Assert.AreEqual(1, mutations);
+        Assert.IsTrue(saved.Count >= (move ? 1 : 3));
+        if (move)
+            await Assert.ThrowsExceptionAsync<TransferSourceChangedException>(() => endpoint.OrganizeAsync(item, false, null, Save, default));
+        else
+            await Assert.ThrowsExceptionAsync<TransferConflictException>(() => endpoint.OrganizeAsync(item, false, null, Save, default));
+        Assert.AreEqual(1, mutations);
+    }
+
+    [DataTestMethod]
+    [DataRow(true, "signed", true)]
+    [DataRow(false, "signed", false)]
+    [DataRow(true, "opaque", false)]
+    [DataRow(true, "late", false)]
+    [DataRow(true, "write", false)]
+    [DataRow(true, "container", false)]
+    public async Task WebReadGrantRequiresAnImmutableGraphVersionAndSignedExpiry(bool hasVersion, string kind, bool accepted)
+    {
+        var redirects = 0;
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(kind == "late" ? 120 : 2);
+        var resource = kind == "container" ? "c" : "bv";
+        var permission = kind == "write" ? "rw" : "r";
+        var address = kind == "opaque" ? new Uri("https://test.sharepoint.com/download?tempauth=opaque") :
+            new Uri("https://example.blob.core.windows.net/test/file?sv=2023-08-03&spr=https&versionid=reviewed" +
+                "&sr=" + resource + "&sp=" + permission + "&sig=synthetic&se=" + Uri.EscapeDataString(expiry.ToString("O")));
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/versions/4.0/content"))
+            {
+                redirects++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = address } });
+            }
+            Assert.AreEqual("/v1.0/drives/drive/items/doc", request.RequestUri.AbsolutePath);
+            var item = Item("doc", "file", 42, "v", false, downloadUrl: "https://cdn.invalid/mutable");
+            if (hasVersion) item["publication"] = new { versionId = "4.0" };
+            return Task.FromResult(Json(item));
+        }));
+        var endpoint = new OneDriveTransferEndpoint(Client(http), Location);
+        var file = new TransferEntry("doc", "file", "v", 42, DateTimeOffset.UtcNow);
+        Task<CloudInlet.Connectors.WebReadGrant> Grant() => endpoint.CreateReadGrantAsync(file, DateTimeOffset.UtcNow.AddHours(1), default);
+        if (!accepted) { await Assert.ThrowsExceptionAsync<NotSupportedException>(Grant); Assert.AreEqual(hasVersion ? 1 : 0, redirects); return; }
+        var result = await Grant();
+        Assert.AreEqual(address, result.Url);
+        Assert.AreEqual("4.0", result.Version);
+        Assert.AreEqual(expiry, result.ExpiresAt);
+        Assert.AreEqual(1, redirects);
+    }
+
     [TestMethod]
     public async Task ConcurrentFilesReuseCachedAuthorizationAndRefreshOnlyOnce()
     {

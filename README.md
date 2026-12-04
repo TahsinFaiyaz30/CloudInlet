@@ -15,6 +15,14 @@ The central directory lists the current version and SDK compatibility of each pr
 
 ## Features
 
+### CloudInlet Web
+
+Open **Cloud services → Set up CloudInlet Web** and enter your deployment's HTTPS address. Pair your browser, then choose the cloud folder you want to open. You can authorize another device with a one-use link or switch the workspace to password sign-in. Share links open in a recipient's browser and can have an expiry.
+
+The Windows app can publish version-specific, temporary file permissions from a compatible connector. Those versions stay available while the PC is off until the permissions expire. For a live folder or a connector that keeps its credentials on the owner's machine, run a gateway on a separate always-on host. File contents travel directly between the browser and the storage or gateway. [Gateway setup and supported operations](tools/CloudInlet.WebGateway/README.md) · [Connector development](docs/CONNECTORS.md)
+
+### Windows desktop
+
 - Notification area icon and activity flyout with live per-file uploads/downloads, waiting counts, recent history, pause/resume, quick settings, and full settings. Activity includes All activity, In progress, Queued, and History filters.
 - Native Windows notifications with action buttons for reviewing problems, retrying sync, opening folders, and downloading or installing the matching update. Notification categories, completion summaries, and sound are configurable under Settings → Notifications.
 - Files On-Demand, native Explorer status, download progress, always-available files, and freeing local space.

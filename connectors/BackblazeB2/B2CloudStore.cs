@@ -621,7 +621,7 @@ public sealed partial class B2CloudStore : ICloudStore
                     buckets is { Count: 1 } ? buckets[0].Id : null, OptionalString(allowed, "namePrefix"));
                 return new(account, RequiredString(root, "authorizationToken"), buckets,
                     Math.Max(5_000_000, LongValue(storage, "absoluteMinimumPartSize")),
-                    Math.Max(5_000_000, LongValue(storage, "recommendedPartSize")));
+                    Math.Max(5_000_000, LongValue(storage, "recommendedPartSize")), OptionalString(storage, "s3ApiUrl"));
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && attempt < Attempts - 1)
             { await BackoffAsync(null, attempt, token).ConfigureAwait(false); }
@@ -1097,5 +1097,5 @@ public sealed partial class B2CloudStore : ICloudStore
 
     private sealed record UploadSession(string Url, string Token, DateTimeOffset ExpiresUtc);
     private sealed record Authorization(CloudAccount Account, string Token, IReadOnlyList<CloudBucket>? AllowedBuckets,
-        long MinimumPartSize, long RecommendedPartSize);
+        long MinimumPartSize, long RecommendedPartSize, string? S3ApiUrl);
 }

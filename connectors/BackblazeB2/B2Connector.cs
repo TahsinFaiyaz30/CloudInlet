@@ -12,7 +12,8 @@ public sealed class B2Connector : IProviderConnector, IConnectorAccountSetup
     public ConnectorCapabilities Capabilities => ConnectorCapabilities.Browse | ConnectorCapabilities.Read |
         ConnectorCapabilities.Write | ConnectorCapabilities.DeleteExactVersion | ConnectorCapabilities.Verify |
         ConnectorCapabilities.ResumableUpload | ConnectorCapabilities.ObjectKeys | ConnectorCapabilities.Checksums |
-        ConnectorCapabilities.ServerCopy | ConnectorCapabilities.FolderBackup | ConnectorCapabilities.AccountSetup | ConnectorCapabilities.Purge;
+        ConnectorCapabilities.ServerCopy | ConnectorCapabilities.FolderBackup | ConnectorCapabilities.AccountSetup | ConnectorCapabilities.Purge |
+        ConnectorCapabilities.WebReadGrant;
     public IReadOnlyList<ConnectorField> Fields { get; } =
         [new("name", "Account label (optional)"), new("keyId", "Application key ID"), new("applicationKey", "Application key", true)];
 

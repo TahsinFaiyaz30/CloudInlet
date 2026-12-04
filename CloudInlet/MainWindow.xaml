@@ -1372,6 +1372,7 @@
                                 </DropDownButton>
                             </Grid>
                             <TextBlock x:Name="ConnectorStatus" Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                            <Button Content="Set up CloudInlet Web" Click="WebWorkspace_Click" />
                             <Button x:Name="ServicesRecoveryButton" Content="Install required connectors" Visibility="Collapsed" Click="RequiredConnectors_Click" />
                             <Button x:Name="UpdateAllConnectors" Content="Update all" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="UpdateAllConnectors_Click" />
                             <StackPanel x:Name="InstalledServicesSection" Spacing="8">
