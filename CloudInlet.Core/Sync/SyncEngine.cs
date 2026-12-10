@@ -205,26 +205,36 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 CheckRoot(_settings);
                 var settings=_settings;
                 var scope=FeedScope(settings);
+                if (_indexScope != scope)
+                {
+                    _cloudIndex = null;
+                    _lastCloudVersions = null;
+                    _nextRemoteCheck = DateTimeOffset.MinValue;
+                    _indexScope = scope;
+                }
                 var checkpoint = batch is not null ? _manifest.ChangeCheckpoint(scope) : null;
                 bool cachedRestart = _cloudIndex is null && batch is { Reset: false, CoversExternalChanges: true } && checkpoint is not null &&
                     _localInventory is not null && checkpoint.Value.Checked.AddHours(6)>DateTimeOffset.UtcNow;
                 if(cachedRestart)
                 {
-                    _cloudIndex = _manifest.ReadAll().Values.Select(f=>f.Remote).Concat(_manifest.ReadDirectories().Values.Select(f=>f.Remote))
-                        .ToDictionary(f=>f.Key,StringComparer.Ordinal);
+                    _cloudIndex = new(_manifest.ReadAll().Values.Select(f=>f.Remote).Concat(_manifest.ReadDirectories().Values.Select(f=>f.Remote))
+                        .ToDictionary(f=>f.Key,StringComparer.Ordinal),StringComparer.Ordinal);
                     _lastAudit=checkpoint!.Value.Checked;
                 }
-                bool fromEvents = background && _cloudIndex is not null &&
-                    batch is {Reset:false} && (_feedHealthy || _nextRemoteCheck>DateTimeOffset.UtcNow) && _lastAudit.AddHours(6)>DateTimeOffset.UtcNow;
+                var now = DateTimeOffset.UtcNow;
+                bool incremental = background && _cloudIndex is not null && _lastAudit.AddHours(6) > now &&
+                    (batch is { Reset: false } && (_feedHealthy || _nextRemoteCheck > now) ||
+                     batch is null && changes is { Length: > 0 and <= 256 } && _snapshot.State == ClientState.UpToDate && _nextRemoteCheck > now);
                 List<CloudObject> cloud;
-                if(fromEvents)
+                if(incremental)
                 {
-                    foreach(var key in batch!.Keys.Distinct(StringComparer.Ordinal))
+                    if (changes is { Length: > 0 }) await RefreshCloudPathsAsync(settings, changes, cycle.Token);
+                    foreach(var key in (batch?.Keys ?? []).Distinct(StringComparer.Ordinal))
                     {
                         if(!key.StartsWith(settings.Prefix,StringComparison.Ordinal)) continue;
-                        if(await _cloud.GetCurrentObjectAsync(settings.BucketId,key,cycle.Token) is {} now)
-                            _cloudIndex![key]=now;
-                        else _cloudIndex!.Remove(key);
+                        if(await _cloud.GetCurrentObjectAsync(settings.BucketId,key,cycle.Token) is {} current)
+                            _cloudIndex![key]=current;
+                        else _cloudIndex!.TryRemove(key, out _);
                     }
                     cloud=_cloudIndex!.Values.ToList();
                 }
@@ -232,7 +242,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 {
                     cloud=await ReadCloudInventoryAsync(settings,cycle.Token);
                     _lastAudit=DateTimeOffset.UtcNow;
-                    _cloudIndex=cloud.ToDictionary(f=>f.Key,StringComparer.Ordinal);
+                    _cloudIndex=new(cloud.ToDictionary(f=>f.Key,StringComparer.Ordinal),StringComparer.Ordinal);
                 }
                 var versions = cloud.Where(item => item.Action == "upload").ToDictionary(item => item.Key, item => item.FileId, StringComparer.Ordinal);
                 bool same=_lastCloudVersions is not null && _lastCloudVersions.Count==versions.Count &&
@@ -240,10 +250,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 if(changes is not {Length:0} || _snapshot.State!=ClientState.UpToDate || !same)
                 {
                     HashSet<string>? affected = null;
-                    if (fromEvents && !cachedRestart && changes is not null && _snapshot.State==ClientState.UpToDate)
+                    if (incremental && !cachedRestart && changes is not null && _snapshot.State==ClientState.UpToDate)
                     {
                         affected=new(changes,StringComparer.OrdinalIgnoreCase);
-                        foreach(var key in batch!.Keys)
+                        foreach(var key in batch?.Keys ?? [])
                         {
                             var path=key.TrimEnd('/');
                             if(path.StartsWith(settings.Prefix,StringComparison.Ordinal) && path.Length>settings.Prefix.Length)
@@ -262,7 +272,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 _quietPolls = same && changes is {Length:0} && _snapshot.State==ClientState.UpToDate ? Math.Min(5,_quietPolls+1) : 0;
                 var delay = _feedHealthy && _snapshot.State==ClientState.UpToDate ? _lastAudit.AddHours(6) - DateTimeOffset.UtcNow :
                     TimeSpan.FromSeconds(Math.Max(settings.PollSeconds,Math.Min(900,settings.PollSeconds*(1<<_quietPolls))));
-                if (!fromEvents || _feedHealthy || _nextRemoteCheck<=DateTimeOffset.UtcNow) _nextRemoteCheck=DateTimeOffset.UtcNow.Add(delay);
+                if (!incremental || _feedHealthy || _nextRemoteCheck<=DateTimeOffset.UtcNow) _nextRemoteCheck=DateTimeOffset.UtcNow.Add(delay);
             }
             catch
             {
@@ -484,6 +494,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                         Record(ActivityKind.Delete, relative, "Moved to Recovery after confirming the file was removed from cloud storage.");
                     }
                     _manifest.Remove(relative);
+                    _cloudIndex?.TryRemove(last.Remote.Key, out _);
                     continue;
                 }
                 if (disk is null)
@@ -493,6 +504,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                         if (!IsAbsent(path)) { Wake(); continue; }
                         await DeleteReviewedAsync(settings, cloud, ct);
                         _manifest.Remove(relative);
+                        _cloudIndex?.TryRemove(last.Remote.Key, out _);
                         Record(ActivityKind.Delete, relative, DeletionDetail(settings));
                     }
                     else downloads.Add(new(relative, cloud, null));
@@ -921,6 +933,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                             Record(ActivityKind.Delete, relative, "Removed an empty local folder after its cloud folder marker was deleted.");
                         }
                         _manifest.RemoveDirectory(relative);
+                        _cloudIndex?.TryRemove(last.Remote.Key, out _);
                     }
                     else if (existedInSnapshot && !impliedFolders.Contains(relative) && Volatile.Read(ref _folderRemovedDuringScan) == 0)
                     {
@@ -930,7 +943,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                         var modified = new DateTimeOffset(Directory.GetLastWriteTimeUtc(path));
                         var marker = await _cloud.UploadAsync(settings.BucketId, settings.Prefix + relative + "/", empty, 0,
                             "da39a3ee5e6b4b0d3255bfef95601890afd80709", modified, cancellationToken: ct);
-                        _manifest.PutDirectory(new(relative, marker));
+                        RememberDirectory(new(relative, marker));
                         createdMarkers++;
                         lastMarker = relative;
                     }
@@ -942,6 +955,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     ReportFolderOperation("Syncing deleted folder", relative);
                     await DeleteReviewedAsync(settings, cloud, ct);
                     _manifest.RemoveDirectory(relative);
+                    _cloudIndex?.TryRemove(last.Remote.Key, out _);
                     Record(ActivityKind.Delete, relative, DeletionDetail(settings));
                     continue;
                 }
@@ -950,7 +964,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 // baseline. Avoid one filesystem mutation and SQLite commit per folder on
                 // every no-op poll, especially for large directory trees.
                 if (!Directory.Exists(path)) { Directory.CreateDirectory(path); snapshot.Directories.Add(relative); _inventoryWrites.Add(relative); }
-                if (last?.Remote != cloud) _manifest.PutDirectory(new(relative, cloud));
+                if (last?.Remote != cloud) RememberDirectory(new(relative, cloud));
                 else if (registrationRecovery.Contains("D:" + relative)) _manifest.CompleteRegistrationRecovery(relative, directory: true);
             }
             catch (OperationCanceledException) { throw; }
@@ -1209,7 +1223,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         // The cloud snapshot survives failure, cancellation, or a process exit during local
         // marking. It describes the locked uploaded bytes, never a newer user's save.
         var baseline = new SyncEntry(relative, file, size, modified) { NativeMarkPending = true };
-        _manifest.Put(baseline);
+        RememberFile(baseline);
         Record(ActivityKind.Upload, relative, "Uploaded and verified in Backblaze B2", file.Size);
         var after = new FileInfo(path);
         // A save immediately after upload remains dirty and will be sent by the next scan.
@@ -1366,7 +1380,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 else File.Move(temporary, path, overwrite: false);
                 verifiedStaging.ForgetCheckpoint();
                 var baseline = new SyncEntry(relative, cloud, cloud.Size, cloud.ModifiedUtc) { NativeMarkPending = true };
-                _manifest.Put(baseline);
+                RememberFile(baseline);
                 ShowPendingNativeMark(baseline, ActivityKind.Download);
                 await FinishNativeMarkAsync(baseline, settings, ct);
             }
@@ -1392,7 +1406,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     {
         // Store the applied snapshot rather than re-reading a path which a user can edit immediately
         // after native marking. Such an edit must remain different from the synced baseline.
-        _manifest.Put(new(relative, file, file.Size, file.ModifiedUtc));
+        RememberFile(new(relative, file, file.Size, file.ModifiedUtc));
     }
 
     private string PreserveConflict(string path, string root)
@@ -1432,7 +1446,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         finally { TransferResources.Hashing.Release(); }
         var baseline = new SyncEntry(relative, cloud, cloud.Size, cloud.ModifiedUtc) { NativeMarkPending = true };
-        _manifest.Put(baseline);
+        RememberFile(baseline);
         ShowPendingNativeMark(baseline, ActivityKind.Upload);
         await FinishNativeMarkAsync(baseline, settings, ct);
         _transfers.Complete(relative, ActivityKind.Upload);
@@ -1490,7 +1504,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             throw new IOException("Your file is verified in Backblaze B2. Windows could not update its sync status; " +
                 "CloudInlet will retry without uploading the same bytes again. " + error.Message, error);
         }
-        _manifest.Put(baseline with { NativeMarkPending = false });
+        RememberFile(baseline with { NativeMarkPending = false });
     }
 
     private async Task<bool> TryMoveUnchangedFileToRecoveryAsync(string path, string relative, SyncEntry baseline, CancellationToken ct)

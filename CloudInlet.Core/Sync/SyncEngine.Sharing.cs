@@ -152,7 +152,7 @@ public sealed partial class SyncEngine
                 var marker = await _cloud.UploadAsync(settings.BucketId, key, empty, 0, "da39a3ee5e6b4b0d3255bfef95601890afd80709",
                     Directory.GetLastWriteTimeUtc(item.Safe), cancellationToken: ct);
                 await _cloud.VerifyUploadAsync(marker, settings.BucketId, ct);
-                _manifest.PutDirectory(new(item.Relative, marker));
+                RememberDirectory(new(item.Relative, marker));
             }
             await ReconcileAsync(ct, null, await ReadCloudInventoryAsync(settings, ct));
             return ReviewShare(paths, ct);

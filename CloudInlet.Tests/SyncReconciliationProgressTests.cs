@@ -128,6 +128,43 @@ public sealed class SyncReconciliationProgressTests
         Assert.AreEqual(1, h.Cloud.Uploads);
     }
     [TestMethod]
+    public async Task RenamingAFolderChecksTheTwoBranchesWithoutListingTheCloudRoot()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("before"));
+        await File.WriteAllTextAsync(h.Path("before/note.txt"), "rename me");
+        await File.WriteAllTextAsync(h.Path("sibling.txt"), "unrelated");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        var rootLists = h.Cloud.Queries.Count(q => q == "CloudInlet/");
+        Directory.Move(h.Path("before"), h.Path("after"));
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("after/note.txt") && h.Snapshot.State == ClientState.UpToDate);
+        var final = h.Manifest.ReadAll();
+        Assert.IsFalse(final.ContainsKey("before/note.txt"));
+        Assert.IsTrue(final.ContainsKey("sibling.txt"));
+        Assert.AreEqual(rootLists, h.Cloud.Queries.Count(q => q == "CloudInlet/"));
+        CollectionAssert.Contains(h.Cloud.Queries.ToArray(), "CloudInlet/before/");
+        CollectionAssert.Contains(h.Cloud.Queries.ToArray(), "CloudInlet/after/");
+    }
+
+    [TestMethod]
+    public async Task FolderRemovalDiscoversANewCloudChildBeforeRequestingDeletionApproval()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("photos"));
+        await File.WriteAllTextAsync(h.Path("photos/mine.txt"), "local");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        var initialListings = h.Cloud.Queries.Count(q => q == "CloudInlet/");
+        var other = h.Cloud.Seed("photos/from-phone.txt", "another device");
+        Directory.Delete(h.Path("photos"), true);
+        await UntilAsync(() => h.Engine.CaptureDeletionReview() is not null);
+        Assert.IsTrue(h.Engine.CaptureDeletionReview()!.Versions.Any(v => v.EndsWith(other.FileId, StringComparison.Ordinal)));
+        Assert.AreEqual(initialListings, h.Cloud.Queries.Count(q => q == "CloudInlet/"));
+        Assert.AreEqual(other.FileId, (await ((ICloudStore)h.Cloud).GetCurrentObjectAsync("bucket", other.Key, default))?.FileId);
+    }
+
+    [TestMethod]
     public async Task CloudNotificationOpensAnExactVersionReviewAndRecoversAfterRestart()
     {
         var feed=new TestFeed();

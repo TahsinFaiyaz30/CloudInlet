@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace CloudInlet.Core.Sync;
@@ -10,7 +11,8 @@ public sealed partial class SyncEngine
     private TaskCompletionSource? _applied;
     private volatile bool _feedHealthy;
     private int _recoverFeed;
-    private Dictionary<string, CloudObject>? _cloudIndex;
+    private ConcurrentDictionary<string, CloudObject>? _cloudIndex;
+    private string? _indexScope;
     private DateTimeOffset _lastAudit;
     private int _quietPolls;
     private string FeedScope(AppSettings settings) => Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(settings)));
@@ -115,6 +117,51 @@ public sealed partial class SyncEngine
             inventory.Add(item);
         return inventory;
     }
+    private void RememberFile(SyncEntry entry)
+    {
+        _manifest.Put(entry);
+        if (_cloudIndex is { } index) index[entry.Remote.Key] = entry.Remote;
+    }
+
+    private void RememberDirectory(SyncDirectoryEntry entry)
+    {
+        _manifest.PutDirectory(entry);
+        if (_cloudIndex is { } index) index[entry.Remote.Key] = entry.Remote;
+    }
+
+    private async Task RefreshCloudPathsAsync(AppSettings settings, string[] changes, CancellationToken ct)
+    {
+        var index = _cloudIndex!;
+        var local = _localInventory!;
+        var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var relative in changes.OrderBy(p => p.Length))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Ancestors(relative).Any(scanned.Contains)) continue;
+            var path = PathRules.FullPath(settings.RootPath, relative);
+            bool folder = Directory.Exists(path) || local.Directories.Contains(relative);
+            if (PathRules.IsExcluded(relative, settings, folder)) continue;
+            var key = settings.Prefix + relative;
+            var current = await FindCurrentAsync(settings.BucketId, key, ct);
+            if (current is null) index.TryRemove(key, out _);
+            else index[key] = current;
+
+            // A directory deletion must include objects created by another device below that directory.
+            if (!folder && (local.Files.ContainsKey(relative) || File.Exists(path))) continue;
+            var prefix = key + "/";
+            var branch = new Dictionary<string, CloudObject>(StringComparer.Ordinal);
+            await foreach (var file in _cloud.ListCurrentAsync(settings.BucketId, prefix, ct))
+            {
+                if (!file.Key.StartsWith(prefix, StringComparison.Ordinal) || !branch.TryAdd(file.Key, file))
+                    throw new InvalidDataException("The connector returned an inconsistent folder listing.");
+            }
+            foreach (var previous in index.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal) && !branch.ContainsKey(k)))
+                index.TryRemove(previous, out _);
+            foreach (var file in branch.Values) index[file.Key] = file;
+            scanned.Add(relative);
+        }
+    }
+
     private readonly HashSet<string> _inventoryWrites = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task ReadLocalJournalAsync(CancellationToken ct)
