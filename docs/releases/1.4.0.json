@@ -20,6 +20,12 @@
           ]
         },
         {
+          "text": "Windows can send a timestamp change for each parent folder after an inventory. CloudInlet now leaves its verified children alone and continues to process their individual changes.",
+          "commits": [
+            "da4e65b4e5264ac5518c0ebe80b56a491041a316"
+          ]
+        },
+        {
           "text": "Connectors can wake the sync engine with change notifications. CloudInlet verifies the current storage version and saves its position after the changes are applied. A disconnected feed falls back to metadata checks.",
           "commits": [
             "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
@@ -86,9 +92,9 @@
   ],
   "validation": {
     "items": [
-      "The Windows Release build completed with zero warnings and errors. All 1,367 non-live tests passed. A signed third-party connector exercised a registered Windows sync root across restarts. A recovery test interrupted processing after Windows acknowledged a change and verified one upload after restart.",
+      "The Windows Release build completed with zero warnings and errors. The non-live suite covered a signed third-party connector using a registered Windows sync root, crash recovery after an acknowledged event, concurrent changes during a folder move and directory timestamp notifications.",
       "The isolated HTTPS gateway passed 65 assertions and release automation passed 153. Edge previewed and downloaded the expected bytes with browser access blocked or range headers hidden. The web API listed 60,051 synthetic files with both SQLite and PostgreSQL 18.",
-      "Cloud storage requests in these tests used a controlled provider. Live B2 delivery on the deployed service, the Store-installed build and a ten-minute idle benchmark against a 60,000-file Windows root remain separate acceptance checks."
+      "A native Windows acceptance test using a dedicated live B2 bucket recovered an interrupted upload and confirmed deletions under its isolated test prefix. Hosted provider notification delivery, the Store-installed build and the extended idle benchmark have separate acceptance checks."
     ],
     "links": [
       {
