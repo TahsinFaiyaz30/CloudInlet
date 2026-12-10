@@ -70,6 +70,7 @@ internal static class FluentIconMotion
         private readonly UISettings _settings = new();
         private readonly AccessibilitySettings _accessibility = new();
         private IconElement? _active;
+        private IconElement? _row;
         private string _activeState = "Normal";
         private bool _subscribed;
         private int _entranceVersion;
@@ -79,25 +80,25 @@ internal static class FluentIconMotion
         internal Interaction(UIElement root)
         {
             _root = root;
-            _move = (_, args) => SetActive(FindIcon(args.OriginalSource as DependencyObject), "PointerOver");
-            _press = (_, args) => SetActive(FindIcon(args.OriginalSource as DependencyObject), "Pressed", true);
-            _release = (_, args) => SetActive(FindIcon(args.OriginalSource as DependencyObject), "PointerOver", true);
-            _exit = (_, _) => SetActive(null, "Normal");
+            _move = (_, args) => SetTarget(args.OriginalSource as DependencyObject, "PointerOver");
+            _press = (_, args) => SetTarget(args.OriginalSource as DependencyObject, "Pressed", true);
+            _release = (_, args) => SetTarget(args.OriginalSource as DependencyObject, "PointerOver", true);
+            _exit = (_, _) => SetTarget(null, "Normal");
             root.AddHandler(UIElement.PointerMovedEvent, _move, true);
             root.AddHandler(UIElement.PointerPressedEvent, _press, true);
             root.AddHandler(UIElement.PointerReleasedEvent, _release, true);
             root.PointerExited += _exit;
             root.PointerCanceled += _exit;
             root.PointerCaptureLost += _exit;
-            root.GotFocus += (_, args) => SetActive(FindIcon(args.OriginalSource as DependencyObject), "PointerOver");
-            root.LostFocus += (_, _) => SetActive(null, "Normal");
+            root.GotFocus += (_, args) => SetTarget(args.OriginalSource as DependencyObject, "PointerOver");
+            root.LostFocus += (_, _) => SetTarget(null, "Normal");
             if (root is FrameworkElement element)
             {
                 element.Loaded += (_, _) => { Subscribe(); PlayEntrance(_root); };
                 element.Unloaded += (_, _) =>
                 {
                     ResetEntrance();
-                    SetActive(null, "Normal");
+                    SetTarget(null, "Normal");
                     _settings.AnimationsEnabledChanged -= AnimationsChanged;
                     _settings.ColorValuesChanged -= ContrastChanged;
                     _subscribed = false;
@@ -122,7 +123,7 @@ internal static class FluentIconMotion
         {
             // Drop the previous gesture so entering the same icon after the
             // preference changes can start a fresh transition.
-            SetActive(null, "Normal");
+            SetTarget(null, "Normal");
             ResetEntrance();
         });
 
@@ -170,6 +171,20 @@ internal static class FluentIconMotion
         private void ContrastChanged(UISettings sender, object args) => _root.DispatcherQueue.TryEnqueue(() =>
             FluentIcons.RefreshContrast(_root, _accessibility.HighContrast));
 
+        private void SetTarget(DependencyObject? source, string state, bool force = false)
+        {
+            var row = ActivityCardIcon(source);
+            var command = FindIcon(source);
+            if (!ReferenceEquals(_row, row))
+            {
+                if (_row is not null) Animate(_row, "Normal");
+                _row = row;
+                if (row is not null) Animate(row, "PointerOver");
+            }
+            if (ReferenceEquals(command, row)) command = null;
+            SetActive(command, state, force);
+        }
+
         private void SetActive(IconElement? icon, string state, bool force = false)
         {
             if (ReferenceEquals(icon, _active) && state == _activeState && !force) return;
@@ -181,7 +196,6 @@ internal static class FluentIconMotion
 
         private IconElement? FindIcon(DependencyObject? source)
         {
-            if (ActivityCardIcon(source) is { } cardIcon) return cardIcon;
             IconElement? direct = null;
             for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
             {

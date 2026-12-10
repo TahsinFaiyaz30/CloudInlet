@@ -13,7 +13,7 @@ public sealed class B2Connector : IProviderConnector, IConnectorAccountSetup
         ConnectorCapabilities.Write | ConnectorCapabilities.DeleteExactVersion | ConnectorCapabilities.Verify |
         ConnectorCapabilities.ResumableUpload | ConnectorCapabilities.ObjectKeys | ConnectorCapabilities.Checksums |
         ConnectorCapabilities.ServerCopy | ConnectorCapabilities.FolderBackup | ConnectorCapabilities.AccountSetup | ConnectorCapabilities.Purge |
-        ConnectorCapabilities.WebReadGrant;
+        ConnectorCapabilities.WebReadGrant | ConnectorCapabilities.WindowsSync;
     public IReadOnlyList<ConnectorField> Fields { get; } =
         [new("name", "Account label (optional)"), new("keyId", "Application key ID"), new("applicationKey", "Application key", true)];
 
@@ -62,7 +62,7 @@ public sealed class B2Connector : IProviderConnector, IConnectorAccountSetup
     }
 }
 
-public sealed partial class B2CloudStore : IBackupSession, IConnectorFolderScope
+public sealed partial class B2CloudStore : IBackupSession, IConnectorFolderScope, IWebLiveConnector, IWebNotificationConnector, IWindowsSyncConnector
 {
     private string? _transferConnection;
     internal string TransferConnectionId => _transferConnection ?? TransferAccountId;
@@ -109,6 +109,14 @@ public sealed partial class B2CloudStore : IBackupSession, IConnectorFolderScope
         var folder = location.Path.Length == 0 ? "" : location.Path.TrimEnd('/') + "/";
         ValidateAccess(location.ContainerId, TransferListingPrefix(folder), "listFiles");
         return Task.FromResult(new TransferFolderScope(TransferAccountId, location.Path, CaseSensitive: true) { IsFixedPrefix = true });
+    }
+    public async Task<WindowsSyncBinding> OpenWindowsSyncAsync(TransferLocation location, CancellationToken token)
+    {
+        var scope = await GetFolderScopeAsync(location, token);
+        var prefix = CloudInlet.Core.Sync.ConnectorPaths.NormalizePrefix(scope.Path);
+        foreach (var capability in new[] { "listFiles", "readFiles", "writeFiles" })
+            ValidateAccess(location.ContainerId, prefix, capability);
+        return new(WindowsSyncBinding.IdentityFor(location.Provider,TransferAccountId,location.ContainerId), location.ContainerId, prefix, this);
     }
     public ITransferEndpoint OpenEndpoint(TransferLocation location) => new B2TransferEndpoint(this, location);
 }

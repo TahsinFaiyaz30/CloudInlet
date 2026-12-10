@@ -8,7 +8,7 @@ using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.Application;
 
-internal sealed record WebFolder(TransferLocation Location, string RequestId, string? ConnectionId);
+internal sealed record WebFolder(TransferLocation Location, string RequestId, string? ConnectionId, bool Live = false, string? Protocol = null, string? ConnectorVersion = null, bool Writable = false, DateTimeOffset? Until = null, string? Binding = null, bool Notifications = false);
 internal sealed record WebProfile(string WebOrigin, string ApiOrigin, byte[] OwnerKey, string? WorkspaceId, List<WebFolder> Folders,
     bool SetupComplete = false);
 internal sealed record WebDestination(string? ConnectionId, string? Storage, string Path, bool Reveal, bool WholeBucket)
@@ -42,7 +42,8 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     private readonly string _path = Path.Combine(directory, "web-workspace.dpapi");
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    internal bool HasSavedProfile => File.Exists(_path);
+    private bool? _configured;
+    internal bool IsConfigured => _configured ??= Load() is { WorkspaceId: not null, SetupComplete: true };
 
     internal WebProfile? Load()
     {
@@ -61,7 +62,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     private void Save(WebProfile profile)
     {
         var plain = JsonSerializer.SerializeToUtf8Bytes(profile, Json);
-        try { ClientStorage.AtomicWrite(_path, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser)); }
+        try { ClientStorage.AtomicWrite(_path, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser)); _configured = profile.SetupComplete && profile.WorkspaceId is not null; }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
@@ -85,10 +86,22 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     }
     internal static string Proof(byte[] key) => Base64Url(Derive("CloudInlet owner v1\n"u8, key));
 
-    internal async Task<Uri> CreatePairingAsync(CancellationToken token)
+    internal Task<Uri> CreatePairingAsync(CancellationToken token) => IssuePairingAsync(RandomNumberGenerator.GetBytes(32), token);
+
+    internal async Task<(Uri Link, string Code)> CreatePairingCodeAsync(CancellationToken token)
+    {
+        const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        string code;
+        do { code = RandomNumberGenerator.GetString(alphabet, 10); }
+        while (!code.Any(char.IsDigit) || !code.Any(char.IsLetter));
+        var salt = Encoding.UTF8.GetBytes("CloudInlet pairing code v1\n" + ReadyProfile().WebOrigin);
+        var key = await Task.Run(() => Rfc2898DeriveBytes.Pbkdf2(code, salt, 600_000, HashAlgorithmName.SHA256, 32), token);
+        return (await IssuePairingAsync(key, token), code);
+    }
+
+    private async Task<Uri> IssuePairingAsync(byte[] key, CancellationToken token)
     {
         var profile = ReadyProfile();
-        var key = RandomNumberGenerator.GetBytes(32);
         var vaultKey = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
         var plain = JsonSerializer.SerializeToUtf8Bytes(new { key = Base64Url(vaultKey) }, Json);
         try
@@ -159,16 +172,16 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         using var response = await http.SendAsync(request, token);
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Access mode lookup returned HTTP {(int)response.StatusCode}.");
         var access = await response.Content.ReadFromJsonAsync<WebAccessMode>(cancellationToken: token);
-        return access is { Mode: "pairing" or "password" } ? access : throw new InvalidDataException("Invalid workspace access mode.");
+        return access is { Mode: "pairing" or "password" or "both" } ? access : throw new InvalidDataException("Invalid workspace access mode.");
     }
 
-    internal async Task SetAccessModeAsync(string? username, string? password, CancellationToken token)
+    internal async Task SetAccessModeAsync(string? username, string? password, CancellationToken token, bool? enablePairing = null)
     {
         var profile = ReadyProfile();
         using var request = Authorized(profile, password is null ? HttpMethod.Put : HttpMethod.Post,
             password is null ? "/api/access-mode" : "/api/account");
         if (password is null)
-            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, mode = "pairing" });
+            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, mode = username is null ? "pairing" : enablePairing == true ? "both" : "password" });
         else
         {
             username = ValidatePasswordLogin(username, password);
@@ -180,7 +193,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
             {
                 var keys = await Task.Run(() => Rfc2898DeriveBytes.Pbkdf2(input, salt, 600_000, HashAlgorithmName.SHA256, 64), token);
                 try { request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, username, salt = Base64Url(salt),
-                    loginProof = Base64Url(keys[..32]), box = Seal(keys.AsSpan(32), plain) }); }
+                    loginProof = Base64Url(keys[..32]), box = Seal(keys.AsSpan(32), plain), pairing = enablePairing == true }); }
                 finally { CryptographicOperations.ZeroMemory(keys); }
             }
             finally { CryptographicOperations.ZeroMemory(input); CryptographicOperations.ZeroMemory(vaultKey); CryptographicOperations.ZeroMemory(plain); }
@@ -257,6 +270,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
             var vaultKey = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
             try { box = Seal(vaultKey, payload); }
             finally { CryptographicOperations.ZeroMemory(payload); CryptographicOperations.ZeroMemory(vaultKey); }
+            box = await StoreBoxAsync(profile, box, token);
             var id = await SaveConnectionAsync(profile, folder.ConnectionId, folder.RequestId, box, token);
             profile.Folders[index] = folder with { ConnectionId = id, Location = location };
             Save(profile);
@@ -278,12 +292,109 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         return id;
     }
 
+    internal async Task<(Uri Receiver,string Secret)> NotificationSetupAsync(WebFolder folder, CancellationToken ct)
+    {
+        var profile=ReadyProfile();
+        using var request=Authorized(profile,HttpMethod.Post,"/api/changes/"+folder.ConnectionId+"/setup?workspaceId="+profile.WorkspaceId);
+        using var response=await http.SendAsync(request,ct);response.EnsureSuccessStatusCode();
+        using var json=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+        var secret=json.RootElement.GetProperty("secret").GetString() ?? throw new InvalidDataException("Missing signing secret.");
+        return (new Uri(profile.ApiOrigin+"/api/changes/"+folder.ConnectionId+"/notify"),secret);
+    }
+    internal async Task EnableNotificationsAsync(WebFolder folder,CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var profile=ReadyProfile();
+            var i=profile.Folders.FindIndex(f=>f.ConnectionId==folder.ConnectionId && f.Protocol==folder.Protocol);
+            if(i<0) throw new IOException("This location changed. Reopen Web setup.");
+            profile.Folders[i]=profile.Folders[i] with {Notifications=true};
+            Save(profile);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal CloudInlet.Core.ICloudChangeFeed ChangeFeed(TransferLocation location) => new WorkspaceFeed(this,location);
+    private sealed record FeedPage(string Cursor, string[] Keys, bool Reset,bool Active);
+    private sealed class WorkspaceFeed(WebWorkspace workspace, TransferLocation location) : CloudInlet.Core.ICloudChangeFeed
+    {
+        public async Task<CloudInlet.Core.CloudChangeBatch?> ReadChangesAsync(string bucket,string prefix,string? cursor,bool waitForChanges,CancellationToken ct)
+        {
+            if (!workspace.IsConfigured || workspace.Load() is not {} profile) return null;
+            var folder=profile.Folders.Where(f=>f.Live && f.Protocol!="gateway-v1" && f.Location.Provider==location.Provider && f.Location.ContainerId==bucket &&
+                f.Location.AccountId==location.AccountId && (f.Until is null || f.Until>DateTimeOffset.UtcNow) &&
+                (f.Location.Path.Trim('/')=="" || prefix.StartsWith(f.Location.Path.Trim('/')+"/",StringComparison.Ordinal)))
+                .OrderByDescending(f=>f.Location.Path.Length).FirstOrDefault();
+            if(folder?.ConnectionId is not {} connection) return null;
+            var scope=profile.ApiOrigin+"/"+connection+"#";
+            var after=cursor?.StartsWith(scope,StringComparison.Ordinal)==true ? "&after="+Uri.EscapeDataString(cursor[scope.Length..]) : "";
+            using var req=Authorized(profile,HttpMethod.Get,"/api/changes/"+connection+"?workspaceId="+profile.WorkspaceId+after+(waitForChanges ? "" : "&wait=0"));
+            using var response=await GatewayHttp.SendAsync(req,ct);response.EnsureSuccessStatusCode();
+            var page=await response.Content.ReadFromJsonAsync<FeedPage>(cancellationToken:ct) ?? throw new InvalidDataException("The event subscription returned an empty response.");
+            return new(scope+page.Cursor,page.Keys.Where(k=>k.StartsWith(prefix,StringComparison.Ordinal)).ToArray(), page.Reset,folder.Notifications && page.Active);
+        }
+    }
+    internal async Task DisconnectAsync(WebFolder folder, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var profile = ReadyProfile();
+            if (folder.ConnectionId is null || !profile.Folders.Any(f => f.ConnectionId == folder.ConnectionId)) return;
+            using var request = Authorized(profile, HttpMethod.Delete, "/api/connections/" + folder.ConnectionId + "?workspaceId=" + profile.WorkspaceId);
+            using var reply = await http.SendAsync(request, ct);
+            if (reply.StatusCode != System.Net.HttpStatusCode.NotFound) reply.EnsureSuccessStatusCode();
+            profile.Folders.RemoveAll(f => f.ConnectionId == folder.ConnectionId);
+            Save(profile);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task ConnectLiveAsync(TransferLocation location, CloudInlet.Connectors.WebLiveBinding binding, string version,
+        bool writable, DateTimeOffset? until, CancellationToken ct, WebFolder? expected = null)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var profile = ReadyProfile();
+            var index = profile.Folders.FindIndex(f => SameLocation(f.Location, location));
+            if (expected is not null && (index < 0 || profile.Folders[index] != expected)) return;
+            if (index < 0) { index = profile.Folders.Count; profile.Folders.Add(new(location, Base64Url(RandomNumberGenerator.GetBytes(24)), null)); Save(profile); }
+            var previous = profile.Folders[index];
+            var external = binding.Protocol == "gateway-v1";
+            var origin = external ? Origin(binding.Gateway ?? "") : profile.ApiOrigin;
+            if (previous.Live && (previous.Protocol != binding.Protocol || external &&
+                (previous.Binding is null || Origin(JsonSerializer.Deserialize<CloudInlet.Connectors.WebLiveBinding>(previous.Binding, Json)?.Gateway ?? "") != origin)))
+                throw new InvalidOperationException("Disconnect the existing location before changing its connector or gateway address.");
+            var vault = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
+            var plain = JsonSerializer.SerializeToUtf8Bytes(new {name = location.DisplayName, mode="gateway", gateway=origin, entries=Array.Empty<WebFile>()}, Json);
+            string box;
+            try { box = Seal(vault, plain); }
+            finally { CryptographicOperations.ZeroMemory(vault); CryptographicOperations.ZeroMemory(plain); }
+            // A legacy snapshot may already back links. Create a separate live connection on migration.
+            var connection = previous.Live ? previous.ConnectionId : null;
+            var requestId = previous.ConnectionId is not null && !previous.Live ? Base64Url(Derive("CloudInlet live migration v1\n"u8, Encoding.UTF8.GetBytes(previous.RequestId))[..24]) : previous.RequestId;
+            using var request = Authorized(profile, external && connection is not null ? HttpMethod.Put : HttpMethod.Post,
+                external ? "/api/connections" + (connection is null ? "" : "/" + connection) : "/api/live-connections");
+            if (external)
+            {
+                request.Headers.Add("Idempotency-Key", requestId);
+                request.Content = JsonContent.Create(new { workspaceId=profile.WorkspaceId, mode="gateway", box });
+            }
+            else request.Content = JsonContent.Create(new { workspaceId=profile.WorkspaceId, connectionId=connection, requestId, box, protocol=binding.Protocol, settings=binding.Settings });
+            var id = await SendForIdAsync(request, ct);
+            profile.Folders[index] = new(location, requestId, id, true, binding.Protocol, version, writable, until, JsonSerializer.Serialize(binding,Json), previous.Live && previous.Protocol==binding.Protocol && previous.Notifications);
+            Save(profile);
+        }
+        finally { _gate.Release(); }
+    }
+
     internal static bool SameLocation(TransferLocation a, TransferLocation b) =>
         a.Provider == b.Provider && a.AccountId == b.AccountId && a.ContainerId == b.ContainerId && a.FolderId == b.FolderId && a.Path == b.Path;
 
     internal static string Seal(ReadOnlySpan<byte> key, byte[] plain)
     {
-        if (plain.Length > 1_499_972) throw new InvalidDataException("This folder exceeds the encrypted catalog size limit. Select a smaller folder.");
         var envelope = new byte[12 + plain.Length + 16];
         RandomNumberGenerator.Fill(envelope.AsSpan(0, 12));
         using var cipher = new AesGcm(key, 16);
@@ -291,10 +402,34 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         return Base64Url(envelope);
     }
 
+    private async Task<string> StoreBoxAsync(WebProfile profile, string box, CancellationToken token)
+    {
+        if (box.Length <= 220_000) return box;
+        const int pageSize = 1_000_000;
+        var record = Base64Url(RandomNumberGenerator.GetBytes(24));
+        var pages = (box.Length - 1) / pageSize + 1;
+        for (var i = 0; i < pages; i++)
+        {
+            var start = i * pageSize;
+            using var request = Authorized(profile, HttpMethod.Put, $"/api/catalog/{record}/{i}?workspaceId={profile.WorkspaceId}");
+            request.Content = JsonContent.Create(new { value = box.Substring(start, Math.Min(pageSize, box.Length - start)) });
+            using var response = await http.SendAsync(request, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+        }
+        return $"parts.{record}.{pages}";
+    }
+
     private async Task<string> SendForIdAsync(HttpRequestMessage request, CancellationToken token)
     {
         using var response = await http.SendAsync(request, token);
-        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"The workspace API returned HTTP {(int)response.StatusCode}. Check the configured address and try again.");
+        if (!response.IsSuccessStatusCode)
+        {
+            var detail = await response.Content.ReadAsStringAsync(token);
+            string? message = null;
+            try { using var result = JsonDocument.Parse(detail); if (result.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) message = m.GetString(); }
+            catch (JsonException) { }
+            throw new HttpRequestException(message ?? $"The workspace API returned HTTP {(int)response.StatusCode}. Check the configured address and try again.");
+        }
         var id = (await response.Content.ReadFromJsonAsync<ApiId>(cancellationToken: token))?.Id;
         return id is not null && ValidId(id) ? id : throw new InvalidDataException("The workspace API returned an invalid identifier.");
     }

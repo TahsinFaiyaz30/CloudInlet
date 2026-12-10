@@ -20,8 +20,84 @@ public sealed partial class SyncManifest
         _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString();
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE);";
+        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
         command.ExecuteNonQuery();
+    }
+
+    internal void BindLocalRoot(string identity)
+    {
+        using var db=Open(); using var transaction=db.BeginTransaction();
+        using var command=db.CreateCommand(); command.Transaction=transaction;
+        command.CommandText="SELECT identity FROM local_root_identity WHERE id=1";
+        var previous=command.ExecuteScalar() as string;
+        if(previous==identity) return;
+        if(previous is not null)
+        {
+            // The directory at this path was replaced. Missing files here cannot prove a cloud deletion.
+            command.CommandText="INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; " +
+                "INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories; " +
+                "DELETE FROM inventory_stamp; DELETE FROM local_changes; DELETE FROM change_checkpoint;";
+            command.ExecuteNonQuery();
+        }
+        command.CommandText="INSERT OR REPLACE INTO local_root_identity(id,identity) VALUES(1,$identity)";
+        command.Parameters.AddWithValue("$identity",identity);command.ExecuteNonQuery();transaction.Commit();
+    }
+
+    internal (string Cursor, DateTimeOffset Checked)? ChangeCheckpoint(string scope)
+    {
+        using var db=Open();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT cursor,checked_at FROM change_checkpoint WHERE id=1 AND scope=$s"; cmd.Parameters.AddWithValue("$s",scope);
+        using var reader=cmd.ExecuteReader();
+        return reader.Read() ? (reader.GetString(0),DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(1))) : null;
+    }
+    internal void SaveChangeCheckpoint(string scope,string cursor,DateTimeOffset checkedAt)
+    {
+        using var db=Open();using var cmd=db.CreateCommand();
+        cmd.CommandText="INSERT OR REPLACE INTO change_checkpoint(id,scope,cursor,checked_at) VALUES(1,$s,$c,$t)";
+        cmd.Parameters.AddWithValue("$s",scope);cmd.Parameters.AddWithValue("$c",cursor);cmd.Parameters.AddWithValue("$t",checkedAt.ToUnixTimeMilliseconds());cmd.ExecuteNonQuery();
+    }
+    internal void InvalidateInventory()
+    {
+        using var db = Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM inventory_stamp"; cmd.ExecuteNonQuery();
+    }
+    internal bool RestoreInventory(string scope, Action<string,string?> add)
+    {
+        using var db = Open(); using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT scope FROM inventory_stamp WHERE id=1";
+        if (!Equals(cmd.ExecuteScalar(),scope)) return false;
+        cmd.CommandText = "SELECT path,data FROM local_inventory";
+        using var reader = cmd.ExecuteReader();
+        while(reader.Read()) add(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+        return true;
+    }
+    internal string[] PendingLocalChanges()
+    {
+        using var db=Open(); using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT path FROM local_changes"; using var reader=cmd.ExecuteReader();
+        var paths=new List<string>(); while(reader.Read()) paths.Add(reader.GetString(0)); return paths.ToArray();
+    }
+    internal void JournalChanges(IReadOnlyList<string> paths)
+    {
+        using var db = Open(); using var tx=db.BeginTransaction(); using var cmd=db.CreateCommand(); cmd.Transaction=tx;
+        cmd.CommandText="INSERT OR IGNORE INTO local_changes(path) VALUES($p)";
+        var key=cmd.Parameters.Add("$p",SqliteType.Text);
+        foreach(var path in paths) { key.Value=path; cmd.ExecuteNonQuery(); }
+        tx.Commit();
+    }
+    internal void SaveInventory(string scope, bool replace, IEnumerable<(string Path,string? Data,bool Exists)> rows)
+    {
+        using var db=Open(); using var tx=db.BeginTransaction(); using var cmd=db.CreateCommand(); cmd.Transaction=tx;
+        if(replace) { cmd.CommandText="DELETE FROM local_inventory"; cmd.ExecuteNonQuery(); }
+        var key=cmd.Parameters.Add("$p",SqliteType.Text); var value=cmd.Parameters.Add("$v",SqliteType.Text);
+        foreach(var row in rows)
+        {
+            cmd.CommandText=row.Exists ? "INSERT OR REPLACE INTO local_inventory(path,data) VALUES($p,$v)" : "DELETE FROM local_inventory WHERE path=$p";
+            key.Value=row.Path; value.Value=(object?)row.Data ?? DBNull.Value; cmd.ExecuteNonQuery();
+        }
+        cmd.Parameters.Clear();
+        cmd.CommandText="INSERT OR REPLACE INTO inventory_stamp(id,scope) VALUES(1,$s); DELETE FROM local_changes";
+        cmd.Parameters.AddWithValue("$s",scope); cmd.ExecuteNonQuery(); tx.Commit();
     }
 
     private SqliteConnection Open()
@@ -64,11 +140,12 @@ public sealed partial class SyncManifest
         command.ExecuteNonQuery();
     }
 
-    public IReadOnlyDictionary<string, SyncEntry> ReadAll()
+    public IReadOnlyDictionary<string, SyncEntry> ReadAll(string? onlyPath = null)
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT f.path,f.remote,f.local_size,f.local_write,EXISTS(SELECT 1 FROM pending_native_marks AS p WHERE p.path=f.path) FROM files AS f";
+        if (onlyPath is not null) { command.CommandText += " WHERE f.path=$path"; command.Parameters.AddWithValue("$path", onlyPath); }
         using var reader = command.ExecuteReader();
         var entries = new Dictionary<string, SyncEntry>(StringComparer.OrdinalIgnoreCase);
         while (reader.Read())

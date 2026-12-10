@@ -84,6 +84,9 @@ public sealed partial class B2CloudStore
         return (result, continuation);
     }
 
+    public Task<CloudObject?> GetCurrentObjectAsync(string bucketId, string key, CancellationToken token) =>
+        FindTransferCurrentAsync(bucketId, key, token);
+
     internal async Task<CloudObject?> FindTransferCurrentAsync(string bucketId, string key, CancellationToken token)
     {
         ValidateAccess(bucketId, key, "listFiles");
@@ -149,6 +152,22 @@ public sealed partial class B2CloudStore
         // Removing only the head upload would make the preceding upload visible again.
         await HideReviewedAsync(bucketId, expected, token).ConfigureAwait(false);
         await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
+    }
+
+    public async Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
+    {
+        ValidateAccess(bucketId, expected.Key, "deleteFiles");
+        var history = new List<CloudObject>();
+        await foreach (var version in ListVersionsAsync(bucketId, expected.Key, token).ConfigureAwait(false))
+        {
+            if (version.Key != expected.Key) break;
+            if (version.Action is not ("upload" or "hide")) throw new IOException("An upload is still in progress for this name.");
+            history.Add(version);
+        }
+        if (history.Count == 0) return;
+        if (history[0].FileId != expected.FileId) throw new IOException("The current cloud version changed before deletion.");
+        // Keep the reviewed head visible until all older versions have gone. New writes have distinct IDs.
+        for (var i = history.Count - 1; i >= 0; i--) await PurgeOldestAsync(bucketId, history[i], token).ConfigureAwait(false);
     }
 
     internal async Task PurgeOldestAsync(string bucketId, CloudObject expected, CancellationToken token)

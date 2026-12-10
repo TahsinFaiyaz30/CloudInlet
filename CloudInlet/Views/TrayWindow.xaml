@@ -48,9 +48,16 @@
                             ToolTipService.ToolTip="{Binding TimeFullText}" />
                         <TextBlock
                             Text="{Binding Detail}"
-                            Visibility="{Binding DetailVisibility}"
+                            TextWrapping="Wrap" Visibility="{Binding TrayDetailVisibility}"
                             Style="{StaticResource CloudInletSecondaryTextStyle}" />
                     </StackPanel>
+                    <ToggleButton Grid.ColumnSpan="2" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                  IsEnabled="{Binding HasDetail}" IsChecked="{Binding Expanded, Mode=TwoWay}"
+                                  AutomationProperties.Name="{Binding FileName}" ToolTipService.ToolTip="Activity details">
+                        <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                            <Border Background="Transparent" />
+                        </ControlTemplate></ToggleButton.Template>
+                    </ToggleButton>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button x:Name="TrayActivityOpenFolder" Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}"
                                 Visibility="{Binding Actions.OpenFolderVisibility}" ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}"

@@ -62,7 +62,7 @@ internal sealed class GatewayInventory
                         found = folder;
                     }
                     cursor = page.NextCursor;
-                    if (cursor is not null && (cursor.Length > 4 * 1024 * 1024 || !cursors.Add(CursorDigest(cursor)) || cursors.Count > _settings.MaxEntries))
+                    if (cursor is not null && (cursor.Length > 4 * 1024 * 1024 || !cursors.Add(CursorDigest(cursor))))
                         throw new InvalidDataException("The connector folder listing is incomplete.");
                 } while (cursor is not null);
                 if (found is null) throw new InvalidDataException("The approved connector folder is unavailable.");
@@ -158,7 +158,6 @@ internal sealed class GatewayInventory
             var endpoint = _session.OpenEndpoint(location);
             var items = new Dictionary<string, GatewayItem>(StringComparer.Ordinal);
             var cursors = new HashSet<string>(StringComparer.Ordinal);
-            var charBudget = 0L;
             string? cursor = null;
             void Add(string path, TransferEntry? source)
             {
@@ -171,8 +170,7 @@ internal sealed class GatewayInventory
                 }
                 else
                 {
-                    charBudget += path.Length + (source?.Version.Length ?? 0) + (source?.Id.Length ?? 0);
-                    if (items.Count >= _settings.MaxEntries || charBudget > 8000000)
+                    if (items.Count >= _settings.MaxEntries)
                         throw new InvalidDataException("The selected location exceeds the gateway inventory limit.");
                 }
                 var version = Identity(directory ? "directory" : "file", path, source?.Id, directory ? null : source?.Version);
@@ -197,7 +195,7 @@ internal sealed class GatewayInventory
                     Add(entry.RelativePath, entry);
                 }
                 cursor = page.NextCursor;
-                if (cursor is not null && (cursor.Length > 4 * 1024 * 1024 || !cursors.Add(CursorDigest(cursor)) || cursors.Count > _settings.MaxEntries))
+                if (cursor is not null && (cursor.Length > 4 * 1024 * 1024 || !cursors.Add(CursorDigest(cursor))))
                     throw new InvalidDataException("The connector inventory is incomplete.");
             } while (cursor is not null);
             var result = items.Values.OrderBy(v => v.Web.Path, StringComparer.Ordinal).ToArray();

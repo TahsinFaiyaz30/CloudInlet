@@ -7,6 +7,7 @@ public interface IPlaceholderService : IAsyncDisposable
     Task ConnectAsync(string rootPath, string accountIdentity, HydrationHandler hydrate, CancellationToken cancellationToken = default);
     Task CreateOrUpdateAsync(string fullPath, CloudObject file, bool inSync, CancellationToken cancellationToken = default);
     Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default);
+    Task MarkDirectoryInSyncAsync(string fullPath, CancellationToken cancellationToken) => Task.CompletedTask;
     bool IsPlaceholder(string fullPath);
     bool IsHydrated(string fullPath);
     // Native dirty ranges detect content edits even when an application restores size and timestamps.
@@ -23,4 +24,13 @@ public interface IPlaceholderService : IAsyncDisposable
         SetPinAsync(fullPath, PinMode.Available, cancellationToken);
     Task FreeSpaceAsync(string fullPath, CancellationToken cancellationToken = default);
     Task DisconnectAsync();
+}
+
+
+/// <summary>Windows keeps a per-folder journal cursor across restarts. Each returned batch must be made durable before acknowledgement.</summary>
+public interface ILocalChangeJournal
+{
+    Task<string> OpenJournalAsync(string root, CancellationToken ct);
+    Task<(bool Lost, IReadOnlyList<string> Paths)> ReadJournalAsync(CancellationToken ct);
+    Task AcknowledgeJournalAsync(bool reset, CancellationToken ct);
 }

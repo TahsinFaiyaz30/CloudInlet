@@ -26,6 +26,7 @@
     <Compile Include="../packaging/InstallerShared/DistributionRegistration.cs" Link="Packaging/DistributionRegistration.cs" />
     <Compile Include="../packaging/InstallerShared/PreviousInstallation.cs" Link="Packaging/PreviousInstallation.cs" />
     <Compile Include="../packaging/InstallerShared/UpdateCacheLocation.cs" Link="Packaging/UpdateCacheLocation.cs" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />

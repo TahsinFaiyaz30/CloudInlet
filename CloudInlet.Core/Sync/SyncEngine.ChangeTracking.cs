@@ -1,0 +1,197 @@
+using System.Security.Cryptography;
+
+namespace CloudInlet.Core.Sync;
+
+public sealed partial class SyncEngine
+{
+    private readonly ICloudChangeFeed? _changeFeed;
+    private Task? _feedTask;
+    private CloudChangeBatch? _feedBatch;
+    private TaskCompletionSource? _applied;
+    private volatile bool _feedHealthy;
+    private int _recoverFeed;
+    private Dictionary<string, CloudObject>? _cloudIndex;
+    private DateTimeOffset _lastAudit;
+    private int _quietPolls;
+    private string FeedScope(AppSettings settings) => Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(settings)));
+    private readonly TaskCompletionSource _initialFeed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private string? _batchScope;
+
+    private async Task WatchCloudAsync()
+    {
+        var token = _lifetime.Token;
+        string? cursor = null, scope = null;
+        bool connected = false;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    var settings = _settings;
+                    var currentScope = FeedScope(settings);
+                    if (scope != currentScope)
+                    {
+                        cursor = _manifest.ChangeCheckpoint(currentScope)?.Cursor;
+                        scope = currentScope;
+                        connected = false;
+                    }
+                    var batch = await _changeFeed!.ReadChangesAsync(settings.BucketId, settings.Prefix, cursor, connected, token);
+                    if (settings != _settings) continue;
+                    if (batch is null)
+                    {
+                        connected = false;
+                        RecoverCloudFeed();
+                        _initialFeed.TrySetResult();
+                        await Task.Delay(TimeSpan.FromSeconds(30), token);
+                        continue;
+                    }
+
+                    var reconnect = !connected;
+                    connected = true;
+                    _feedHealthy = batch.CoversExternalChanges;
+                    if (reconnect || batch.Reset || batch.Keys.Count > 0 || cursor != batch.Cursor)
+                    {
+                        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        lock (_changesGate)
+                        {
+                            _feedBatch = batch;
+                            _batchScope = scope;
+                            _applied = applied;
+                        }
+                        _initialFeed.TrySetResult();
+                        Wake();
+                        await applied.Task.WaitAsync(token);
+                    }
+                    cursor = batch.Cursor;
+                }
+                catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
+                {
+                    connected = false;
+                    RecoverCloudFeed();
+                    _initialFeed.TrySetResult();
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private void RecoverCloudFeed()
+    {
+        if (!_feedHealthy) return;
+        _feedHealthy = false;
+        Interlocked.Exchange(ref _recoverFeed, 1);
+        Wake();
+    }
+
+    private void ReleaseCloudBatch()
+    {
+        lock (_changesGate)
+        {
+            _feedBatch = null;
+            _batchScope = null;
+            _applied?.TrySetResult();
+            _applied = null;
+        }
+    }
+
+    private readonly object _changesGate = new();
+    private HashSet<string> _dirty = new(StringComparer.OrdinalIgnoreCase);
+    private bool _needsInventory = true;
+    private long _invalidations;
+    private LocalSnapshot? _localInventory;
+    private DateTimeOffset _nextRemoteCheck;
+
+    private bool _journalInitialized;
+    private string? _journalScope;
+    private DateTimeOffset _journalRetry;
+    private bool _rebuiltInventory;
+    private Dictionary<string, string>? _lastCloudVersions;
+    private async Task<List<CloudObject>> ReadCloudInventoryAsync(AppSettings settings, CancellationToken ct)
+    {
+        var inventory = new List<CloudObject>();
+        await foreach (var item in _cloud.ListCurrentAsync(settings.BucketId, settings.Prefix, ct))
+            inventory.Add(item);
+        return inventory;
+    }
+    private readonly HashSet<string> _inventoryWrites = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task ReadLocalJournalAsync(CancellationToken ct)
+    {
+        if (_placeholders is not ILocalChangeJournal journal || _watcher is null || _journalRetry > DateTimeOffset.UtcNow) return;
+        try
+        {
+            if (!_journalInitialized)
+            {
+                _journalInitialized = true;
+                long epoch;
+                lock (_changesGate) epoch = _invalidations;
+                var identity = await journal.OpenJournalAsync(_settings.RootPath, ct);
+                _manifest.BindLocalRoot(identity);
+                _journalScope = Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { identity, settings = _settings })));
+                var inventory = new LocalSnapshot();
+                if (_manifest.RestoreInventory(_journalScope, (path, value) =>
+                {
+                    if (value == "blocked") inventory.Block(path);
+                    else if (value is null) inventory.Directories.Add(path);
+                    else inventory.Files.Add(path, System.Text.Json.JsonSerializer.Deserialize<LocalFile>(value)!);
+                })) { _localInventory = inventory; lock (_changesGate) if (_invalidations == epoch) _needsInventory = false; }
+            }
+            if (_journalScope is null) return;
+            while (true)
+            {
+                var batch = await journal.ReadJournalAsync(ct);
+                if (batch.Lost)
+                {
+                    _manifest.InvalidateInventory(); _localInventory = null; _journalInitialized = false;
+                    await journal.AcknowledgeJournalAsync(true, ct);
+                    break;
+                }
+                if (batch.Paths.Count == 0) break;
+                _manifest.JournalChanges(batch.Paths.Where(p => !ConnectorPathsExcluded(p)).ToArray());
+                await journal.AcknowledgeJournalAsync(false, ct);
+            }
+            lock (_changesGate) _dirty.UnionWith(_manifest.PendingLocalChanges());
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _journalInitialized = false;
+            _journalRetry = DateTimeOffset.UtcNow.AddMinutes(1);
+            _journalScope = null; _localInventory = null; _manifest.InvalidateInventory();
+            System.Diagnostics.Trace.TraceInformation("Windows change tracking is unavailable for this root. A full inventory will recover it.");
+        }
+    }
+
+    private void CommitInventory(IEnumerable<string>? changed)
+    {
+        if (_journalScope is null) return;
+        if (_localInventory is not { } local) { _manifest.InvalidateInventory(); return; }
+        bool replace = _rebuiltInventory || changed is null;
+        if (!replace && changed is string[] { Length: 0 } && _inventoryWrites.Count == 0) return;
+        IEnumerable<string> paths = replace ? local.Directories.Concat(local.Files.Keys).Concat(local.BlockedPaths) : changed!.Concat(_inventoryWrites).Distinct(StringComparer.OrdinalIgnoreCase);
+        _manifest.SaveInventory(_journalScope, replace, paths.Select(p => local.Files.TryGetValue(p, out var f) ?
+            (p, (string?)System.Text.Json.JsonSerializer.Serialize(f), true) : local.BlockedPaths.Contains(p) ? (p, (string?)"blocked", true) : (p, (string?)null, local.Directories.Contains(p))));
+    }
+
+    private void RecordPath(string fullPath)
+    {
+        var path = Path.GetRelativePath(_settings.RootPath, fullPath).Replace(Path.DirectorySeparatorChar, '/');
+        if (ConnectorPathsExcluded(path)) return;
+        lock (_changesGate)
+        {
+            if (_dirty.Count >= 8192) { _needsInventory = true; _invalidations++; }
+            else _dirty.Add(path);
+        }
+        Wake();
+    }
+
+    private static bool ConnectorPathsExcluded(string path) => PathRules.IsExcluded(path, Array.Empty<string>());
+
+    private void InvalidateInventory()
+    {
+        lock (_changesGate) { _needsInventory = true; _invalidations++; _dirty.Clear(); }
+        Wake();
+    }
+
+}

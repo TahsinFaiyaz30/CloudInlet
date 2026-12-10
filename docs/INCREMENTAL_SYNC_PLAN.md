@@ -1,6 +1,24 @@
 # OneDrive-style incremental sync for CloudInlet
 
-**Deferred on 3 December 2026.** The owner wants to return to this after other work. The research and a Windows feasibility test are complete. Implementation is unscheduled. When asked what we researched or how we planned to make CloudInlet sync like OneDrive, summarize this plan.
+**Implemented in the Windows and web sources in December 2026.** CloudInlet now keeps a durable per-root Windows inventory and an independent remote-change cursor. The initial inventory, a lost journal and a manual sync can still require full reconciliation.
+
+## Change delivery and recovery
+
+```mermaid
+flowchart LR
+    F[Windows file change] --> W[Directory watcher and Windows change journal]
+    W --> Q[(Local SQLite queue)]
+    Q --> E[CloudInlet sync engine]
+    P[Storage provider] --> C[Connector feed or signed webhook]
+    C --> H[(Hosted encrypted change hints)]
+    H --> E
+    E <-->|Verify current version and apply changes| P
+    E --> X[Windows Files On-Demand status]
+```
+
+CloudInlet commits local paths to SQLite before acknowledging Windows. On restart it reopens the journal, checks the root identity and replays pending paths. A lost journal invalidates the cached inventory. Provider changes are hints. The engine verifies the current cloud version and advances the saved cursor after reconciliation. A conflict, partial listing, locked file or pending deletion review keeps the associated evidence available for retry. Ordinary local saves use an exact object lookup.
+
+A connector can supply a durable change feed directly or use the CloudInlet Web receiver. For B2, enable notifications in the Windows workspace settings. Incoming notifications are authenticated before acknowledgement and may arrive twice or out of order. The hosted service retains seven days of encrypted hints. An old cursor triggers inventory recovery. A healthy feed also receives a six-hour inventory audit. Without full external change coverage, quiet cloud metadata checks back off to fifteen minutes at the default settings. Windows processes each available change on resume. [Microsoft file change tracking](https://learn.microsoft.com/en-us/windows/apps/develop/files/change-tracking-filesystem) · [B2 event delivery](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide)
 
 ## Why the app repeatedly checks files
 
@@ -13,7 +31,7 @@ At the time of the research, a recursive Windows file watcher and a timer both w
 - **OneDrive desktop sync.** For Microsoft 365, Microsoft documents that Windows Push Notification Services wakes the client for cloud changes. The client queues the work and can process metadata changes such as renames separately from file downloads. OneDrive can still run a full sync after a reset. [How OneDrive sync works](https://learn.microsoft.com/en-us/sharepoint/sync-process) · [Reset OneDrive](https://support.microsoft.com/en-us/onedrive/reset-onedrive)
 - **Microsoft’s public API for other apps.** Graph’s drive delta API returns an initial inventory, followed by a checkpoint for subsequent changes, including deletions. Follow every page before accepting the new checkpoint. An expired checkpoint can return HTTP 410 and require rebuilding the inventory. This is a design reference and a possible capability for a future native OneDrive connector. [Graph drive delta](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) · [Microsoft’s guidance for sync and backup apps](https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/scan-guidance)
 - **Discovery and transfer costs.** Files On-Demand lets Explorer show online-only files using placeholders. Differential sync reduces the bytes transferred when parts of a large file change. Incremental discovery addresses the owner’s idle-scan problem first. [Files On-Demand](https://support.microsoft.com/en-us/onedrive/save-disk-space-with-onedrive-files-on-demand-for-windows) · [OneDrive differential sync](https://learn.microsoft.com/en-us/sharepoint/network-utilization-planning)
-- **Windows feasibility test.** An unelevated, unpackaged .NET desktop process watched a temporary folder and detected an edit and both paths of a rename. It obtained the folder tracker with `StorageFolder.TryGetChangeTracker()`, enabled it, established a baseline, and exited. A file was created while the process was closed. A fresh process reopened the tracker and read the change. The test covered an ordinary local folder. Registered Cloud Files roots, online-only placeholders, and the Store package still need acceptance. Windows documents how to acknowledge batches and recover when change history overflows. [Windows change tracking](https://learn.microsoft.com/en-us/windows/apps/develop/files/change-tracking-filesystem)
+- **Windows feasibility test.** An unelevated, unpackaged .NET desktop process watched a temporary folder and detected an edit and both paths of a rename. It obtained the folder tracker with `StorageFolder.TryGetChangeTracker()`, enabled it, established a baseline, and exited. A file was created while the process was closed. A fresh process reopened the tracker and read the change. The test covered an ordinary local folder. The current unpackaged build also passed a registered-root check with an online-only child and recovered a file changed while CloudInlet was closed. The Store build still needs this acceptance check. Windows documents how to acknowledge batches and recover when change history overflows. [Windows change tracking](https://learn.microsoft.com/en-us/windows/apps/develop/files/change-tracking-filesystem)
 - **B2 has a different remote interface.** B2 is CloudInlet’s current native Windows backup connector. Its `nextFileName` value advances through an inventory by name. Reusing it tomorrow would skip changes to earlier names. B2 offers event notifications for uploads, deletes, and hide markers through a reachable HTTPS receiver. The basic desktop design should work without that infrastructure. [B2 listing API](https://www.backblaze.com/apidocs/b2-list-file-names) · [B2 event notifications](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide) · [Current listing contract](../CloudInlet.ConnectorSdk/Backup/ICloudStore.cs)
 
 ## Implementation order when resumed
@@ -24,7 +42,7 @@ At the time of the research, a recursive Windows file watcher and a timer both w
 
 ## How to tell it worked
 
-Use an isolated backup root and synthetic files. These are future acceptance checks.
+Use an isolated backup root and synthetic files. These scenarios cover the Windows implementation. The large-library idle measurement and Store identity require environment-specific acceptance.
 
 | Scenario | Expected result |
 | --- | --- |
@@ -34,5 +52,3 @@ Use an isolated backup root and synthetic files. These are future acceptance che
 | Rename a folder, lose change history, or disconnect a drive mid-scan | A rename covers its descendants. Lost tracking triggers recovery for that root. Partial information never authorizes deletion. |
 | Change a file on a second device, or edit both copies offline | Independent cloud discovery finds the remote version. Existing conflict and deletion protections still apply. |
 | Use a registered Cloud Files root in the unpackaged and Store builds | Idle checks preserve online-only files. Explicit opens hydrate as expected. Storage totals remain correct after pinning and freeing space. |
-
-**First step on return.** Measure an idle baseline and a one-file edit on a registered test root, then prototype the durable local queue. The B2 polling interval and optional notification service remain open decisions.

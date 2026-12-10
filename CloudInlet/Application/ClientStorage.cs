@@ -47,11 +47,12 @@ public sealed partial class ClientStorage
     public AppSettings LoadSettings()
     {
         var path = Path.Combine(DirectoryPath, "settings.json");
-        if (!File.Exists(path)) return new();
-        var result = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path))
+        if (!File.Exists(path)) return new() { ReviewRemoteChanges = true };
+        using var settings = JsonDocument.Parse(File.ReadAllText(path));
+        var result = settings.RootElement.Deserialize<AppSettings>()
             ?? throw new InvalidDataException("CloudInlet settings could not be read. The original file was preserved.");
         if (result.SchemaVersion != 1) throw new InvalidDataException("These settings were created by a newer CloudInlet release.");
-        return result;
+        return settings.RootElement.TryGetProperty(nameof(AppSettings.ReviewRemoteChanges), out _) ? result : result with { ReviewRemoteChanges = true };
     }
     public void SaveSettings(AppSettings settings) => AtomicWrite(Path.Combine(DirectoryPath, "settings.json"),
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(settings, JsonOptions)));

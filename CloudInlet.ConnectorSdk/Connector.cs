@@ -9,7 +9,7 @@ public enum ConnectorCapabilities
     None = 0, Browse = 1, Read = 2, Write = 4, DeleteExactVersion = 8, Verify = 16,
     ResumableUpload = 32, ServerCopy = 64, FolderBackup = 128, ObjectKeys = 256,
     HierarchicalFolders = 512, Checksums = 1024, AccountSetup = 2048, Purge = 4096, WebReadGrant = 8192,
-    WebConditionalEdit = 16384, WebOrganize = 32768
+    WebConditionalEdit = 16384, WebOrganize = 32768, WindowsSync = 65536
 }
 
 /// <summary>One account's protected credential and settings. The host owns persistence and aggregate limits.</summary>

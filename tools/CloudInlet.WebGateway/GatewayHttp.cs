@@ -37,7 +37,7 @@ internal sealed class GatewayHttp(GatewaySettings settings, GatewayInventory inv
         if (ticket is null || ticket.WorkspaceId != settings.WorkspaceId || ticket.ConnectionId != settings.ConnectionId ||
             ticket.Scope is not ("owner" or "share") || ticket.Selection is null || ticket.Permissions is null ||
             !ticket.Permissions.Contains("view", StringComparer.Ordinal) ||
-            ticket.Scope == "share" && (ticket.Selection.Length is 0 or > 50000) ||
+            ticket.Scope == "share" && (ticket.Selection.Length == 0) ||
             ticket.ExpiresAt <= DateTimeOffset.UtcNow || ticket.ExpiresAt > DateTimeOffset.UtcNow.AddMinutes(5))
         {
             http.Response.StatusCode = 403;

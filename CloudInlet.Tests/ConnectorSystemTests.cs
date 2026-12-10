@@ -52,6 +52,55 @@ public sealed class ConnectorSystemTests
         return ConnectorManager.InspectLocal(path);
     }
     [TestMethod]
+    [Timeout(120000)]
+    public async Task NativeSignedThirdPartyConnectorSyncsWindowsChangesAcrossRestarts()
+    {
+        var manager=Manager();
+        var pack=Pack<Fixture.Storage.FixtureWindowsConnector>("fixture.windows");
+        await manager.InstallAsync(manager.Plan([pack.Manifest.Id],imports:[pack]));
+        var state = new ClientStorage(Path.Combine(_root,"native-account"));
+        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"CloudInlet-native-test-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(local);
+        var name=Path.Combine(local,"draft.txt");
+        var selection=new TransferLocation(pack.Manifest.Id,"default","library","",Guid.NewGuid().ToString("N")+"/","Example storage");
+        var registration=string.Empty;
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(70));
+        try
+        {
+            await File.WriteAllTextAsync(name,"first",timeout.Token);
+            await using(var first=new ClientController(state,manageStartup:false,connectors:manager))
+            {
+                await first.AddConnectorRootAsync(local,selection,timeout.Token);
+                var plan=first.ConnectorRoots.Single();
+                registration=CloudInlet.Windows.CloudFiles.WindowsPlaceholderService.GetRegistrationId("connector-sync-v1|"+plan.Id,true);
+                await first.SyncNowAsync();
+                Assert.AreEqual(ClientState.UpToDate,first.Snapshot.State,first.Snapshot.Message);
+            }
+            await File.WriteAllTextAsync(name,"edited while closed",timeout.Token);
+            await using(var reopened=new ClientController(state,manageStartup:false,connectors:manager))
+            {
+                await reopened.StartAsync();
+                await reopened.SyncNowAsync();
+                var session=(IWindowsSyncConnector)manager.Provider(pack.Manifest.Id).Open(new("default",new()));
+                var store=(await session.OpenWindowsSyncAsync(selection,timeout.Token)).Store;
+                var current=await store.GetCurrentObjectAsync("library",selection.Path+"draft.txt",timeout.Token);
+                Assert.IsNotNull(current);
+                Assert.AreEqual(19L,current.Size);
+                await reopened.StopConnectorRootAsync(reopened.ConnectorRoots.Single().Id,timeout.Token);
+                Assert.AreEqual(0,reopened.ConnectorRoots.Count);
+                Assert.AreEqual("edited while closed",await File.ReadAllTextAsync(name,timeout.Token));
+            }
+        }
+        finally
+        {
+            if(registration.Length>0 && global::Windows.Storage.Provider.StorageProviderSyncRootManager.GetCurrentSyncRoots().Any(r=>r.Id==registration))
+                global::Windows.Storage.Provider.StorageProviderSyncRootManager.Unregister(registration);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(local,true);
+        }
+    }
+
+    [TestMethod]
     public async Task PrivateConnectorArtworkIsAvailableFromTheSignedCatalogAndTheOfflineInstallation()
     {
         var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBZkAAAAASUVORK5CYII=");

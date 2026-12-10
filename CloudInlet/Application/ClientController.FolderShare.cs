@@ -44,7 +44,6 @@ public sealed partial class ClientController
                 continue;
             }
             if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Share the actual source instead of a linked item.");
-            if (needed.Count >= 5000) throw new IOException("Share up to 5,000 files and folders at once.");
             needed.Add(relative, folder);
             if (folder) foreach (var child in Directory.EnumerateFileSystemEntries(safe)) pending.Push(child);
         }
@@ -116,6 +115,6 @@ public sealed partial class ClientController
         var scope = session is CloudInlet.Connectors.IConnectorFolderScope scoped ? await scoped.GetFolderScopeAsync(location, ct) :
             new CloudInlet.Connectors.TransferFolderScope(root.Settings.AccountId, location.Path);
         var full = paths.Select(p => string.Join("/", new[] { scope.Path.Trim('/'), p }.Where(x => x.Length > 0))).ToArray();
-        return await Web.FindShareGatewayAsync(WebStorageScope.Id(location.Provider, scope.AccountScope, location.ContainerId), full, ct);
+        return await Web.FindShareGatewayAsync(root.ConnectorRoot?.StorageIdentity ?? WebStorageScope.Id(location.Provider, scope.AccountScope, location.ContainerId), full, ct);
     }
 }

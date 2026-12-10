@@ -8,7 +8,7 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Application;
 
 internal sealed record ShareOptions(int Days, bool Download, bool Edit, string[] Emails, string Password);
-internal sealed record GatewayShare(string ConnectionId, string Origin, string Prefix, bool CanEdit);
+internal sealed record GatewayShare(string ConnectionId, string Origin, string Prefix, bool CanEdit, bool Hosted = false);
 internal sealed record NativeTarget(string Path, bool Directory, string? Alias = null);
 internal sealed record ShareResult(Uri Link, DateTimeOffset Expires);
 
@@ -23,7 +23,7 @@ internal sealed partial class WebWorkspace
     private sealed record Scope(string Storage, string Path, bool CanEdit);
     private sealed record GatewayFile(string Id, string Path, bool Directory, long Size, string? SourceVersion);
     private sealed record GatewayCaps(bool Edit);
-    private sealed record GatewayFiles(GatewayFile[] Entries, GatewayCaps? Capabilities);
+    private sealed record GatewayFiles(GatewayFile[] Entries, GatewayCaps? Capabilities, string? NextCursor=null);
     private sealed record Health(bool EmailInvites);
 
     internal async Task<bool> EmailInvitesAsync(CancellationToken ct)
@@ -68,7 +68,7 @@ internal sealed partial class WebWorkspace
     {
         var profile = ReadyProfile();
         using var request = Authorized(profile, HttpMethod.Get, "/api/gateway-connections?workspaceId=" + profile.WorkspaceId);
-        using var response = await http.SendAsync(request, ct);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         var list = await response.Content.ReadFromJsonAsync<GatewayList>(cancellationToken: ct);
@@ -91,7 +91,7 @@ internal sealed partial class WebWorkspace
                     var scope = await GatewayRead<Scope>(origin, "/v1/location", lease, limit.Token);
                     if (scope.Storage == storage && paths.All(p => scope.Path == "" || p == scope.Path || p.StartsWith(scope.Path + "/", StringComparison.Ordinal)) &&
                         (closest is null || closest.Prefix.Length < scope.Path.Length))
-                        closest = new(registration.Id, origin, scope.Path, scope.CanEdit);
+                        closest = new(registration.Id, origin, scope.Path, scope.CanEdit, profile.Folders.Any(f => f.ConnectionId == registration.Id && f.Live && f.Protocol != "gateway-v1"));
                 }
                 catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or OperationCanceledException) { }
             }
@@ -106,28 +106,64 @@ internal sealed partial class WebWorkspace
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromMinutes(5));
         var profile = ReadyProfile();
-        GatewayFiles listing;
-        while (true)
+        string Relative(string path) => string.Join("/", new[] { prefix.Trim('/'), path }.Where(p => p.Length != 0))[route.Prefix.Length..].Trim('/');
+        var roots = selected.Select(Relative).ToHashSet(StringComparer.Ordinal);
+        if (route.Hosted && !roots.Contains(""))
+        {
+            var resolvedIds = new List<string>();
+            var entries = reviewed.Where(e => roots.Contains(Relative(e.RelativePath))).ToDictionary(e => Relative(e.RelativePath), StringComparer.Ordinal);
+            if (!roots.SetEquals(entries.Keys)) throw new IOException("Some selected items could not be verified.");
+            foreach (var batch in entries.Chunk(128))
+            {
+                var token = await GatewayTicket(profile, route.ConnectionId, budget.Token);
+                using var req = new HttpRequestMessage(HttpMethod.Post, route.Origin + "/v1/resolve");
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                req.Content = JsonContent.Create(new { items = batch.Select(pair => new { path=pair.Key, directory=pair.Value.IsFolder }) });
+                using var reply = await GatewayHttp.SendAsync(req, budget.Token);
+                reply.EnsureSuccessStatusCode();
+                var page = await reply.Content.ReadFromJsonAsync<GatewayFiles>(cancellationToken: budget.Token) ?? throw new IOException("Invalid storage response.");
+                var found = page.Entries.ToDictionary(e => e.Path, StringComparer.Ordinal);
+                foreach (var (path, source) in batch)
+                {
+                    if (!found.TryGetValue(path, out var item) || source.IsFolder != item.Directory || !source.IsFolder && (source.Size != item.Size || source.Version != item.SourceVersion))
+                        throw new IOException("A selected cloud version changed. Review its current contents before sharing.");
+                    resolvedIds.Add(item.Id);
+                }
+            }
+            return (resolvedIds.ToArray(), route.CanEdit);
+        }
+        var byPath = new Dictionary<string, GatewayFile>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? cursor = null;
+        bool canEdit;
+        do
         {
             var ticket = await GatewayTicket(profile, route.ConnectionId, budget.Token);
-            using var request = new HttpRequestMessage(HttpMethod.Get, route.Origin + "/v1/files?wait=async");
+            var address = route.Origin + "/v1/files?wait=async&paged=1" + (cursor is null ? "" : "&cursor="+Uri.EscapeDataString(cursor));
+            using var request = new HttpRequestMessage(HttpMethod.Get, address);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
-            using var response = await GatewayHttp.SendAsync(request, budget.Token);
+            using var response = await GatewayHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
             if (response.StatusCode == System.Net.HttpStatusCode.Accepted) { await Task.Delay(2000, budget.Token); continue; }
             response.EnsureSuccessStatusCode();
-            listing = await response.Content.ReadFromJsonAsync<GatewayFiles>(cancellationToken: budget.Token) ?? throw new IOException("Invalid gateway response.");
-            break;
-        }
-        string Relative(string path) => string.Join("/", new[] { prefix.Trim('/'), path }.Where(p => p.Length != 0))[route.Prefix.Length..].Trim('/');
-        var byPath = listing.Entries.ToDictionary(x => x.Path, StringComparer.Ordinal);
+            var page = await response.Content.ReadFromJsonAsync<GatewayFiles>(cancellationToken:budget.Token) ?? throw new IOException("Invalid gateway response.");
+            foreach (var item in page.Entries)
+            {
+                if (byPath.TryGetValue(item.Path,out var old) && old != item)
+                    throw new IOException("The storage listing changed during review. Refresh the location.");
+                byPath[item.Path] = item;
+            }
+            canEdit = page.Capabilities?.Edit == true;
+            cursor = page.NextCursor;
+            if (cursor is null) break;
+            if (!seen.Add(cursor)) throw new IOException("The connector repeated its continuation.");
+        } while (true);
         foreach (var entry in reviewed)
             if (!byPath.TryGetValue(Relative(entry.RelativePath), out var listed) || listed.Directory != entry.IsFolder ||
                 !entry.IsFolder && (listed.Size != entry.Size || listed.SourceVersion != entry.Version))
                 throw new IOException("The gateway has not confirmed every selected cloud version. Refresh its connector and try again.");
-        var roots = selected.Select(Relative).ToHashSet(StringComparer.Ordinal);
-        var ids = listing.Entries.Where(x => roots.Contains(x.Path) || roots.Contains("") && !x.Path.Contains('/')).Select(x => x.Id).ToArray();
-        if (ids.Length == 0 || ids.Length > 5000) throw new IOException("Choose a nonempty gateway selection of up to 5,000 items.");
-        return (ids, listing.Capabilities?.Edit == true);
+        var ids = byPath.Values.Where(x => roots.Contains(x.Path) || roots.Contains("") && !x.Path.Contains('/')).Select(x => x.Id).ToArray();
+        if (ids.Length == 0) throw new IOException("Select at least one gateway item.");
+        return (ids, canEdit);
     }
 
     internal static byte[] SharingKey(string password, byte[] linkKey)
@@ -158,7 +194,7 @@ internal sealed partial class WebWorkspace
             if (options.Download) permissions.Add("download");
             if (options.Edit) permissions.Add("edit");
             request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, connectionId = gateway?.ConnectionId,
-                proof = Base64Url(Derive("CloudInlet share v1\n"u8, key)), box = Seal(key, plain), ownerBox = Seal(vault, owner),
+                proof = Base64Url(Derive("CloudInlet share v1\n"u8, key)), box = await StoreBoxAsync(profile, Seal(key, plain), ct), ownerBox = await StoreBoxAsync(profile, Seal(vault, owner), ct),
                 selection, permissions, emails = options.Emails, expiresAt = expiry });
             var id = await SendForIdAsync(request, ct);
             return new(new Uri(profile.WebOrigin + (options.Password.Length == 0 ? "/#share=" : "/#locked=") + id + "." + Base64Url(secret)), expiry);

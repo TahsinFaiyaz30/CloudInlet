@@ -22,6 +22,7 @@
     <ProjectReference Include="../connectors/OneDrive/CloudInlet.Connectors.OneDrive.csproj" />
     <ProjectReference Include="..\CloudInlet.Core\CloudInlet.Core.csproj" />
     <Compile Include="../CloudInlet/Windows/CloudFiles/*.cs" Link="Native/%(Filename)%(Extension)" />
+    <Compile Include="../CloudInlet/Application/ClientController.ConnectorRoots.cs" Link="Application/ClientController.ConnectorRoots.cs" />
     <Compile Include="../CloudInlet/Application/ClientController.cs" Link="Application/ClientController.cs" />
     <Compile Include="../CloudInlet/Application/ClientController.Imports.cs" Link="Application/ClientController.Imports.cs" />
     <Compile Include="../CloudInlet/Application/ImportJournal.cs" Link="Application/ImportJournal.cs" />

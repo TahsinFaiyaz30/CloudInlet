@@ -2,7 +2,7 @@
 
 ## Deferred sync work · 3 December 2026
 
-The owner deferred the OneDrive-style sync work. For questions about the repeated “Checking local files” passes or the plan for a quieter backup engine, the research handoff records the sources, the Windows restart test, and where to resume. [Incremental sync plan](INCREMENTAL_SYNC_PLAN.md)
+The Windows backup engine now replays local and remote changes. See the [incremental sync guide](INCREMENTAL_SYNC_PLAN.md) for recovery and acceptance.
 
 ## CloudInlet 1.2.6 · 26 November 2026
 

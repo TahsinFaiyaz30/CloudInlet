@@ -2,12 +2,21 @@ namespace CloudInlet.Core;
 
 public interface ICloudStore : IDisposable
 {
-    Task<CloudAccount> ConnectAsync(B2Credentials credentials, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<CloudBucket>> ListBucketsAsync(CancellationToken cancellationToken = default);
+    // The legacy account setup entry points are optional for an already authenticated Windows sync session.
+    Task<CloudAccount> ConnectAsync(B2Credentials credentials, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Use the connector account setup.");
+    Task<IReadOnlyList<CloudBucket>> ListBucketsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException("Use the connector location picker.");
     IAsyncEnumerable<CloudObject> ListAsync(string bucketId, string prefix, CancellationToken cancellationToken = default);
     /// <summary>Enumerates a complete snapshot of current objects. Failed or cancelled enumeration must not be used to infer deletions.</summary>
     IAsyncEnumerable<CloudObject> ListCurrentAsync(string bucketId, string prefix, CancellationToken cancellationToken = default) =>
         ListAsync(bucketId, prefix, cancellationToken);
+    /// <summary>Resolve one exact name. Providers with an indexed lookup should override this method.</summary>
+    async Task<CloudObject?> GetCurrentObjectAsync(string bucketId, string key, CancellationToken token)
+    {
+        await foreach (var file in ListCurrentAsync(bucketId, key, token))
+            if (file.Action == "upload" && file.Key == key) return file;
+        return null;
+    }
     Task<CloudObject> UploadAsync(string bucketId, string key, Stream source, long length, string sha1,
         DateTimeOffset modifiedUtc, IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default);
     /// <summary>Providers can compute multipart and whole-file hashes together while the caller holds a stable read handle.</summary>
@@ -51,6 +60,9 @@ public interface ICloudStore : IDisposable
             finally { TransferResources.Hashing.Release(); }
         }
     }
+    Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
+        Task.FromException(new NotSupportedException("Update this connector to support permanent deletion of reviewed file versions."));
+
     Task HideAsync(string bucketId, string key, CancellationToken cancellationToken = default);
 
     /// <summary>Retain history and only commit the local deletion baseline after checking the current cloud view.</summary>

@@ -50,6 +50,11 @@ public static class NativePlaceholderSmokeTest
             Require(service.IsPlaceholder(path) && !service.IsHydrated(path), "The new file must be an online-only placeholder.");
             checks.Add("Created online-only placeholder with remote identity, size, and timestamp.");
 
+            var folder = Path.GetDirectoryName(path)!;
+            await service.MarkDirectoryInSyncAsync(folder, cancellationToken);
+            Require(service.IsPlaceholder(folder) && !service.HasLocalChanges(folder), "Explorer must see the verified directory in sync.");
+            Require(!service.IsHydrated(path) && downloads == 0, "Marking a folder must not read online-only children.");
+            checks.Add("Marked the parent directory in sync without hydrating its child.");
             var read = await Task.Run(() => File.ReadAllBytes(path), cancellationToken);
             Require(content.AsSpan().SequenceEqual(read), "Native hydration must reproduce the cloud bytes.");
             Require(downloads > 0 && service.IsHydrated(path), "Opening the file must invoke the Cloud Files fetch callback.");
@@ -125,6 +130,31 @@ public static class NativePlaceholderSmokeTest
             Require(refused, "Failed cloud downloads must complete waiting file reads with a Windows error.");
             checks.Add("Simulated offline hydration completed pending Windows I/O with cloud network failure.");
 
+            // A fresh change reader on the registered root must observe work done with the previous reader closed.
+            await service.OpenJournalAsync(root,cancellationToken);
+            async Task<HashSet<string>> DrainJournalAsync()
+            {
+                var changed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                while (true)
+                {
+                    var batch=await service.ReadJournalAsync(cancellationToken);
+                    if(batch.Lost) {await service.AcknowledgeJournalAsync(true,cancellationToken);continue;}
+                    if(batch.Paths.Count==0) return changed;
+                    changed.UnionWith(batch.Paths);
+                    await service.AcknowledgeJournalAsync(false,cancellationToken);
+                }
+            }
+            await DrainJournalAsync();
+            await File.WriteAllTextAsync(Path.Combine(root,"offline-change.txt"),"while the reader was closed",cancellationToken);
+            await service.OpenJournalAsync(root,cancellationToken);
+            var found=false;
+            for(var attempt=0;attempt<30 && !found;attempt++)
+            {
+                found=(await DrainJournalAsync()).Contains("offline-change.txt");
+                if(!found) await Task.Delay(100,cancellationToken);
+            }
+            Require(found,"Reopening the Windows journal must recover changes to the registered sync root.");
+            checks.Add("Reopened the Windows change reader and recovered a file created between readers.");
             var slowPath = Path.Combine(root, "pending.bin");
             await service.CreateOrUpdateAsync(slowPath, file with { FileId = "smoke-slow" }, true, cancellationToken);
             var pendingRead = Task.Run(() => File.ReadAllBytes(slowPath), cancellationToken);

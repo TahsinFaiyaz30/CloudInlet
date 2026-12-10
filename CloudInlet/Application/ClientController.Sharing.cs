@@ -7,9 +7,9 @@ using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.Application;
 
-internal sealed record ShareBackup(ClientController Profile, AppSettings Settings, string? CustomName, string Label, TransferJobPlan? FolderJob = null)
+internal sealed record ShareBackup(ClientController Profile, AppSettings Settings, string? CustomName, string Label, TransferJobPlan? FolderJob = null, ConnectorRootPlan? ConnectorRoot = null)
 {
-    internal TransferLocation Location => FolderJob?.Destination ?? Profile.GetB2TransferRoot(Settings.BucketId, Settings.BucketName, Settings.Prefix);
+    internal TransferLocation Location => ConnectorRoot?.Location ?? FolderJob?.Destination ?? Profile.GetB2TransferRoot(Settings.BucketId, Settings.BucketName, Settings.Prefix);
     public override string ToString() => Label;
 }
 
@@ -24,6 +24,8 @@ public sealed partial class ClientController
             foreach (var custom in settings.CustomBackups)
                 yield return new(profile, profile.CustomSettings(custom), custom.Name, settings.BucketName + " · " + custom.SourcePath);
         }
+        foreach (var root in ConnectorRoots.Where(r=>!r.Stopping))
+            yield return new(this,ConnectorSettings(root),null,root.Location.DisplayName+" · "+root.Path,ConnectorRoot:root);
         foreach (var job in CloudTransferJobs.Where(j => j.Plan.IsFolderBackup && j.Plan.Source.Provider == "local" &&
             j.Plan.Destination.Provider != "local" && j.State != TransferJobState.Cancelled))
         {
@@ -34,19 +36,23 @@ public sealed partial class ClientController
         }
     }
 
-    private async Task<IReadOnlyList<TransferEntry>> ReviewWindowsBackupForShare(ShareBackup backup, string[] items, IProgress<string> progress, CancellationToken ct)
+    private async Task<IReadOnlyList<TransferEntry>> ReviewWindowsBackupForShare(ShareBackup backup, string[] items, IProgress<string> progress, CancellationToken ct, bool live)
     {
+        if (backup.ConnectorRoot is { } plan) {
+            if (!_connectorRoots.TryGetValue(plan.Id,out var runtime)) throw new IOException("Reconnect the Windows sync folder first.");
+            return live ? await runtime.Engine.PrepareLiveShareAsync(items,progress,ct) : await runtime.Engine.PrepareShareAsync(items,progress,ct);
+        }
         if (_engine is null) await StartAsync();
         var engine = backup.CustomName is null ? _engine : GetCustom(backup.CustomName).Engine;
         if (engine is null) throw new IOException("Reconnect this backup in Cloud services.");
-        return await Task.Run(() => engine.PrepareShareAsync(items, progress, ct), ct);
+        return await Task.Run(() => live ? engine.PrepareLiveShareAsync(items,progress,ct) : engine.PrepareShareAsync(items, progress, ct), ct);
     }
 
     internal async Task<ShareResult> ShareFromExplorerAsync(ShareBackup backup, IReadOnlyList<string> paths, ShareOptions options,
         IProgress<string> progress, CancellationToken ct)
     {
         var settings = backup.Settings;
-        if (backup.Profile != this || !ShareBackups().Any(b => b.Profile == this && b.FolderJob?.Id == backup.FolderJob?.Id && b.CustomName == backup.CustomName &&
+        if (backup.Profile != this || !ShareBackups().Any(b => b.Profile == this && b.FolderJob?.Id == backup.FolderJob?.Id && b.ConnectorRoot?.Id == backup.ConnectorRoot?.Id && b.CustomName == backup.CustomName &&
             b.Settings.RootPath == settings.RootPath && b.Settings.BucketId == settings.BucketId && b.Settings.AccountId == settings.AccountId &&
             b.Settings.Prefix == settings.Prefix)) throw new IOException("This backup changed. Reopen sharing from Explorer.");
         var rootSelected = paths.Any(p => Path.TrimEndingDirectorySeparator(settings.RootPath).Equals(p, StringComparison.OrdinalIgnoreCase));
@@ -59,17 +65,17 @@ public sealed partial class ClientController
         var (session, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, ct);
         using var lease = owner;
         var endpoint = session?.OpenEndpoint(location) ?? throw new IOException("Reconnect this connector in Cloud services.");
-        var reviewed = backup.FolderJob is { } job
-            ? await ReviewFolderJobForShare(job, endpoint, settings, items, progress, ct)
-            : await ReviewWindowsBackupForShare(backup, items, progress, ct);
         var scope = session is IConnectorFolderScope scoped
             ? await scoped.GetFolderScopeAsync(location, ct)
             : new TransferFolderScope(settings.AccountId, location.Path);
         var prefix = scope.Path.Trim('/');
         var fullPaths = selected.Select(p => prefix.Length == 0 ? p : prefix + "/" + p).ToArray();
-        var storage = WebStorageScope.Id(location.Provider, scope.AccountScope, location.ContainerId);
+        var storage = backup.ConnectorRoot?.StorageIdentity ?? WebStorageScope.Id(location.Provider, scope.AccountScope, location.ContainerId);
         progress.Report("Checking available sharing permissions…");
         var gateway = await Web.FindShareGatewayAsync(storage, fullPaths, ct);
+        var reviewed = backup.FolderJob is { } job
+            ? await ReviewFolderJobForShare(job, endpoint, settings, items, progress, ct)
+            : await ReviewWindowsBackupForShare(backup, items, progress, ct, gateway?.Hosted==true);
         var name = paths.Count == 1 ? Path.GetFileName(paths[0]) : $"{paths.Count} items";
         var expires = DateTimeOffset.UtcNow.AddDays(options.Days);
         NativeTarget Target(string relative) => new(relative, Directory.Exists(PathRules.FullPath(settings.RootPath, relative)));

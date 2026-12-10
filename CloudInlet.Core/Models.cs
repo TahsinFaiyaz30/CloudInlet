@@ -9,7 +9,7 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
 public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync }
-/// <summary>The exact root and B2 namespace that produced an event. Contains no credentials.</summary>
+/// <summary>The exact root and cloud namespace that produced an event. Contains no credentials.</summary>
 public sealed record ActivityLocation(string RootPath, string? BackupName, string RelativePath, string BucketId, string Prefix);
 public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, string Path, string Message,
     long Bytes = 0, bool Completed = true)
@@ -53,6 +53,8 @@ public sealed record AppSettings
     public string RootPath { get; init; } = BuildInfo.DefaultRootPath;
     public string Prefix { get; init; } = "CloudInlet/";
     public bool StartAtSignIn { get; init; } = true;
+    public bool ReviewRemoteChanges { get; init; }
+    public bool PermanentlyDeleteCloudHistory { get; init; }
     public bool FilesOnDemand { get; init; } = true;
     public bool PauseOnMetered { get; init; } = true;
     public bool PauseOnBatterySaver { get; init; } = true;

@@ -23,6 +23,8 @@ public sealed record PreferenceUpdate
     public UploadMode? UploadMode { get; init; }
     public long? UploadBytesPerSecond { get; init; }
     public long? DownloadBytesPerSecond { get; init; }
+    public bool? ReviewRemoteChanges { get; init; }
+    public bool? PermanentlyDeleteCloudHistory { get; init; }
     public int? PollSeconds { get; init; }
     public string? Theme { get; init; }
     public CloudInlet.Core.Notifications.NotificationPreferences? Notifications { get; init; }
@@ -102,7 +104,7 @@ public sealed partial class ClientController : IAsyncDisposable
             Snapshot = new(ClientState.Attention, "Settings need recovery: " + error.Message);
             _storage.Log(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", Snapshot.Message));
         }
-        if (accountOwner is null) { InitializeCloudTransfers(); LoadBackupProfiles(); }
+        if (accountOwner is null) { InitializeCloudTransfers(); LoadBackupProfiles(); LoadConnectorRoots(); }
         else if (_settingsRecoveryError is null)
         {
             try { InitializeBackupOwnership(); }
@@ -114,6 +116,7 @@ public sealed partial class ClientController : IAsyncDisposable
 
     public async Task StartAsync()
     {
+        await RecoverConnectorRootsAsync(_lifetime.Token);
         foreach (var profile in _backupProfiles.Values.Where(p => p.Settings.IsConfigured))
             await profile.StartAsync();
         if (_pendingDisconnectMode is { } pendingMode)
@@ -159,6 +162,7 @@ public sealed partial class ClientController : IAsyncDisposable
             while (!_lifetime.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), _lifetime.Token);
+                await RecoverConnectorRootsAsync(_lifetime.Token);
                 if (Settings.IsConfigured && !_disconnecting && (_engine is null || _customRoots.Count < Settings.CustomBackups.Count)) await StartAsync();
                 if (!_disconnecting)
                 {
@@ -297,6 +301,7 @@ public sealed partial class ClientController : IAsyncDisposable
                 var verifiedAccount = await cloud.ConnectBackupAsync(credentials, settings.BucketName, settings.Prefix, ct);
                 settings = settings with { AccountId = verifiedAccount.Account.AccountId, BucketId = verifiedAccount.Bucket.Id };
             }
+            CheckConnectorRootOverlap(settings.RootPath,WebStorageScope.Id(WindowsBackupConnector,settings.AccountId,settings.BucketId),settings.Prefix);
             // Each account/root/prefix retains its own baseline across registration loss.
             var stateName = SyncRootMigrationIdentity.StateName(settings, settings.RootPath, settings.Prefix);
             var manifest = new SyncManifest(Path.Combine(_storage.DirectoryPath, "State", stateName + ".sqlite"));
@@ -333,7 +338,7 @@ public sealed partial class ClientController : IAsyncDisposable
             _engine = new SyncEngine(cloud, placeholders, manifest, settings,
                 Path.Combine(_storage.DirectoryPath, "Recovery"),
                 value => AddActivity(value with { Location = new(settings.RootPath, null, value.Path, settings.BucketId, settings.Prefix) }), SetStatus,
-                () => SystemIntegration.GetPauseReason(Settings), BuildInfo.ProductName);
+                () => SystemIntegration.GetPauseReason(Settings), BuildInfo.ProductName, Web.ChangeFeed(GetB2TransferRoot(settings.BucketId, settings.BucketName)));
             foreach (var folder in settings.CustomBackups)
             {
                 try { await OpenCustomRootAsync(folder, ct); }
@@ -378,7 +383,7 @@ public sealed partial class ClientController : IAsyncDisposable
                 PauseOnMetered = settings.PauseOnMetered, PauseOnBatterySaver = settings.PauseOnBatterySaver,
                 UploadConcurrency = settings.UploadConcurrency, UploadBytesPerSecond = settings.UploadBytesPerSecond,
                 DownloadConcurrency = settings.DownloadConcurrency, UploadMode = settings.UploadMode,
-                DownloadBytesPerSecond = settings.DownloadBytesPerSecond, PollSeconds = settings.PollSeconds,
+                DownloadBytesPerSecond = settings.DownloadBytesPerSecond, PollSeconds = settings.PollSeconds, ReviewRemoteChanges = settings.ReviewRemoteChanges, PermanentlyDeleteCloudHistory = settings.PermanentlyDeleteCloudHistory,
                 Theme = settings.Theme, Notifications = settings.Notifications, Exclusions = settings.Exclusions.ToArray(),
                 DisabledLegacyExclusions = settings.DisabledLegacyExclusions.ToArray(),
                 SelectedExclusions = settings.SelectedExclusions.ToArray(), GuidedExclusions = settings.GuidedExclusions.ToArray()
@@ -413,7 +418,7 @@ public sealed partial class ClientController : IAsyncDisposable
     {
         FilesOnDemand = global.FilesOnDemand, PauseOnMetered = global.PauseOnMetered, PauseOnBatterySaver = global.PauseOnBatterySaver,
         UploadConcurrency = global.UploadConcurrency, DownloadConcurrency = global.DownloadConcurrency, UploadMode = global.UploadMode,
-        UploadBytesPerSecond = global.UploadBytesPerSecond, DownloadBytesPerSecond = global.DownloadBytesPerSecond, PollSeconds = global.PollSeconds,
+        UploadBytesPerSecond = global.UploadBytesPerSecond, DownloadBytesPerSecond = global.DownloadBytesPerSecond, PollSeconds = global.PollSeconds, ReviewRemoteChanges = global.ReviewRemoteChanges, PermanentlyDeleteCloudHistory = global.PermanentlyDeleteCloudHistory,
         Exclusions = global.Exclusions.ToList(), DisabledLegacyExclusions = global.DisabledLegacyExclusions.ToList(),
         GuidedExclusions = global.GuidedExclusions.ToList()
     };
@@ -433,6 +438,8 @@ public sealed partial class ClientController : IAsyncDisposable
             UploadBytesPerSecond = update.UploadBytesPerSecond ?? previous.UploadBytesPerSecond,
             DownloadBytesPerSecond = update.DownloadBytesPerSecond ?? previous.DownloadBytesPerSecond,
             PollSeconds = update.PollSeconds ?? previous.PollSeconds,
+            ReviewRemoteChanges = update.ReviewRemoteChanges ?? previous.ReviewRemoteChanges,
+            PermanentlyDeleteCloudHistory = update.PermanentlyDeleteCloudHistory ?? previous.PermanentlyDeleteCloudHistory,
             Theme = update.Theme ?? previous.Theme,
             Notifications = update.Notifications ?? previous.Notifications,
             Exclusions = update.Exclusions?.ToList() ?? previous.Exclusions,
@@ -448,7 +455,7 @@ public sealed partial class ClientController : IAsyncDisposable
         // Concurrency also changes the engine's parallel work scheduling.
         var syncChanged = previous.UploadConcurrency != settings.UploadConcurrency || previous.DownloadConcurrency != settings.DownloadConcurrency || previous.UploadMode != settings.UploadMode || previous.FilesOnDemand != settings.FilesOnDemand ||
             previous.PauseOnMetered != settings.PauseOnMetered || previous.PauseOnBatterySaver != settings.PauseOnBatterySaver ||
-            previous.PollSeconds != settings.PollSeconds || !previous.Exclusions.SequenceEqual(settings.Exclusions) ||
+            previous.ReviewRemoteChanges != settings.ReviewRemoteChanges || previous.PermanentlyDeleteCloudHistory != settings.PermanentlyDeleteCloudHistory || previous.PollSeconds != settings.PollSeconds || !previous.Exclusions.SequenceEqual(settings.Exclusions) ||
             !previous.DisabledLegacyExclusions.SequenceEqual(settings.DisabledLegacyExclusions) ||
             !previous.SelectedExclusions.SequenceEqual(settings.SelectedExclusions) || !previous.GuidedExclusions.SequenceEqual(settings.GuidedExclusions);
         var startupChanged = previous.StartAtSignIn != settings.StartAtSignIn;
@@ -521,6 +528,8 @@ public sealed partial class ClientController : IAsyncDisposable
         {
             _engine?.Configure(settings);
             foreach (var runtime in _customRoots.Values) runtime.Engine.Configure(CustomSettings(runtime.Folder));
+            foreach(var plan in ConnectorRoots)
+                if (_connectorRoots.TryGetValue(plan.Id,out var runtime)) runtime.Engine.Configure(ConnectorSettings(plan));
         }
         Changed?.Invoke(this, EventArgs.Empty);
         return settings;
@@ -584,6 +593,7 @@ public sealed partial class ClientController : IAsyncDisposable
         if (_cloud is null) throw new IOException("Connect your B2 account first.");
         if (!Directory.Exists(folder.SourcePath)) throw new DirectoryNotFoundException("The custom backup folder is unavailable. No deletions were sent to B2.");
         ValidatePersonalRoot(folder.SourcePath);
+        CheckConnectorRootOverlap(folder.SourcePath,WebStorageScope.Id(WindowsBackupConnector,Settings.AccountId,Settings.BucketId),folder.Prefix);
         // Retain declined legacy namespaces and reopen explicitly migrated ones using the saved prefix.
         if (!PathRules.IsValidCustomBackupPrefix(Settings.Prefix, folder.Name, folder.Prefix)) throw new InvalidDataException("Custom backup settings contain an unexpected cloud prefix.");
         var placeholders = new WindowsPlaceholderService();
@@ -606,7 +616,7 @@ public sealed partial class ClientController : IAsyncDisposable
                 value => AddActivity(value with { Path = folder.Name + "/" + value.Path,
                     Location = new(folder.SourcePath, folder.Name, value.Path, activitySettings.BucketId, folder.Prefix) }),
                 value => { _customSnapshots[folder.Name] = value; PublishAggregate(); },
-                () => SystemIntegration.GetPauseReason(Settings), folder.Name);
+                () => SystemIntegration.GetPauseReason(Settings), folder.Name, Web.ChangeFeed(GetB2TransferRoot(Settings.BucketId, Settings.BucketName)));
             if (!_customRoots.TryAdd(folder.Name, new(folder, placeholders, engine)))
                 throw new IOException("A custom backup with this name is already active.");
             try { if (_disconnecting) engine.Pause(); else ApplyManualPause(engine); engine.Start(); }
@@ -689,6 +699,7 @@ public sealed partial class ClientController : IAsyncDisposable
         foreach (var profile in _backupProfiles.Values) profile.Pause(duration);
         Interlocked.Exchange(ref _manualPauseUntilTicks, duration.HasValue ? (DateTimeOffset.UtcNow + duration.Value).UtcTicks : long.MaxValue);
         _engine?.Pause(duration); foreach (var root in _customRoots.Values) root.Engine.Pause(duration);
+        foreach (var root in _connectorRoots.Values) root.Engine.Pause(duration);
         PauseAllCloudTransfers();
         ScheduleCloudTransferResume(duration);
         NotifyChanged();
@@ -707,6 +718,7 @@ public sealed partial class ClientController : IAsyncDisposable
         NotifyChanged();
         if (_maintenance) return;
         _engine?.Resume(); foreach (var root in _customRoots.Values) root.Engine.Resume();
+        foreach (var root in _connectorRoots.Values) root.Engine.Resume();
     }
     private bool ApplyManualPause(SyncEngine engine)
     {
@@ -725,6 +737,7 @@ public sealed partial class ClientController : IAsyncDisposable
     }
     internal IReadOnlyList<(SyncEngine Engine, SyncEngine.DeletionReview Review)> PendingDeletionReviews() =>
         BackupProfiles.SelectMany(p => p._customRoots.Values.Select(r => r.Engine).Prepend(p._engine).OfType<SyncEngine>())
+            .Concat(_connectorRoots.Values.Select(r=>r.Engine))
             .Select(engine => (Engine: engine, Review: engine.CaptureDeletionReview()))
             .Where(item => item.Review is not null).Select(item => (item.Engine, item.Review!)).ToArray();
 
@@ -732,6 +745,7 @@ public sealed partial class ClientController : IAsyncDisposable
         ? Task.FromException(new IOException("Finish the pending account disconnect before syncing this account."))
         : Task.WhenAll(new[] { _engine?.SyncNowAsync(_lifetime.Token) ?? Task.CompletedTask }
         .Concat(_customRoots.Values.Select(root => root.Engine.SyncNowAsync(_lifetime.Token)))
+        .Concat(_connectorRoots.Values.Select(root => root.Engine.SyncNowAsync(_lifetime.Token)))
         .Concat(_backupProfiles.Values.Where(p => p.Settings.IsConfigured).Select(p => p.SyncNowAsync())));
     public void LaunchFolder(string? backupName = null) => SystemIntegration.OpenFolder(backupName is null ? Settings.RootPath : GetCustom(backupName).Folder.SourcePath);
     public Task<IReadOnlyList<CloudObject>> GetVersionsAsync(string relativePath, string? backupName = null)
@@ -815,6 +829,7 @@ public sealed partial class ClientController : IAsyncDisposable
                 ? speed.BytesPerSecond : 0
         }).ToArray();
         var all = _customSnapshots.Select(pair => (Name: pair.Key, Snapshot: pair.Value))
+            .Concat(_connectorSnapshots.Select(pair => (Name: pair.Key, Snapshot: pair.Value)))
             .Concat(_backupProfiles.Values.Where(p => p.Settings.IsConfigured).Select(p => (Name: p.Settings.BucketName, Snapshot: p.Snapshot)))
             .Concat(_cloudTransferSnapshots.Select(pair => (Name: "Cloud transfer", Snapshot: pair.Value)))
             .Prepend((Name: "", Snapshot: _rootSnapshot)).ToArray();
@@ -827,7 +842,7 @@ public sealed partial class ClientController : IAsyncDisposable
         if (reviewed.Length > 0)
         {
             pending = reviewed.Sum(item => item.Snapshot.Pending);
-            message = $"Review required: {pending} pending deletions across {reviewed.Length} sync folders. Deletion sync is paused.";
+            message = $"Review required: {pending:N0} changes across {reviewed.Length:N0} sync folders are waiting for approval.";
         }
         else if (selected.Name.Length > 0) message = selected.Name + ": " + message;
         var previous = Snapshot;
@@ -876,7 +891,7 @@ public sealed partial class ClientController : IAsyncDisposable
         cloud.Configure(settings.UploadBytesPerSecond, settings.DownloadBytesPerSecond, limits.Uploads, limits.Downloads);
     }
 
-    private async Task HydrateTrackedAsync(IBackupSession cloud, CloudObject file, string prefix, string rootName,
+    private async Task HydrateTrackedAsync(ICloudStore cloud, CloudObject file, string prefix, string rootName,
         long offset, long length, Stream destination, CancellationToken token, ActivityLocation? location = null)
     {
         var relative = file.Key.StartsWith(prefix, StringComparison.Ordinal) ? file.Key[prefix.Length..] : file.Key;
@@ -1039,6 +1054,7 @@ public sealed partial class ClientController : IAsyncDisposable
     {
         _lifetime.Cancel();
         await _reconnectLoop;
+        await CloseConnectorRootsAsync();
         if (_cloudTransferEngine is not null) await _cloudTransferEngine.DisposeAsync();
         await Task.WhenAll(_cloudTransferRuns.Values);
         foreach (var profile in _backupProfiles.Values)

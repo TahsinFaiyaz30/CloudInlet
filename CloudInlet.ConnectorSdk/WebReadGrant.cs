@@ -10,3 +10,21 @@ public interface IWebReadGrantEndpoint
 {
     Task<WebReadGrant> CreateReadGrantAsync(TransferEntry reviewed, DateTimeOffset requestedExpiry, CancellationToken token);
 }
+
+/// <summary>Connector-owned provisioning for an independently reachable gateway or a supported hosted protocol.</summary>
+public sealed record WebLiveBinding(string Protocol, string? Gateway, System.Text.Json.JsonElement? Settings);
+public interface IWebLiveConnector
+{
+    IReadOnlyList<ConnectorField> WebFields { get; }
+    /// <summary>Upgrade an existing scope without issuing fresh credentials or extending its lifetime.</summary>
+    Task<WebLiveBinding> UpdateWebAsync(TransferLocation location, WebLiveBinding existing, CancellationToken token) =>
+        Task.FromResult(existing);
+    Task<WebLiveBinding> ConfigureWebAsync(TransferLocation location, IReadOnlyDictionary<string, string> fields,
+        bool writable, DateTimeOffset? expiresAt, CancellationToken token);
+}
+
+/// <summary>Optionally subscribe a storage location to a signed CloudInlet notification receiver.</summary>
+public interface IWebNotificationConnector
+{
+    Task EnableNotificationsAsync(TransferLocation location, Uri receiver, string signingSecret, CancellationToken token);
+}

@@ -8,8 +8,9 @@ public sealed partial class SyncEngine
     public IReadOnlyList<TransferEntry> ReviewShare(IReadOnlyList<string> paths, CancellationToken ct)
     {
         var settings = _settings;
-        var files = _manifest.ReadAll();
-        var directories = _manifest.ReadDirectories();
+        var point = paths.Count == 1 && File.Exists(paths[0]) ? PathRules.ValidateRelative(Path.GetRelativePath(settings.RootPath, paths[0]).Replace(Path.DirectorySeparatorChar, '/')) : null;
+        var files = _manifest.ReadAll(point);
+        var directories = point is null ? _manifest.ReadDirectories() : null;
         var reviewed = new List<TransferEntry>();
         foreach (var (safe, relative, folder) in SharePaths(settings, paths, ct))
         {
@@ -17,7 +18,7 @@ public sealed partial class SyncEngine
             if (folder)
             {
                 var children = Directory.GetFileSystemEntries(safe);
-                if (directories.TryGetValue(relative, out var directory)) remote = directory.Remote;
+                if (directories is not null && directories.TryGetValue(relative, out var directory)) remote = directory.Remote;
                 else if (children.Length > 0)
                 {
                     reviewed.Add(new("", relative, "", 0, Directory.GetLastWriteTimeUtc(safe), IsFolder: true));
@@ -36,10 +37,38 @@ public sealed partial class SyncEngine
         return reviewed;
     }
 
+    // A live gateway shares the folder identity. The folder's contents stay live under that scope.
+    public async Task<IReadOnlyList<TransferEntry>> PrepareLiveShareAsync(string[] paths, IProgress<string> progress, CancellationToken ct)
+    {
+        await _cycleGate.WaitAsync(ct);
+        try
+        {
+            var settings = _settings;
+            await ReadLocalJournalAsync(ct);
+            var reviewed = new List<TransferEntry>(paths.Length);
+            foreach (var item in paths)
+            {
+                var relative = PathRules.ValidateRelative(Path.GetRelativePath(settings.RootPath, item).Replace(Path.DirectorySeparatorChar, '/'));
+                var safe = PathRules.FullPath(settings.RootPath, relative);
+                if (!Directory.Exists(safe)) continue;
+                if (PathRules.IsExcluded(relative, settings, true) || new DirectoryInfo(safe).LinkTarget is not null)
+                    throw new IOException("Choose an included folder inside this backup.");
+                // The full first upload is still needed if this directory has uncommitted descendants.
+                lock (_changesGate)
+                    if (_snapshot.State != ClientState.UpToDate || _needsInventory || _dirty.Any(p => p.Equals(relative, StringComparison.OrdinalIgnoreCase) || p.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase) || relative.StartsWith(p + "/", StringComparison.OrdinalIgnoreCase)))
+                        break;
+                if (_localInventory?.Directories.Contains(relative) != true) break;
+                reviewed.Add(new("", relative, "", 0, Directory.GetLastWriteTimeUtc(safe), IsFolder: true));
+            }
+            if (reviewed.Count == paths.Length) return reviewed;
+        }
+        finally { _cycleGate.Release(); }
+        return await PrepareShareAsync(paths, progress, ct);
+    }
+
     private IEnumerable<(string Safe, string Relative, bool Folder)> SharePaths(AppSettings settings, IReadOnlyList<string> paths, CancellationToken ct)
     {
         var pending = new Stack<string>(paths);
-        var count = 0;
         while (pending.TryPop(out var path))
         {
             ct.ThrowIfCancellationRequested();
@@ -54,7 +83,6 @@ public sealed partial class SyncEngine
                 if (paths.Contains(path, StringComparer.OrdinalIgnoreCase)) throw new IOException($"The backup excludes {relative}.");
                 continue;
             }
-            if (++count > 5000) throw new IOException("Share up to 5,000 files and folders at once.");
             yield return (safe, relative, folder);
             if (folder) foreach (var child in Directory.EnumerateFileSystemEntries(safe)) pending.Push(child);
         }
@@ -64,6 +92,16 @@ public sealed partial class SyncEngine
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         ct = lifetime.Token;
+        if (paths.Count == 1 && File.Exists(paths[0]))
+        {
+            try
+            {
+                var ready = ReviewShare(paths, ct);
+                if (ready.Count == 1 && (await FindCurrentAsync(_settings.BucketId, _settings.Prefix + ready[0].RelativePath, ct))?.FileId == ready[0].Id)
+                    return ready;
+            }
+            catch (IOException) { /* A pending save needs the verified upload pipeline. */ }
+        }
         await _cycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -116,7 +154,7 @@ public sealed partial class SyncEngine
                 await _cloud.VerifyUploadAsync(marker, settings.BucketId, ct);
                 _manifest.PutDirectory(new(item.Relative, marker));
             }
-            await ReconcileAsync(ct);
+            await ReconcileAsync(ct, null, await ReadCloudInventoryAsync(settings, ct));
             return ReviewShare(paths, ct);
         }
         finally { _cycleGate.Release(); }

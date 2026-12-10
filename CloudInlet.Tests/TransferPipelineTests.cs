@@ -441,7 +441,8 @@ public sealed class TransferPipelineTests
         using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             await h.Engine.SyncNowAsync();
-            Assert.AreEqual(ClientState.Attention, h.Latest.State);
+            Assert.AreEqual(ClientState.Syncing, h.Latest.State);
+            StringAssert.Contains(h.Latest.Message, "Waiting");
             Assert.AreEqual(1, h.Cloud.UploadedCount);
             Assert.AreEqual(0, h.Cloud.Hidden.Count);
             Assert.AreEqual(previous.Remote.FileId, h.Manifest.ReadAll()["locked.txt"].Remote.FileId);

@@ -237,7 +237,7 @@ public sealed class SyncSafetyTests
     }
 
     [TestMethod]
-    public async Task FileThatBecomesUnavailableOnlyDuringFinalScanKeepsAttention()
+    public async Task NewAccessFailureOnAnUnchangedFileIsReportedOnTheNextExplicitScan()
     {
         await using var h = new Harness();
         await File.WriteAllTextAsync(h.Path("locked.txt"), "verified file");
@@ -255,7 +255,9 @@ public sealed class SyncSafetyTests
 
         Assert.AreEqual("completed healthy upload", h.Cloud.Text("healthy.txt"));
         Assert.AreEqual(saved, h.Manifest.ReadAll()["locked.txt"]);
-        Assert.AreEqual(ClientState.Attention, h.Snapshot.State, "A successful transfer must not hide a failure found by the final scan.");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.AreEqual(saved, h.Manifest.ReadAll()["locked.txt"]);
         Assert.IsTrue(h.History.Any(item => item.Kind == ActivityKind.Error && item.Path == "locked.txt"));
     }
 

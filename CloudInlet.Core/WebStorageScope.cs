@@ -6,5 +6,5 @@ namespace CloudInlet.Core;
 public static class WebStorageScope
 {
     public static string Id(string provider, string account, string container) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { provider, account, container }))).ToLowerInvariant();
+        CloudInlet.Connectors.WindowsSyncBinding.IdentityFor(provider,account,container);
 }

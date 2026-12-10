@@ -44,6 +44,7 @@ public sealed partial class ClientController
     public string[] RequiredConnectors(params string[] additional)
     {
         var ids = new HashSet<string>(additional);
+        ids.UnionWith(ConnectorRoots.Select(r=>r.Location.Provider));
         if (BackupProfiles.Any(p => p.Settings.IsConfigured || File.Exists(Path.Combine(p._storage.DirectoryPath, "credentials.dpapi")))) ids.Add("b2");
         try { if (OneDriveAccounts.Count > 0) ids.Add("onedrive"); }
         catch (Exception e) when (e is CryptographicException or IOException or JsonException)
@@ -60,6 +61,7 @@ public sealed partial class ClientController
 
     public string? ConnectorInUse(string id)
     {
+        if (ConnectorRoots.Any(r=>r.Location.Provider==id)) return "Stop its Windows sync folders before removing this connector.";
         if (id == "b2" && (_operations.CurrentCount == 0 || _cloudTransferProviderGate.CurrentCount == 0))
             return "Wait for the current connection or folder operation to finish.";
         if (id == "b2" && (_backupProfiles.Values.Any(p => p.Settings.IsConfigured) || _cloud is not null || _placeholders is not null || Settings.IsConfigured && HasRegisteredBackupRoot() ||
@@ -140,6 +142,7 @@ public sealed partial class ClientController
                 var files = await delivery.AcquireAsync(plan, false, token);
                 await Connectors.InstallAsync(plan, token, automatic: true, storeFiles: files);
             }
+            await RefreshWebBindingsAsync(token);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", "Connector update needs attention: " + e.Message)); }

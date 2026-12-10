@@ -466,7 +466,8 @@ public sealed partial class MainWindow : Window
         SyncCategory.Description = settings.FilesOnDemand ? "Files on demand is on · Windows manages downloaded files." : "Keep your files downloaded on this PC.";
         AppearanceCategory.Description = settings.Theme == "System" ? "Use your Windows theme." : $"{settings.Theme} theme";
         OpenFolderButton.IsEnabled = _viewModel.IsConfigured;
-        OpenBackupWebButton.Visibility = OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        OpenBackupWebButton.Visibility = SelectedFileWebButton.Visibility = _controller.Web.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.Visibility = _viewModel.IsConfigured && snapshot.State is not (ClientState.Syncing or ClientState.Connecting or ClientState.Attention) ? Visibility.Visible : Visibility.Collapsed;
         DashboardPauseButton.Visibility = canPauseTransfers && (snapshot.State != ClientState.Attention || _viewModel.IsTransferPauseActive) ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.IsEnabled = _viewModel.IsConfigured && !_busy;
@@ -625,6 +626,8 @@ public sealed partial class MainWindow : Window
             if (reloadPreferences || previous is null || SelectedUploadMode == previous.UploadMode)
                 UploadModeBox.SelectedItem = UploadModeBox.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.UploadMode.ToString());
             if (reloadPreferences || previous is null || MeteredBox.IsOn == previous.PauseOnMetered) MeteredBox.IsOn = settings.PauseOnMetered;
+            if (reloadPreferences || previous is null || ReviewRemoteBox.IsOn == previous.ReviewRemoteChanges) ReviewRemoteBox.IsOn = settings.ReviewRemoteChanges;
+            if (reloadPreferences || previous is null || PurgeOnDeleteBox.IsOn == previous.PermanentlyDeleteCloudHistory) PurgeOnDeleteBox.IsOn = settings.PermanentlyDeleteCloudHistory;
             if (reloadPreferences || previous is null || BatterySaverBox.IsOn == previous.PauseOnBatterySaver) BatterySaverBox.IsOn = settings.PauseOnBatterySaver;
             if (reloadPreferences || previous is null || StartAtSignInBox.IsOn == previous.StartAtSignIn) StartAtSignInBox.IsOn = settings.StartAtSignIn;
             LoadNotificationPreferences();
@@ -1473,6 +1476,8 @@ public sealed partial class MainWindow : Window
         {
             ToggleSwitch toggle when ReferenceEquals(toggle, FilesOnDemandSwitch) => new PreferenceUpdate { FilesOnDemand = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, MeteredBox) => new PreferenceUpdate { PauseOnMetered = toggle.IsOn },
+            ToggleSwitch toggle when ReferenceEquals(toggle, ReviewRemoteBox) => new PreferenceUpdate { ReviewRemoteChanges = toggle.IsOn },
+            ToggleSwitch toggle when ReferenceEquals(toggle, PurgeOnDeleteBox) => new PreferenceUpdate { PermanentlyDeleteCloudHistory = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, BatterySaverBox) => new PreferenceUpdate { PauseOnBatterySaver = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, StartAtSignInBox) => new PreferenceUpdate { StartAtSignIn = toggle.IsOn },
             _ => null
@@ -1500,6 +1505,8 @@ public sealed partial class MainWindow : Window
         {
             FilesOnDemandSwitch.IsOn = DisplaySettings.FilesOnDemand;
             MeteredBox.IsOn = DisplaySettings.PauseOnMetered;
+            ReviewRemoteBox.IsOn = DisplaySettings.ReviewRemoteChanges;
+            PurgeOnDeleteBox.IsOn = DisplaySettings.PermanentlyDeleteCloudHistory;
             BatterySaverBox.IsOn = DisplaySettings.PauseOnBatterySaver;
             StartAtSignInBox.IsOn = DisplaySettings.StartAtSignIn;
             ThemeBox.SelectedItem = ThemeBox.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == DisplaySettings.Theme);
@@ -1992,7 +1999,7 @@ public sealed partial class MainWindow : Window
     private async void ReviewDeletions_Click(object sender, RoutedEventArgs args)
     {
         if (_busy) return;
-        await RunAsync("Reviewing pending deletions…", async () =>
+        await RunAsync("Reviewing pending changes…", async () =>
         {
             var snapshot = _controller.Snapshot;
             if (snapshot.State != ClientState.Attention || !snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)) return;
@@ -2003,18 +2010,19 @@ public sealed partial class MainWindow : Window
             {
                 XamlRoot = RootGrid.XamlRoot,
                 RequestedTheme = RootGrid.RequestedTheme,
-                Title = "Approve these deletions?",
+                Title = "Apply these sync changes?",
                 Content = new ScrollViewer { MaxHeight = 320, Content = SourceImportDialog.Text(string.Join("\n\n", reviewed.Select(r => r.Review.Description))) },
-                PrimaryButtonText = $"Approve {count:N0} deletion{(count == 1 ? "" : "s")}",
+                PrimaryButtonText = $"Apply {count:N0} change{(count == 1 ? "" : "s")}",
                 CloseButtonText = "Keep paused",
                 DefaultButton = ContentDialogButton.Close
             };
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary) return;
             // Recheck after the dialog: a new scan may replace the pending set.
-            if (_controller.Snapshot.Pending != count || !_controller.Snapshot.Message.Equals(snapshot.Message, StringComparison.Ordinal))
-                throw new InvalidOperationException("The pending deletions changed. Review them again before approving.");
+            var pending = _controller.PendingDeletionReviews();
+            if (pending.Count != reviewed.Count || reviewed.Any(item => !pending.Any(current => ReferenceEquals(current.Engine, item.Engine) && current.Review.Versions.SetEquals(item.Review.Versions))))
+                throw new InvalidOperationException("The pending changes have been updated. Review them again before approving.");
             foreach (var item in reviewed) item.Engine.ApproveDeletions(item.Review);
-            ShowInfo("The reviewed deletions were approved. CloudInlet will continue syncing.");
+            ShowInfo("Changes approved. CloudInlet will continue syncing.");
         });
     }
 

@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         (ConnectorCapabilities.Browse, "Browse folders"), (ConnectorCapabilities.Read, "Download"),
         (ConnectorCapabilities.Write, "Upload"), (ConnectorCapabilities.DeleteExactVersion, "Delete verified file versions"),
         (ConnectorCapabilities.Verify, "Verify transfers"), (ConnectorCapabilities.ResumableUpload, "Resume uploads"),
-        (ConnectorCapabilities.ServerCopy, "Server-side copy"), (ConnectorCapabilities.FolderBackup, "Folder backup"),
+        (ConnectorCapabilities.ServerCopy, "Server-side copy"), (ConnectorCapabilities.FolderBackup, "Folder backup"), (ConnectorCapabilities.WindowsSync, "Windows Files On-Demand"),
         (ConnectorCapabilities.ObjectKeys, "Object keys"), (ConnectorCapabilities.HierarchicalFolders, "Folder hierarchy"),
         (ConnectorCapabilities.Checksums, "Checksums"), (ConnectorCapabilities.AccountSetup, "Connect accounts"),
         (ConnectorCapabilities.Purge, "Purge reviewed cloud files"), (ConnectorCapabilities.WebReadGrant, "Direct web access")
@@ -368,6 +368,7 @@ public sealed partial class MainWindow
         var files = await delivery.AcquireAsync(selected, true, ConnectorToken);
         await Task.Run(() => Manager.InstallAsync(selected, ConnectorToken, storeFiles: files), ConnectorToken);
         await _controller.StartAsync();
+        await _controller.RefreshWebBindingsAsync(ConnectorToken);
         return true;
     }
     private static Dictionary<string, Func<string>> AddConnectionFields(CloudInlet.Connectors.IConnectorAccountSetup setup, StackPanel panel)

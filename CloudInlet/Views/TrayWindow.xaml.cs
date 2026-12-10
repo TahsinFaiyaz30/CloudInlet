@@ -233,7 +233,7 @@ public sealed partial class TrayWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TrayOpenFolder, TrayPrimaryLabel.Text);
         QuickSyncNow.IsEnabled = settings.IsConfigured && !_busy;
         QuickOpenFolder.IsEnabled = settings.IsConfigured;
-        TrayOpenWeb.Visibility = settings.IsConfigured || _controller.Web.HasSavedProfile ? Visibility.Visible : Visibility.Collapsed;
+        TrayOpenWeb.Visibility = _controller.Web.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         PauseMenu.Visibility = _viewModel.IsTransferPauseActive ? Visibility.Collapsed : Visibility.Visible;
         ResumeMenu.Visibility = _viewModel.IsTransferPauseActive ? Visibility.Visible : Visibility.Collapsed;
         var canPauseTransfers = _viewModel.Preview is null ? _controller.CanPauseTransfers :

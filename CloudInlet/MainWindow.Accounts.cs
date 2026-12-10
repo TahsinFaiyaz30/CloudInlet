@@ -1,4 +1,5 @@
 using CloudInlet.Application;
+using CloudInlet.Connectors;
 using CloudInlet.Core;
 using CloudInlet.Views;
 using CloudInlet.Core.Transfers;
@@ -39,13 +40,55 @@ public sealed partial class MainWindow
         catch (Exception error) { if (!_closed) ShowError(error); }
     }
 
+    private async void AddConnectorSync_Click(object sender, RoutedEventArgs args)
+    {
+        if (_busy || _viewModel.Preview is not null) return;
+        try
+        {
+            var path = await DesktopPickers.PickFolderAsync(PickerOwner, "Choose the Windows folder to sync", ConnectorToken);
+            if (path is null) return;
+            var dialog = new ContentDialog { Title = "Sync a Windows folder", PrimaryButtonText = "Start sync", CloseButtonText = "Cancel", IsPrimaryButtonEnabled = false };
+            CloudLocationPicker? selection = null;
+            using var picker = new CloudLocationPicker(_controller, PickerOwner, "Cloud location", ConnectorToken,
+                () => dialog.IsPrimaryButtonEnabled = selection is { IsWorking: false, Location: not null },
+                ShowError, null, () => ConnectorCapabilities.WindowsSync | ConnectorCapabilities.Browse, cloudOnly: true);
+            selection = picker;
+            var panel = new StackPanel { Spacing = 12 };
+            panel.Children.Add(SourceImportDialog.Text("Sync changes in both directions between " + path + " and the selected cloud folder."));
+            panel.Children.Add(picker.Surface);
+            dialog.Content = panel;
+            if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking || picker.Location is not { } selected) return;
+            await _controller.AddConnectorRootAsync(path, selected, ConnectorToken);
+            ShowInfo("Windows sync started.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!_closed) ShowError(error); }
+    }
+
     private void RenderScheduledBackups(IReadOnlyList<TransferJobSnapshot> jobs)
     {
         var backups = jobs.Where(j => j.Plan.IsFolderBackup).ToArray();
-        var revision = string.Join("|", backups.Select(j => j.Plan.Id + ":" + j.State)) + ":" + _controller.AccountsVersion;
+        var revision = string.Join("|", backups.Select(j => j.Plan.Id + ":" + j.State)) + ":" + _controller.AccountsVersion + ":" + string.Join("|", _controller.ConnectorRoots.Select(p => p.Id + p.Stopping));
         if (revision == _scheduledBackupRevision) return;
         _scheduledBackupRevision = revision;
         ScheduledBackups.Children.Clear();
+        foreach (var root in _controller.ConnectorRoots)
+        {
+            var panel = new StackPanel { Spacing = 6 };
+            panel.Children.Add(SourceImportDialog.Heading(root.Location.DisplayName));
+            panel.Children.Add(SourceImportDialog.Text(root.Path + " ↔ " + root.Location.Path));
+            var stop = SourceImportDialog.ActionButton(root.Stopping ? "Retry stop" : "Stop Windows sync");
+            stop.Click += async (_, _) =>
+            {
+                try
+                {
+                    var review = new ContentDialog { Title = "Stop Windows sync?", Content = "CloudInlet will download remaining online-only files before disconnecting " + root.Path + ".", PrimaryButtonText = "Stop sync", CloseButtonText = "Cancel" };
+                    if (await ShowModalAsync(review) == ContentDialogResult.Primary) await _controller.StopConnectorRootAsync(root.Id, ConnectorToken);
+                }
+                catch (Exception e) { if (!_closed) ShowError(e); }
+            };
+            panel.Children.Add(stop); ScheduledBackups.Children.Add(panel);
+        }
         foreach (var job in backups)
         {
             var id = job.Plan.Id;
@@ -84,8 +127,12 @@ public sealed partial class MainWindow
         var profiles = _controller.BackupProfiles.Where(p => p.Settings.IsConfigured)
             .Select(p => new BackupChoice(p, _controller.AccountLabel("b2", p.BackupAccountId, p.Settings.BucketName))).ToArray();
         _renderedAccountsVersion = version;
-        var stamp = System.Text.Json.JsonSerializer.Serialize(new { accounts = accounts.Select(a => new { a.Id, a.Name }),
-            profiles = profiles.Select(p => p.Profile.BackupAccountId), preferred = _controller.DefaultAccount("b2") });
+        var stamp = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            accounts = accounts.Select(a => new { a.Id, a.Name }),
+            profiles = profiles.Select(p => p.Profile.BackupAccountId),
+            preferred = _controller.DefaultAccount("b2")
+        });
         if (_accountsRevision == stamp) return;
         _accountsRevision = stamp;
         _bindingAccounts = true;

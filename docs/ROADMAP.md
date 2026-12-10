@@ -19,4 +19,4 @@ The catalog follows the families and profiles in [Mountain Duck's official proto
 
 ## Native sync performance
 
-**Deferred, researched 3 December 2026.** Process changed paths, replay edits made while CloudInlet was closed, and schedule B2 checks independently. The handoff includes the Windows test result, implementation order, and a 60,000-file idle acceptance check. [OneDrive-style incremental sync plan](INCREMENTAL_SYNC_PLAN.md)
+CloudInlet tracks local changes through the Windows journal, catches up after restart and accepts durable remote hints from connectors. See the [incremental sync guide](INCREMENTAL_SYNC_PLAN.md) for acceptance scenarios.

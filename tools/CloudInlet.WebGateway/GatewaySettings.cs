@@ -19,7 +19,7 @@ internal sealed class GatewaySettings
     public required TransferLocation Location { get; init; }
     public string? CredentialFile { get; init; }
     public Dictionary<string, string> Options { get; init; } = [];
-    public int MaxEntries { get; init; } = 20000;
+    public int MaxEntries { get; init; } = int.MaxValue;
     public int MaxConcurrentRequests { get; init; } = 12;
     public string? OfficialSourceFile { get; init; }
     public bool AllowRestore { get; init; }
@@ -48,7 +48,7 @@ internal sealed class GatewaySettings
             !Path.IsPathFullyQualified(settings.RegistryDirectory) ||
             (settings.CredentialFile is not null && !Path.IsPathFullyQualified(settings.CredentialFile)) ||
             (settings.OfficialSourceFile is not null && !Path.IsPathFullyQualified(settings.OfficialSourceFile)) ||
-            settings.MaxEntries is < 1 or > 50000 || settings.MaxConcurrentRequests is < 1 or > 64)
+            settings.MaxEntries < 1 || settings.MaxConcurrentRequests is < 1 or > 64)
             throw new InvalidDataException("Check the gateway identity, absolute paths, location, and inventory limits.");
         if (settings.TrashKeyPrefix is { } prefix)
         {

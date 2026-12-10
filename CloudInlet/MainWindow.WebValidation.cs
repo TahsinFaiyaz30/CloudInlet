@@ -33,14 +33,15 @@ public sealed partial class MainWindow
             ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(button).GetPattern(PatternInterface.Invoke)).Invoke();
         var entry = await FindAsync(() => FindDescendant<Button>(RootGrid, b => ButtonText(b) == "Set up CloudInlet Web" && b.ActualWidth > 0 && RootGrid.ActualTheme == theme));
         Invoke(entry);
-        var dialog = await FindAsync(() => _activeDialog as WebWorkspaceDialog);
+        var dialog = await FindAsync(() => _workspaceWindow?.Surface);
         try
         {
-            var mode = await FindAsync(() => FindDescendant<ComboBox>(dialog, control => control.Header as string == "Access method"));
-            if (mode.SelectedIndex != 0 || mode.Items.Count != 2) throw new InvalidOperationException("Pairing must be the default of two access methods.");
+            var login = await FindAsync(() => FindDescendant<CheckBox>(dialog, control => Equals(control.Content, "Sign in with username and password")));
+            var pairing = await FindAsync(() => FindDescendant<CheckBox>(dialog, control => Equals(control.Content, "Pair trusted browsers")));
+            if (login.IsChecked == true || pairing.IsChecked != true) throw new InvalidOperationException("Unexpected initial access settings.");
             var suffix = theme.ToString().ToLowerInvariant();
             await UiSmokeCapture.SaveAsync(dialog, Path.Combine(output, $"pairing-setup-{suffix}.png"));
-            mode.SelectedIndex = 1;
+            login.IsChecked = true;
             var username = await FindAsync(() => FindDescendant<TextBox>(dialog, c => c.Header as string == "Username" && c.ActualHeight > 0));
             var password = await FindAsync(() => FindDescendant<PasswordBox>(dialog, c => c.Header as string == "Confirm password" && c.ActualHeight > 0));
             if (username.MaxLength != 64 || password.MaxLength != 1024) throw new InvalidOperationException("Password setup field limits changed.");
@@ -49,6 +50,6 @@ public sealed partial class MainWindow
             await FindAsync(() => FindDescendant<InfoBar>(dialog, b => b.IsOpen && b.Severity == InfoBarSeverity.Error));
             if (_controller.Web.Load() is not null) throw new InvalidOperationException("Invalid login input created a workspace.");
         }
-        finally { dialog.Hide(); }
+        finally { _workspaceWindow?.Close(); }
     }
 }

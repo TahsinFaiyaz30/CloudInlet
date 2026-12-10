@@ -17,7 +17,7 @@ using static CloudInlet.Windows.CloudFiles.CloudFilesNative;
 namespace CloudInlet.Windows.CloudFiles;
 
 /// <summary>Native Cloud Files provider. The OS owns cache residency, pinning, and Storage Sense eviction.</summary>
-public sealed class WindowsPlaceholderService : IPlaceholderService
+public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChangeJournal
 {
     // Provider identity survives the product rename; changing it would orphan existing Windows placeholders.
     public static readonly Guid ProviderId = new("cb8ba37b-49da-4693-a2be-bf88b98c6225");
@@ -237,6 +237,76 @@ public sealed class WindowsPlaceholderService : IPlaceholderService
             }
             if (wasPinned) Check(CfHydratePlaceholder(handle, 0, -1, 0, IntPtr.Zero));
         }, cancellationToken);
+    }
+
+    private StorageLibraryChangeTracker? _journal;
+    private StorageLibraryChangeReader? _journalReader;
+    public async Task<string> OpenJournalAsync(string root, CancellationToken ct)
+    {
+        var folder = await StorageFolder.GetFolderFromPathAsync(root).AsTask(ct);
+        _journal = folder.TryGetChangeTracker() ?? throw new NotSupportedException("This location has no Windows change journal.");
+        _journal.Enable();
+        return folder.FolderRelativeId + "|" + ReadDirectoryPinIntent(root).FileId;
+    }
+    public async Task<(bool Lost, IReadOnlyList<string> Paths)> ReadJournalAsync(CancellationToken ct)
+    {
+        _journal!.Enable();
+        _journalReader = _journal.GetChangeReader();
+        var batch = await _journalReader.ReadBatchAsync().AsTask(ct);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var change in batch)
+        {
+            if (change.ChangeType == StorageLibraryChangeType.ChangeTrackingLost ||
+                string.IsNullOrEmpty(change.Path) && string.IsNullOrEmpty(change.PreviousPath)) return (true, []);
+            foreach (var path in new[] { change.Path, change.PreviousPath }.Where(p=>!string.IsNullOrEmpty(p)))
+            {
+                var relative = Path.GetRelativePath(_root!,path).Replace(Path.DirectorySeparatorChar,'/');
+                if (relative == ".") return (true, []);
+                if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../",StringComparison.Ordinal)) continue;
+                paths.Add(relative);
+            }
+        }
+        if (batch.Count > 0 && paths.Count == 0) return (false, [".cloudbay"]);
+        return (false, paths.ToArray());
+    }
+    public async Task AcknowledgeJournalAsync(bool reset, CancellationToken ct)
+    {
+        if (reset) _journal!.Reset();
+        else await _journalReader!.AcceptChangesAsync().AsTask(ct);
+        _journalReader = null;
+    }
+
+    private static uint GetDirectoryState(string path)
+    {
+        using var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out var tag, 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if ((tag.Attributes & 0x10) == 0) throw new IOException("The folder was replaced by a file.");
+        return CfGetPlaceholderStateFromAttributeTag(tag.Attributes,tag.Tag);
+    }
+
+    public Task MarkDirectoryInSyncAsync(string fullPath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var path = ValidateFilePath(fullPath);
+        if (new DirectoryInfo(path).LinkTarget is not null) return Task.CompletedTask;
+        try
+        {
+            var state = GetDirectoryState(path);
+            if ((state & (Placeholder | InSync)) == (Placeholder | InSync) && state != uint.MaxValue) return Task.CompletedTask;
+            using var handle = Open(path, exclusive: true);
+            ValidateFilePath(path);
+            if (!Directory.Exists(path)) return Task.CompletedTask;
+            if (state != uint.MaxValue && (state & Placeholder) != 0)
+                Check(CfSetInSyncState(handle, 1, 0, IntPtr.Zero));
+            else
+            {
+                // PopulationPolicy.AlwaysFull keeps enumeration local. No data callback or pin change is requested.
+                var identity = SHA256.HashData(Encoding.UTF8.GetBytes("CloudInlet directory v1:" + Path.GetRelativePath(_root!,path)));
+                Check(CfConvertToPlaceholder(handle, identity, (uint)identity.Length, 1, IntPtr.Zero, IntPtr.Zero));
+            }
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException || (error.HResult & 0xffff) is 2 or 3) { }
+        return Task.CompletedTask;
     }
 
     public Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default)

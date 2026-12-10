@@ -333,7 +333,7 @@
                                         <views:ActionWrapPanel x:Name="DashboardActions" Spacing="8">
                                             <Button
                                                 x:Name="ReviewDeletionsButton"
-                                                Content="Review pending deletions"
+                                                Content="Review pending changes"
                                                 Style="{StaticResource AccentButtonStyle}"
                                                 Visibility="Collapsed"
                                                 Click="ReviewDeletions_Click"
@@ -533,6 +533,7 @@
                                            Style="{StaticResource CloudInletSecondaryTextStyle}" />
                                 <StackPanel x:Name="ScheduledBackups" Spacing="8" />
                                 <Button Content="Add folder backup" Click="AddScheduledBackup_Click" />
+                                <Button Content="Sync a Windows folder with a connector" Click="AddConnectorSync_Click" />
                             </StackPanel>
                             <StackPanel x:Name="CloudImportSection" Spacing="12" Visibility="Collapsed">
                                 <TextBlock Text="Bring in a cloud folder" Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -744,7 +745,7 @@
                                                         x:Name="FileActions"
                                                         Spacing="8">
                                                         <Button Content="Show in folder" Click="RevealSelectedFile_Click" />
-                                                        <Button Content="Open in web" Click="SelectedFileWeb_Click" />
+                                                        <Button x:Name="SelectedFileWebButton" Content="Open in web" Click="SelectedFileWeb_Click" />
                                                         <Button Content="Keep on this device" Click="PinFile_Click" />
                                                         <Button Content="Free up space" Click="FreeSpace_Click" />
                                                         <Button Content="Version history" Click="Versions_Click" />
@@ -1100,6 +1101,14 @@
                                                               AutomationProperties.Name="Pause with Battery Saver" Toggled="Preference_Toggled" />
                                             </settings:SettingsCard>
                                         </Grid>
+                                        <settings:SettingsCard Header="Review changes from cloud storage" Description="Ask before applying remote replacements or deletions to files on this PC.">
+                                            <ToggleSwitch x:Name="ReviewRemoteBox" Style="{StaticResource CloudInletToggleStyle}"
+                                                          AutomationProperties.Name="Review changes from cloud storage" Toggled="Preference_Toggled" />
+                                        </settings:SettingsCard>
+                                        <settings:SettingsCard Header="Permanently delete cloud versions" Description="When a local deletion syncs, erase every reviewed version of that file in supported storage. Leave off to keep recoverable history.">
+                                            <ToggleSwitch x:Name="PurgeOnDeleteBox" Style="{StaticResource CloudInletToggleStyle}"
+                                                          AutomationProperties.Name="Permanently delete cloud versions" Toggled="Preference_Toggled" />
+                                        </settings:SettingsCard>
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="AppearanceSettingsDetail" Spacing="24" Visibility="Collapsed" Loaded="AppearanceSettings_Loaded">

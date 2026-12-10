@@ -138,11 +138,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         HasActivity = events.Length > 0;
         RefreshTransfers(snapshot);
         foreach (var row in Activity)
-            row.Actions.SetTarget(profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null);
+            row.Actions.SetTarget(profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
         foreach (var row in _transferItems.Values)
             row.Actions.SetTarget(row.Transfer.LocalRoot is null
                 ? ActivityLocationResolver.ForTransfer(row.Transfer, settings)
-                : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null);
+                : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
         if (HasTransferSummary && snapshot.State == ClientState.Syncing)
         {
             StatusDescription = TransferSummary;
@@ -304,7 +304,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     }
 }
 
-public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
+public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, INotifyPropertyChanged
 {
     public ActivityEvent Event { get; } = activity;
     public ActivityRowActions Actions { get; } = new();
@@ -333,6 +333,21 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow
         _ => "CloudInlet"
     };
     public string FileName { get; } = string.IsNullOrEmpty(activity.Path) ? activity.Message : activity.Path.Replace('\\', '/').Split('/').Last();
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private bool _expanded;
+    public bool HasDetail => !string.IsNullOrWhiteSpace(Detail) && Detail != FileName;
+    public bool Expanded
+    {
+        get => _expanded;
+        set
+        {
+            if (_expanded == value) return;
+            _expanded = value;
+            PropertyChanged?.Invoke(this, new(nameof(Expanded)));
+            PropertyChanged?.Invoke(this, new(nameof(TrayDetailVisibility)));
+        }
+    }
+    public Microsoft.UI.Xaml.Visibility TrayDetailVisibility => HasDetail && Expanded ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string Detail { get; } = activity.Message;
     public string Path { get; } = activity.Path;
     public string TimeText { get; } = activity.Time.LocalDateTime.Date == DateTime.Today ? activity.Time.ToLocalTime().ToString("t") : activity.Time.ToLocalTime().ToString("g");
