@@ -128,6 +128,28 @@ public sealed class SyncReconciliationProgressTests
         Assert.AreEqual(1, h.Cloud.Uploads);
     }
     [TestMethod]
+    public async Task DirectoryTimestampNotificationDoesNotRescanCleanChildren()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("assets"));
+        for (int i = 0; i < 25; i++)
+        {
+            var name = $"assets/item-{i}.txt";
+            await File.WriteAllTextAsync(h.Path(name), "initial");
+            var remote = h.Cloud.Seed(name, "initial", File.GetLastWriteTimeUtc(h.Path(name)));
+            h.Manifest.Put(new(name, remote, remote.Size, remote.ModifiedUtc));
+        }
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        await h.Engine.WaitForCurrentCycleAsync(default);
+        int reads = h.Placeholders.FileStateReads;
+        Directory.SetLastWriteTimeUtc(h.Path("assets"), DateTime.UtcNow.AddMinutes(-2));
+        await File.WriteAllTextAsync(h.Path("assets/item-0.txt"), "changed");
+        await UntilAsync(() => h.Cloud.Uploads == 1 && h.Snapshot.State == ClientState.UpToDate);
+        Assert.IsTrue(h.Placeholders.FileStateReads - reads < 10, "Unchanged siblings must stay untouched after a directory timestamp notification.");
+    }
+
+    [TestMethod]
     public async Task RenamingAFolderChecksTheTwoBranchesWithoutListingTheCloudRoot()
     {
         await using var h = new Harness();

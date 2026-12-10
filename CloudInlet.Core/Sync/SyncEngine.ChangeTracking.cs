@@ -221,6 +221,18 @@ public sealed partial class SyncEngine
             (p, (string?)System.Text.Json.JsonSerializer.Serialize(f), true) : local.BlockedPaths.Contains(p) ? (p, (string?)"blocked", true) : (p, (string?)null, local.Directories.Contains(p))));
     }
 
+    private void LocalMetadataChanged(string fullPath)
+    {
+        try
+        {
+            // Directory timestamps can arrive after an inventory. Child edits and name changes
+            // have their own notifications, including both sides of a rename.
+            if (Directory.Exists(fullPath) && new DirectoryInfo(fullPath).LinkTarget is null) return;
+        }
+        catch (Exception error) when (IsUnavailableScanError(error)) { }
+        RecordPath(fullPath);
+    }
+
     private void RecordPath(string fullPath)
     {
         var path = Path.GetRelativePath(_settings.RootPath, fullPath).Replace(Path.DirectorySeparatorChar, '/');

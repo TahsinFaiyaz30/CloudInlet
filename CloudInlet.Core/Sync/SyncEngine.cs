@@ -58,7 +58,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _watcher = new FileSystemWatcher(_settings.RootPath) { IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
             InternalBufferSize = 64 * 1024 };
-        _watcher.Changed += (_, e) => RecordPath(e.FullPath); _watcher.Created += (_, e) => RecordPath(e.FullPath);
+        _watcher.Changed += (_, e) => LocalMetadataChanged(e.FullPath);
+        _watcher.Created += (_, e) => RecordPath(e.FullPath);
         _watcher.Deleted += (_, e) => LocalPathRemoved(e.FullPath);
         _watcher.Renamed += (_, e) => { LocalPathRemoved(e.OldFullPath); RecordPath(e.FullPath); };
         _watcher.Error += (_, _) => { _journalInitialized = false; InvalidateInventory(); }; _watcher.EnableRaisingEvents = true;
