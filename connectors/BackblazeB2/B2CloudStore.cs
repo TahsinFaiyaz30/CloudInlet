@@ -648,20 +648,24 @@ public sealed partial class B2CloudStore : ICloudStore
         finally { _authorizeLock.Release(); }
     }
 
-    private async Task<JsonDocument> ApiAsync(string operation, object body, CancellationToken token,
+    private async Task<JsonDocument> ApiAsync(string operation, object? body, CancellationToken token,
         bool retryNetwork = true, bool retryTransient = true)
     {
         // Serialize once; rebuilding HttpRequestMessage and content is essential for safe replay.
-        var payload = JsonSerializer.SerializeToUtf8Bytes(body);
+        var payload = body is null ? null : JsonSerializer.SerializeToUtf8Bytes(body);
         for (var attempt = 0; ; attempt++)
         {
             var auth = Current;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(_metadataTimeout);
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{auth.Account.ApiUrl}/b2api/v4/{operation}");
+            using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post,
+                $"{auth.Account.ApiUrl}/b2api/v4/{operation}");
             request.Headers.TryAddWithoutValidation("Authorization", auth.Token);
-            request.Content = new ByteArrayContent(payload);
-            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            if (payload is not null)
+            {
+                request.Content = new ByteArrayContent(payload);
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            }
             try
             {
                 using var response = await SendAsync(request, timeout.Token).ConfigureAwait(false);
@@ -876,6 +880,8 @@ public sealed partial class B2CloudStore : ICloudStore
                     "bad_sha1" or "bad_part_number" or "out_of_range" or "already_hidden" or "source_too_large" or
                     "auth_token_limit" or "upload_token_used_concurrently" or "request_timeout" or "cap_exceeded" or "length_required" or
                     "unsupported_media_type" or "method_not_allowed") code = candidate;
+                if (code == "bad_request" && OptionalString(json.RootElement, "message") == "API not enabled")
+                    code = "api_not_enabled";
             }
             catch (JsonException) { }
             return new(response.StatusCode, code);

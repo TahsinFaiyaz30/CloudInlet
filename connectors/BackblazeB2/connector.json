@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "sdk": {
     "min": "1.4.0",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Syncs Windows folders through the connector, connects private buckets to the web with a dedicated scoped key, and supports Backblaze change notifications.",
+  "releaseNotes": "Verifies that Backblaze accepted the notification rule and explains how to enable events when the account uses background checks. Web access stays inside the selected backup key’s scope.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

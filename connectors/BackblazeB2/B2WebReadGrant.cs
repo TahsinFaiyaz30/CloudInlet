@@ -18,8 +18,7 @@ public sealed partial class B2CloudStore
     public async Task<WebLiveBinding> ConfigureWebAsync(TransferLocation location, IReadOnlyDictionary<string, string> fields,
         bool writable, DateTimeOffset? expiresAt, CancellationToken token)
     {
-        var scope = await GetFolderScopeAsync(location, token);
-        var prefix = scope.Path.Length == 0 ? "" : scope.Path.TrimEnd('/') + "/";
+        var prefix = await GetWebFolderPrefixAsync(location, token);
         var required = writable ? new[] { "listFiles", "readFiles", "writeFiles", "deleteFiles" } : ["listFiles", "readFiles"];
         var keyId = fields.GetValueOrDefault("keyId")?.Trim();
         var key = fields.GetValueOrDefault("key")?.Trim();
@@ -57,30 +56,73 @@ public sealed partial class B2CloudStore
             signingSecret.Length != 32 || !signingSecret.All(char.IsAsciiLetterOrDigit)) throw new InvalidDataException("Invalid webhook setup.");
         if (!Current.Account.Capabilities.Contains("readBucketNotifications") || !Current.Account.Capabilities.Contains("writeBucketNotifications"))
             throw new IOException("The backup key needs readBucketNotifications and writeBucketNotifications to configure push. Backblaze Support may need to enable Event Notifications for this account.");
-        var scope = await GetFolderScopeAsync(location, token);
-        var prefix = scope.Path.Length == 0 ? "" : scope.Path.TrimEnd('/') + "/";
+        var prefix = await GetWebFolderPrefixAsync(location, token);
         var name = "CloudInlet-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(receiver.AbsoluteUri)))[..16];
         string[] events = ["b2:ObjectCreated:*", "b2:ObjectDeleted:*", "b2:HideMarkerCreated:*"];
-        using var existing = await ApiAsync("b2_get_bucket_notification_rules", new { bucketId = location.ContainerId }, token);
-        var body = existing.RootElement;
-        if (body.ValueKind == JsonValueKind.Array)
-            body = body.EnumerateArray().Single(rule => RequiredString(rule, "bucketId") == location.ContainerId);
-        if (body.TryGetProperty("bucketId", out var returned) && returned.GetString() != location.ContainerId)
-            throw new IOException("The provider returned rules for a different bucket.");
-        var rules = body.GetProperty("eventNotificationRules").EnumerateArray().ToArray();
-        if (rules.Any(r => r.GetProperty("isEnabled").GetBoolean() &&
-            !(r.TryGetProperty("isSuspended", out var suspended) && suspended.GetBoolean()) && r.GetProperty("objectNamePrefix").GetString() == prefix &&
-            events.All(t => r.GetProperty("eventTypes").EnumerateArray().Any(e => e.GetString() == t)) &&
-            r.GetProperty("targetConfiguration").GetProperty("url").GetString() == receiver.AbsoluteUri &&
-            OptionalString(r.GetProperty("targetConfiguration"), "hmacSha256SigningSecret") == signingSecret)) return;
-        // B2 replaces the full rule list. Never rewrite independent rules or suspended subscriptions.
-        if (rules.Length > 0) throw new IOException("This bucket already has notification rules. Add the CloudInlet rule in the B2 console using the receiver and signing secret shown here, then retry.");
-        using var saved = await ApiAsync("b2_set_bucket_notification_rules", new
+        try
         {
-            bucketId = location.ContainerId,
-            eventNotificationRules = new[]{new {name,isEnabled=true,objectNamePrefix=prefix,eventTypes=events,
-                targetConfiguration=new {targetType="webhook",url=receiver.AbsoluteUri,hmacSha256SigningSecret=signingSecret,maxEventsPerBatch=25,customHeaders=Array.Empty<object>()}}}
-        }, token, retryNetwork: false, retryTransient: false);
+            var lookup = "b2_get_bucket_notification_rules?bucketId=" + Uri.EscapeDataString(location.ContainerId);
+            using var existing = await ApiAsync(lookup, null, token);
+            var rules = GetRules(existing);
+            if (rules.Any(MatchesSubscription)) return;
+
+            // B2 replaces all rules for a bucket. Preserve independently configured and suspended rules.
+            if (rules.Length > 0)
+                throw new IOException("This bucket already has notification rules. Add the CloudInlet rule in the B2 console using the receiver and signing secret shown here, then retry.");
+            var rule = new
+            {
+                name,
+                isEnabled = true,
+                objectNamePrefix = prefix,
+                eventTypes = events,
+                targetConfiguration = new
+                {
+                    targetType = "webhook", url = receiver.AbsoluteUri, hmacSha256SigningSecret = signingSecret,
+                    maxEventsPerBatch = 25, customHeaders = Array.Empty<object>()
+                }
+            };
+            using var saved = await ApiAsync("b2_set_bucket_notification_rules",
+                new { bucketId = location.ContainerId, eventNotificationRules = new[] { rule } },
+                token, retryNetwork: false, retryTransient: false);
+            if (!GetRules(saved).Any(MatchesSubscription))
+                throw new IOException("Backblaze did not confirm an active notification rule for this location. CloudInlet will continue checking for changes.");
+        }
+        catch (B2RequestException ex) when (ex.Code == "api_not_enabled")
+        {
+            throw new IOException("Backblaze has not enabled Event Notifications for this account. CloudInlet will continue checking for changes. To enable push, request access from Backblaze Support and try again.", ex);
+        }
+
+        JsonElement[] GetRules(JsonDocument document)
+        {
+            var body = document.RootElement;
+            if (body.ValueKind == JsonValueKind.Array)
+            {
+                var matching = body.EnumerateArray().Where(x => OptionalString(x, "bucketId") == location.ContainerId).ToArray();
+                if (matching.Length != 1) throw new IOException("Backblaze did not return notification rules for the selected bucket.");
+                body = matching[0];
+            }
+            if (body.ValueKind != JsonValueKind.Object || OptionalString(body, "bucketId") != location.ContainerId ||
+                !body.TryGetProperty("eventNotificationRules", out var list) || list.ValueKind != JsonValueKind.Array)
+                throw new IOException("Backblaze did not return notification rules for the selected bucket.");
+            return list.EnumerateArray().ToArray();
+        }
+
+        bool MatchesSubscription(JsonElement rule) =>
+            rule.GetProperty("isEnabled").GetBoolean() &&
+            !(rule.TryGetProperty("isSuspended", out var suspended) && suspended.GetBoolean()) &&
+            OptionalString(rule, "objectNamePrefix") == prefix &&
+            events.All(t => rule.GetProperty("eventTypes").EnumerateArray().Any(e => e.GetString() == t)) &&
+            rule.TryGetProperty("targetConfiguration", out var target) &&
+            OptionalString(target, "url") == receiver.AbsoluteUri && OptionalString(target, "hmacSha256SigningSecret") == signingSecret;
+    }
+
+    private async Task<string> GetWebFolderPrefixAsync(TransferLocation location, CancellationToken token)
+    {
+        var scope = await GetFolderScopeAsync(location, token);
+        var prefix = scope.Path.Length == 0 ? "" : scope.Path.TrimEnd('/') + "/";
+        // A B2 filename prefix can start inside a directory. Its parent is too broad to delegate.
+        ValidateAccess(location.ContainerId, prefix, "listFiles");
+        return prefix;
     }
 
     internal WebReadGrant CreateWebReadGrant(string bucketId, string bucketName, CloudObject file, DateTimeOffset requestedExpiry)

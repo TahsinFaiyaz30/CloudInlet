@@ -20,6 +20,96 @@ public sealed class B2TransportTests
     private static readonly CloudObject File = new("version", "CloudInlet/data.txt", Data.Length, DataSha, Modified);
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task BucketNotificationsReadScopeWithGetAndConfirmRegisteredRule(bool arrayResponse)
+    {
+        var receiver = new Uri("https://cloud.example/events/workspace");
+        var writes = 0;
+        var reads = 0;
+        JsonElement[] rules = [];
+        HttpResponseMessage CurrentRules()
+        {
+            var result = new { bucketId = "bucket", eventNotificationRules = rules };
+            return arrayResponse ? Json(new[] { result }) : Json(result);
+        }
+        using var store = new B2CloudStore(new FakeHandler(async (request, ct) =>
+        {
+            switch (Operation(request))
+            {
+                case "b2_authorize_account":
+                    return Authorization(["listFiles", "readBucketNotifications", "writeBucketNotifications"]);
+                case "b2_get_bucket_notification_rules":
+                    reads++;
+                    Assert.AreEqual(HttpMethod.Get, request.Method);
+                    Assert.AreEqual("?bucketId=bucket", request.RequestUri!.Query);
+                    Assert.IsNull(request.Content);
+                    return CurrentRules();
+                case "b2_set_bucket_notification_rules":
+                    writes++;
+                    Assert.AreEqual(HttpMethod.Post, request.Method);
+                    using (var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct)))
+                    {
+                        Assert.AreEqual("bucket", body.RootElement.GetProperty("bucketId").GetString());
+                        rules = body.RootElement.GetProperty("eventNotificationRules").EnumerateArray().Select(r => r.Clone()).ToArray();
+                        Assert.AreEqual("photos/", rules.Single().GetProperty("objectNamePrefix").GetString());
+                    }
+                    return CurrentRules();
+                default:
+                    throw new AssertFailedException(Operation(request));
+            }
+        }));
+        await store.ConnectAsync(new("id", "private"));
+        for (var i = 0; i < 2; i++)
+            await store.EnableNotificationsAsync(new("b2", "account", "bucket", "", "photos", "Photos"),
+                receiver, new string('a', 32), CancellationToken.None);
+        Assert.AreEqual(2, reads);
+        Assert.AreEqual(1, writes);
+    }
+
+    [TestMethod]
+    [DataRow("disabled", "Backblaze Support")]
+    [DataRow("foreign", "selected bucket")]
+    [DataRow("unconfirmed", "did not confirm")]
+    public async Task UnavailableNotificationsLeaveMetadataCheckingInPlace(string outcome, string explanation)
+    {
+        var writes = 0;
+        using var store = new B2CloudStore(new FakeHandler((request, _) =>
+        {
+            var result = Operation(request) switch
+            {
+                "b2_authorize_account" => Authorization(["listFiles", "readBucketNotifications", "writeBucketNotifications"]),
+                "b2_get_bucket_notification_rules" when outcome == "disabled" =>
+                    Json(new { code = "bad_request", message = "API not enabled" }, HttpStatusCode.BadRequest),
+                "b2_get_bucket_notification_rules" => Json(new { bucketId = outcome == "foreign" ? "other" : "bucket", eventNotificationRules = Array.Empty<object>() }),
+                "b2_set_bucket_notification_rules" when ++writes == 1 => Json(new { bucketId = "bucket", eventNotificationRules = Array.Empty<object>() }),
+                _ => throw new AssertFailedException(Operation(request))
+            };
+            return Task.FromResult(result);
+        }));
+        await store.ConnectAsync(new("id", "private"));
+        var error = await Assert.ThrowsExceptionAsync<IOException>(() =>
+            store.EnableNotificationsAsync(new("b2", "account", "bucket", "", "", "Files"),
+                new Uri("https://cloud.example/events/workspace"), new string('b', 32), CancellationToken.None));
+        StringAssert.Contains(error.Message, explanation);
+        Assert.AreEqual(outcome == "unconfirmed" ? 1 : 0, writes);
+    }
+
+    [TestMethod]
+    public async Task WebSetupCannotDelegateTheParentOfAFilenamePrefix()
+    {
+        using var store = new B2CloudStore(new FakeHandler((request, _) =>
+        {
+            Assert.AreEqual("b2_authorize_account", Operation(request));
+            return Task.FromResult(Authorization(["listFiles", "writeKeys"], prefix: "photos/private-"));
+        }));
+        await store.ConnectAsync(new("id", "private"));
+        await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(() =>
+            store.ConfigureWebAsync(new("b2", "account", "bucket", "", "photos", "Photos"),
+                new Dictionary<string, string>(), false, null, CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task StalledMetadataHeadersRetryWithoutExposingRequestSecrets()
     {
         var attempts = 0;
