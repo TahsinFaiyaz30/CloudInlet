@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.0",
+  "previousTag": "v1.3.0",
+  "summary": "CloudInlet remembers Windows changes across restarts and can open private cloud files from another device while the backup PC is off.",
+  "categories": [
+    {
+      "title": "Windows sync and recovery",
+      "items": [
+        {
+          "text": "Ordinary saves trigger work on the changed paths. CloudInlet records Windows changes in SQLite before acknowledging them and replays unfinished work at startup. When Windows loses its journal or a folder is replaced, the app rebuilds its inventory before acting on missing files.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Renaming a folder checks its old and new storage paths. Before removing a folder, CloudInlet checks that prefix again and asks for approval if another device added or changed a file there.",
+          "commits": [
+            "37abb7842842566da8eb94f87e8194869115163e"
+          ]
+        },
+        {
+          "text": "Connectors can wake the sync engine with change notifications. CloudInlet verifies the current storage version and saves its position after the changes are applied. A disconnected feed falls back to metadata checks.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Explorer updates the status of verified folders while online-only children remain online-only. Files opened by another application can sync when sharing permits a stable read. An exclusive lock leaves the change queued for another attempt.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Review cloud replacements and deletions before applying them on Windows, or turn off that preference for automatic updates. A separate setting can permanently remove reviewed cloud versions when a local deletion syncs.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Cloud files and sharing",
+      "items": [
+        {
+          "text": "Set up a cloud location in its own Windows window. With Backblaze B2 connector 1.0.7 and the updated web service, a separate key scoped to the chosen bucket or prefix grants access while Windows is off. A location can have an owner-selected expiry.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Read private files and resume downloads through the service when the bucket blocks direct browser reads. Opening or sharing a verified file uses its storage identity. Existing direct links keep their original provider expiry.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Paired browsers can use a single-use QR code or ten-character code. The desktop app can enable both pairing and username sign-in. Activity rows keep details collapsed until opened, and their folder and web buttons respond individually to hover and press.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connector support",
+      "items": [
+        {
+          "text": "Windows sync is available to installed connectors through SDK 1.4. A connector supplies the storage location, reads and writes, and its optional change feed. Backblaze implements this contract and can register a signed notification receiver.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        },
+        {
+          "text": "Hosted storage adapters and independent gateways advertise the operations they support. The updated web app pages large libraries and supports version-checked storage edits, recovery, and file or folder operations on writable B2 connections.",
+          "commits": [
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update the desktop app and the Backblaze B2 connector in Cloud services. Existing backup settings and sync roots carry forward.",
+    "For a self-hosted web service, deploy the matching CloudInlet Web update and configure a persistent CLOUDINLET_CONNECTOR_KEY. In the Windows app open Set up CloudInlet Web and choose Connect live storage for the existing location. Enable provider notifications for faster delivery of changes made directly in B2."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build completed with zero warnings and errors. All 1,367 non-live tests passed. A signed third-party connector exercised a registered Windows sync root across restarts. A recovery test interrupted processing after Windows acknowledged a change and verified one upload after restart.",
+      "The isolated HTTPS gateway passed 65 assertions and release automation passed 153. Edge previewed and downloaded the expected bytes with browser access blocked or range headers hidden. The web API listed 60,051 synthetic files with both SQLite and PostgreSQL 18.",
+      "Cloud storage requests in these tests used a controlled provider. Live B2 delivery on the deployed service, the Store-installed build and a ten-minute idle benchmark against a 60,000-file Windows root remain separate acceptance checks."
+    ],
+    "links": [
+      {
+        "label": "Windows change tracking and recovery",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/37abb7842842566da8eb94f87e8194869115163e/docs/INCREMENTAL_SYNC_PLAN.md"
+      },
+      {
+        "label": "Private storage and browser verification",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet-Web/tree/0923fa369dfa2e30d5f754ffdc960be8294a8c8e/tests"
+      }
+    ]
+  }
+}
