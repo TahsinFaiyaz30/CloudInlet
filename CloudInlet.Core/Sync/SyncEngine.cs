@@ -201,7 +201,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             try
             {
                 if (batch is null && changes is not null && changes.Length > 0 && _nextRemoteCheck > DateTimeOffset.UtcNow &&
-                    await SyncChangedFilesAsync(changes, cycle.Token)) { CommitInventory(changes); return; }
+                    await SyncChangedFilesAsync(changes, cycle.Token)) return;
                 if (batch is null && changes is {Length: 0} && background && _nextRemoteCheck > DateTimeOffset.UtcNow && _snapshot.State == ClientState.UpToDate) return;
                 CheckRoot(_settings);
                 var settings=_settings;
@@ -248,6 +248,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 var versions = cloud.Where(item => item.Action == "upload").ToDictionary(item => item.Key, item => item.FileId, StringComparer.Ordinal);
                 bool same=_lastCloudVersions is not null && _lastCloudVersions.Count==versions.Count &&
                     versions.All(item=>_lastCloudVersions.TryGetValue(item.Key,out var old) && item.Value==old);
+                SyncSnapshot? completed = null;
                 if(changes is not {Length:0} || _snapshot.State!=ClientState.UpToDate || !same)
                 {
                     HashSet<string>? affected = null;
@@ -261,15 +262,25 @@ public sealed partial class SyncEngine : IAsyncDisposable
                                 affected.Add(path[settings.Prefix.Length..]);
                         }
                     }
-                    await ReconcileAsync(cycle.Token, changes, cloud, affected);
+                    completed = await ReconcileAsync(cycle.Token, changes, cloud, affected);
                 }
+                cycle.Token.ThrowIfCancellationRequested();
                 _lastCloudVersions=versions;
-                CommitInventory(changes);
-                if (batch is not null && _snapshot.State == ClientState.UpToDate)
+                if ((completed ?? _snapshot).State == ClientState.UpToDate)
                 {
-                    _manifest.SaveChangeCheckpoint(scope, batch.Cursor, _lastAudit);
-                    ReleaseCloudBatch();
+                    CommitInventory(changes);
+                    if (batch is not null)
+                    {
+                        _manifest.SaveChangeCheckpoint(scope, batch.Cursor, _lastAudit);
+                        ReleaseCloudBatch();
+                    }
                 }
+                else if (_journalScope is not null)
+                {
+                    // Keep acknowledged journal paths durable while a lock, conflict or review is outstanding.
+                    _manifest.InvalidateInventory();
+                }
+                if (completed is not null) SetStatus(completed);
                 _quietPolls = same && changes is {Length:0} && _snapshot.State==ClientState.UpToDate ? Math.Min(5,_quietPolls+1) : 0;
                 var delay = _feedHealthy && _snapshot.State==ClientState.UpToDate ? _lastAudit.AddHours(6) - DateTimeOffset.UtcNow :
                     TimeSpan.FromSeconds(Math.Max(settings.PollSeconds,Math.Min(900,settings.PollSeconds*(1<<_quietPolls))));
@@ -294,7 +305,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         finally { lock (_stateGate) _cycleCancellation = null; _cycleGate.Release(); }
     }
 
-    private async Task ReconcileAsync(CancellationToken ct, string[]? changes, List<CloudObject> cloudInventory, HashSet<string>? affected = null)
+    private async Task<SyncSnapshot> ReconcileAsync(CancellationToken ct, string[]? changes, List<CloudObject> cloudInventory, HashSet<string>? affected = null)
     {
         bool Relevant(string path) => affected is null || affected.Contains(path) || Ancestors(path).Any(affected.Contains);
         var settings = _settings;
@@ -624,12 +635,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         _localInventory = errors == 0 && localSnapshot.Issues.Count == 0 ? localSnapshot : null;
         var localBytes = localSnapshot.Files.Values.Where(f => f.Hydrated).Sum(f => f.Size);
-        SetStatus(new(errors == 0 && !waitingForReview ? (busyFiles > 0 ? ClientState.Syncing : ClientState.UpToDate) : ClientState.Attention,
+        return new(errors == 0 && !waitingForReview ? (busyFiles > 0 ? ClientState.Syncing : ClientState.UpToDate) : ClientState.Attention,
             waitingForReview ? $"Review required: {review.Count:N0} pending changes." :
             busyFiles > 0 && errors == 0 ? $"Waiting for {busyFiles:N0} open file(s). Changes will retry automatically." : errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
                 ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
                 : $"{errors} items need attention. Failed changes will retry.",
-            waitingForReview ? review.Count : busyFiles, final.Count, final.Values.Sum(f => f.Remote.Size), localBytes, LastSync: DateTimeOffset.UtcNow));
+            waitingForReview ? review.Count : busyFiles, final.Count, final.Values.Sum(f => f.Remote.Size), localBytes, LastSync: DateTimeOffset.UtcNow);
     }
 
     private void RefreshFileMetadata(LocalSnapshot snapshot, AppSettings settings, string relative)
@@ -749,6 +760,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         foreach (var folder in changes.SelectMany(Ancestors).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(p => p.Length))
             if (!snapshot.IsUnavailable(folder) && snapshot.Directories.Contains(folder))
                 await _placeholders.MarkDirectoryInSyncAsync(PathRules.FullPath(settings.RootPath, folder), ct);
+        ct.ThrowIfCancellationRequested();
+        CommitInventory(changes);
         if (uploads.Count > 0 || delta != 0) SetStatus(_snapshot with {State=ClientState.UpToDate, Pending=0, Message="Your files are up to date",
             FileCount=_snapshot.FileCount + added, LocalBytes=_snapshot.LocalBytes + delta, CloudBytes=_snapshot.CloudBytes + cloudDelta, LastSync=DateTimeOffset.UtcNow});
         return true;

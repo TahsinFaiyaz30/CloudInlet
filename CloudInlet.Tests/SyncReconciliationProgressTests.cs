@@ -225,8 +225,15 @@ public sealed class SyncReconciliationProgressTests
         h.Placeholders.AfterJournalAck = null;
         Assert.AreEqual(0, h.Cloud.Uploads);
         Assert.IsTrue(h.HasQueuedChange("draft.txt"));
+        int observedStatus = 0;
+        h.StatusObserved = status =>
+        {
+            if (status.State == ClientState.UpToDate && h.Cloud.Uploads == 1)
+                Interlocked.CompareExchange(ref observedStatus, h.HasQueuedChange("draft.txt") ? -1 : 1, 0);
+        };
         await h.RestartAsync();
         await UntilAsync(() => h.Cloud.Uploads == 1 && h.Snapshot.State == ClientState.UpToDate);
+        Assert.AreEqual(1, Volatile.Read(ref observedStatus), "Up-to-date must be published after the recovery queue commits.");
         Assert.IsFalse(h.HasQueuedChange("draft.txt"));
         Assert.AreEqual(1, h.Manifest.ReadAll().Count);
         await h.RestartAsync();
@@ -272,6 +279,7 @@ public sealed class SyncReconciliationProgressTests
         public SyncEngine Engine { get; private set; }
         public ConcurrentQueue<SyncSnapshot> Statuses { get; } = new();
         public SyncSnapshot Snapshot { get; private set; } = new(ClientState.NotConnected, "");
+        public Action<SyncSnapshot>? StatusObserved { get; set; }
         private readonly ICloudChangeFeed? _feed;
         private readonly bool _review;
         public Harness(ICloudChangeFeed? feed=null,bool review=false)
@@ -283,7 +291,7 @@ public sealed class SyncReconciliationProgressTests
         }
         public async Task RestartAsync() {await Engine.DisposeAsync(); Engine=NewEngine(); Engine.Start();}
         private SyncEngine NewEngine() => new(Cloud, Placeholders, Manifest, new AppSettings { RootPath = Root, BucketId = "bucket", KeyId = "key", ReviewRemoteChanges=_review },
-                System.IO.Path.Combine(_directory, "Recovery"), _ => { }, status => { Snapshot = status; Statuses.Enqueue(status); }, changeFeed:_feed);
+                System.IO.Path.Combine(_directory, "Recovery"), _ => { }, status => { StatusObserved?.Invoke(status); Snapshot = status; Statuses.Enqueue(status); }, changeFeed:_feed);
         public bool HasQueuedChange(string path)
         {
             using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=Database }.ToString());
