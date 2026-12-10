@@ -106,6 +106,7 @@
   "validation": {
     "items": [
       "The Windows Release build finished with zero warnings and errors. All 1,374 non-live tests passed, including registered sync roots, restart recovery, concurrent folder changes and the ordering of sync status and durable checkpoints.",
+      "Two isolated Debug transfer tests passed with deliberately slow verification and Windows file finalization. The upload backlog stayed bounded and resuming a paused batch preserved all previously acknowledged versions.",
       "On Windows, 60,000 files across 120 folders stayed idle for ten minutes without a full local walk, file-state read or upload. Three fallback checks listed remote metadata. A single edit reached the test connector in 313 ms with two file-state reads and zero additional root listings.",
       "The isolated HTTPS gateway passed 65 assertions and release automation passed 153. The web API listed 60,051 synthetic files with both SQLite and PostgreSQL 18. On a private B2 bucket, Edge previewed and downloaded the correct bytes with direct browser access blocked. Windows recovered an interrupted B2 upload and confirmed deletions.",
       "Notification registration and replay passed with test endpoints. The live B2 account returned API not enabled, so live webhook delivery and the Store-installed sync root have separate acceptance checks."

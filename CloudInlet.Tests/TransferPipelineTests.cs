@@ -135,7 +135,7 @@ public sealed class TransferPipelineTests
         h.Cloud.HoldDownloadCompletion = false;
         h.Cloud.ReleaseDownload.TrySetResult();
         h.Engine.Resume();
-        await h.Engine.SyncNowAsync(timeout.Token);
+        await h.WaitForTransferCompletionAsync(h.Engine.SyncNowAsync());
         Assert.AreEqual(4, h.Cloud.ReusedDownloadRanges);
         Assert.AreEqual(8L * System.Text.Encoding.UTF8.GetByteCount("recoverable completed source ranges"), h.Cloud.DownloadedPayloadBytes,
             "Resuming the drained pipeline must not download its already acknowledged ranges again.");
@@ -184,7 +184,7 @@ public sealed class TransferPipelineTests
         Assert.AreEqual(40, snapshot.Pending);
         Assert.AreEqual(0, h.Manifest.ReadAll().Count);
         h.Cloud.Release.TrySetResult();
-        await work.WaitAsync(TimeSpan.FromSeconds(10));
+        await h.WaitForTransferCompletionAsync(work);
         // Two verifying files, four buffered acknowledgments and at most two writers awaiting
         // channel admission bound the live backlog even when verification is slower than upload.
         Assert.IsTrue(h.Cloud.MaximumPendingVerification <= 8, $"Unverified upload backlog grew to {h.Cloud.MaximumPendingVerification}.");
@@ -221,7 +221,7 @@ public sealed class TransferPipelineTests
         h.Cloud.HoldVerification = false;
         h.Cloud.Release.TrySetResult();
         h.Engine.Resume();
-        await h.Engine.SyncNowAsync(timeout.Token);
+        await h.WaitForTransferCompletionAsync(h.Engine.SyncNowAsync());
         Assert.AreEqual(20, h.Manifest.ReadAll().Count);
         Assert.AreEqual(20, h.Placeholders.Marked);
         Assert.AreEqual(20, h.Cloud.UploadedCount, "Previously acknowledged matching versions should be adopted instead of uploaded again.");
@@ -734,6 +734,24 @@ public sealed class TransferPipelineTests
             Engine = CreateEngine();
         }
         public string Path(string name) => System.IO.Path.Combine(Root, name.Replace('/', System.IO.Path.DirectorySeparatorChar));
+        public async Task WaitForTransferCompletionAsync(Task cycle)
+        {
+            // Verifying a batch includes durable writes for each file. Bound time without progress.
+            (int Uploaded, int DownloadsStarted, int Marked) Progress() =>
+                (Cloud.UploadedCount, Cloud.DownloadsStarted.Count, Volatile.Read(ref Placeholders.Marked));
+
+            var previous = Progress();
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+            while (await Task.WhenAny(cycle, timer.WaitForNextTickAsync().AsTask()) != cycle)
+            {
+                var current = Progress();
+                Assert.IsTrue(cycle.IsCompleted || current != previous,
+                    $"No transfer progress for 15 seconds. Uploaded {current.Uploaded}, started {current.DownloadsStarted} downloads, marked {current.Marked}. Last sync state was {Latest.State}.");
+                previous = current;
+            }
+            await cycle;
+        }
+
         public async Task<SyncSnapshot> WaitSnapshotAsync(Func<SyncSnapshot, bool> predicate)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

@@ -27,7 +27,7 @@ internal static class UpgradeBaseline
             using var user = WindowsIdentity.GetCurrent();
             if (user.User is { } sid && WasRegistered(baseline, sid.Value)) return;
         }
-        else if (BuildInfo.Flavor == "Release")
+        else if (installation.Identity.BuildFlavor == UpdateBuildFlavor.Release)
         {
             using var portable = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\CloudInlet");
             if (portable?.GetValue("InstallLocation") is string root && portable.GetValue("DisplayVersion") is string version &&
