@@ -14,6 +14,12 @@
           ]
         },
         {
+          "text": "CloudInlet reports files as up to date after saving the Windows recovery queue and cloud checkpoint. Pending work survives a restart while a file is locked or a cloud change awaits review.",
+          "commits": [
+            "55f2bdc11ee1ee7666ebcae284b64083c6aa81c6"
+          ]
+        },
+        {
           "text": "Renaming a folder checks its old and new storage paths. Before removing a folder, CloudInlet checks that prefix again and asks for approval if another device added or changed a file there.",
           "commits": [
             "37abb7842842566da8eb94f87e8194869115163e"
@@ -49,9 +55,10 @@
       "title": "Cloud files and sharing",
       "items": [
         {
-          "text": "Set up a cloud location in its own Windows window. With Backblaze B2 connector 1.0.7 and the updated web service, a separate key scoped to the chosen bucket or prefix grants access while Windows is off. A location can have an owner-selected expiry.",
+          "text": "Set up a cloud location in its own Windows window. With Backblaze B2 connector 1.0.8 and the updated web service, a separate key scoped to the chosen bucket or prefix grants access while Windows is off. A location can have an owner-selected expiry.",
           "commits": [
-            "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
+            "ae47d1bd036e7058fcabf0fb068780fc0bba2820",
+            "7703f61a580a27a0c18680f04277428c5ca00f26"
           ]
         },
         {
@@ -78,6 +85,12 @@
           ]
         },
         {
+          "text": "Backblaze connector 1.0.8 confirms the notification rule before enabling push. If the account needs Event Notifications enabled by Backblaze Support, CloudInlet continues checking cloud metadata and explains the next step.",
+          "commits": [
+            "7703f61a580a27a0c18680f04277428c5ca00f26"
+          ]
+        },
+        {
           "text": "Hosted storage adapters and independent gateways advertise the operations they support. The updated web app pages large libraries and supports version-checked storage edits, recovery, and file or folder operations on writable B2 connections.",
           "commits": [
             "ae47d1bd036e7058fcabf0fb068780fc0bba2820"
@@ -92,9 +105,10 @@
   ],
   "validation": {
     "items": [
-      "The Windows Release build completed with zero warnings and errors. The non-live suite covered a signed third-party connector using a registered Windows sync root, crash recovery after an acknowledged event, concurrent changes during a folder move and directory timestamp notifications.",
-      "The isolated HTTPS gateway passed 65 assertions and release automation passed 153. Edge previewed and downloaded the expected bytes with browser access blocked or range headers hidden. The web API listed 60,051 synthetic files with both SQLite and PostgreSQL 18.",
-      "A native Windows acceptance test using a dedicated live B2 bucket recovered an interrupted upload and confirmed deletions under its isolated test prefix. Hosted provider notification delivery, the Store-installed build and the extended idle benchmark have separate acceptance checks."
+      "The Windows Release build finished with zero warnings and errors. All 1,374 non-live tests passed, including registered sync roots, restart recovery, concurrent folder changes and the ordering of sync status and durable checkpoints.",
+      "On Windows, 60,000 files across 120 folders stayed idle for ten minutes without a full local walk, file-state read or upload. Three fallback checks listed remote metadata. A single edit reached the test connector in 313 ms with two file-state reads and zero additional root listings.",
+      "The isolated HTTPS gateway passed 65 assertions and release automation passed 153. The web API listed 60,051 synthetic files with both SQLite and PostgreSQL 18. On a private B2 bucket, Edge previewed and downloaded the correct bytes with direct browser access blocked. Windows recovered an interrupted B2 upload and confirmed deletions.",
+      "Notification registration and replay passed with test endpoints. The live B2 account returned API not enabled, so live webhook delivery and the Store-installed sync root have separate acceptance checks."
     ],
     "links": [
       {
