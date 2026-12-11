@@ -258,6 +258,10 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
         {
             if (change.ChangeType == StorageLibraryChangeType.ChangeTrackingLost ||
                 string.IsNullOrEmpty(change.Path) && string.IsNullOrEmpty(change.PreviousPath)) return (true, []);
+            // Directory timestamp and indexing notifications include our own Explorer metadata writes.
+            // Child creation, deletion, moves and replacements have distinct journal records.
+            if (change.IsOfType(StorageItemTypes.Folder) && change.ChangeType is
+                StorageLibraryChangeType.ContentsChanged or StorageLibraryChangeType.IndexingStatusChanged) continue;
             foreach (var path in new[] { change.Path, change.PreviousPath }.Where(p=>!string.IsNullOrEmpty(p)))
             {
                 var relative = Path.GetRelativePath(_root!,path).Replace(Path.DirectorySeparatorChar,'/');
@@ -276,36 +280,31 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
         _journalReader = null;
     }
 
-    private static uint GetDirectoryState(string path)
-    {
-        using var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out var tag, 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        if ((tag.Attributes & 0x10) == 0) throw new IOException("The folder was replaced by a file.");
-        return CfGetPlaceholderStateFromAttributeTag(tag.Attributes,tag.Tag);
-    }
-
     public Task MarkDirectoryInSyncAsync(string fullPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var path = ValidateFilePath(fullPath);
-        if (new DirectoryInfo(path).LinkTarget is not null) return Task.CompletedTask;
-        try
+        // Explorer, folder watchers and Windows known folders can keep enumeration handles open
+        // indefinitely. An attribute handle is sufficient for both directory metadata operations.
+        using var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out var tag, 8))
         {
-            var state = GetDirectoryState(path);
-            if ((state & (Placeholder | InSync)) == (Placeholder | InSync) && state != uint.MaxValue) return Task.CompletedTask;
-            using var handle = Open(path, exclusive: true);
-            ValidateFilePath(path);
-            if (!Directory.Exists(path)) return Task.CompletedTask;
-            if (state != uint.MaxValue && (state & Placeholder) != 0)
-                Check(CfSetInSyncState(handle, 1, 0, IntPtr.Zero));
-            else
-            {
-                // PopulationPolicy.AlwaysFull keeps enumeration local. No data callback or pin change is requested.
-                var identity = SHA256.HashData(Encoding.UTF8.GetBytes("CloudInlet directory v1:" + Path.GetRelativePath(_root!,path)));
-                Check(CfConvertToPlaceholder(handle, identity, (uint)identity.Length, 1, IntPtr.Zero, IntPtr.Zero));
-            }
+            var error = Marshal.GetLastWin32Error();
+            if (error is 2 or 3) return Task.CompletedTask;
+            throw new Win32Exception(error);
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException || (error.HResult & 0xffff) is 2 or 3) { }
+        if ((tag.Attributes & (uint)FileAttributes.Directory) == 0) return Task.CompletedTask;
+        var state = CfGetPlaceholderStateFromAttributeTag(tag.Attributes, tag.Tag);
+        var placeholder = state != uint.MaxValue && (state & Placeholder) != 0;
+        if (placeholder && (state & InSync) != 0) return Task.CompletedTask;
+        if (!placeholder && (tag.Attributes & (uint)FileAttributes.ReparsePoint) != 0) return Task.CompletedTask;
+
+        if (placeholder) Check(CfSetInSyncState(handle, 1, 0, IntPtr.Zero));
+        else
+        {
+            var identity = SHA256.HashData(Encoding.UTF8.GetBytes("CloudInlet directory v1:" + Path.GetRelativePath(_root!, path)));
+            Check(CfConvertToPlaceholder(handle, identity, (uint)identity.Length, 1, IntPtr.Zero, IntPtr.Zero));
+        }
         return Task.CompletedTask;
     }
 

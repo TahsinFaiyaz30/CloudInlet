@@ -147,6 +147,45 @@ public sealed partial class SyncEngine : IAsyncDisposable
         catch (Exception error) when (error is SemaphoreFullException or ObjectDisposedException) { }
     }
 
+    // Touched only inside the cycle gate. A startup reconciliation verifies folder status again.
+    private readonly HashSet<string> _deferredFolderStatus = new(StringComparer.OrdinalIgnoreCase);
+    private bool _verifyAllFolderStatus = true;
+    private long _nextFolderStatusTicks = long.MaxValue;
+
+    private async Task MarkVerifiedDirectoryAsync(AppSettings settings, string folder, CancellationToken ct)
+    {
+        var full = PathRules.FullPath(settings.RootPath, folder);
+        try
+        {
+            if (Directory.Exists(full)) await _placeholders.MarkDirectoryInSyncAsync(full, ct);
+            _deferredFolderStatus.Remove(folder);
+        }
+        catch (Exception ex) when (IsUnavailableScanError(ex))
+        {
+            var firstFailure = _deferredFolderStatus.Add(folder);
+            if (firstFailure && !SharingViolation(ex) && (ex.HResult & 0xffff) != 802 &&
+                ex is not System.ComponentModel.Win32Exception { NativeErrorCode: 802 })
+                Record(ActivityKind.Error, folder, "Windows could not update this folder's Explorer status. CloudInlet will retry. " + FileSystemError.Describe(ex));
+            Interlocked.CompareExchange(ref _nextFolderStatusTicks, DateTime.UtcNow.AddSeconds(15).Ticks, long.MaxValue);
+        }
+    }
+
+    private async Task RetryFolderStatusAsync(CancellationToken ct)
+    {
+        if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _nextFolderStatusTicks)) return;
+        foreach (var folder in _deferredFolderStatus.ToArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (_changesGate)
+                if (_needsInventory || _dirty.Count != 0) break;
+            if (_localInventory is { } local && local.Directories.Contains(folder) && !local.IsUnavailable(folder) &&
+                !PathRules.IsExcluded(folder, _settings, true))
+                await MarkVerifiedDirectoryAsync(_settings, folder, ct);
+            else _deferredFolderStatus.Remove(folder);
+        }
+        Interlocked.Exchange(ref _nextFolderStatusTicks, _deferredFolderStatus.Count == 0 ? long.MaxValue : DateTime.UtcNow.AddSeconds(30).Ticks);
+    }
+
     private async Task BackgroundAsync()
     {
         try
@@ -156,6 +195,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
             while (!_lifetime.IsCancellationRequested)
             {
                 var untilPoll = _nextRemoteCheck - DateTimeOffset.UtcNow;
+                var folderRetry = Interlocked.Read(ref _nextFolderStatusTicks);
+                if (folderRetry != long.MaxValue && _snapshot.State == ClientState.UpToDate)
+                    untilPoll = TimeSpan.FromTicks(Math.Min(untilPoll.Ticks, folderRetry - DateTime.UtcNow.Ticks));
                 var delay = untilPoll > TimeSpan.Zero ? untilPoll : TimeSpan.Zero;
                 if (await _wake.WaitAsync(delay, _lifetime.Token))
                     await Task.Delay(150, _lifetime.Token);
@@ -202,7 +244,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
             {
                 if (batch is null && changes is not null && changes.Length > 0 && _nextRemoteCheck > DateTimeOffset.UtcNow &&
                     await SyncChangedFilesAsync(changes, cycle.Token)) return;
-                if (batch is null && changes is {Length: 0} && background && _nextRemoteCheck > DateTimeOffset.UtcNow && _snapshot.State == ClientState.UpToDate) return;
+                if (batch is null && changes is {Length: 0} && background && _nextRemoteCheck > DateTimeOffset.UtcNow && _snapshot.State == ClientState.UpToDate)
+                {
+                    await RetryFolderStatusAsync(cycle.Token);
+                    return;
+                }
                 CheckRoot(_settings);
                 var settings=_settings;
                 var scope=FeedScope(settings);
@@ -623,14 +669,21 @@ public sealed partial class SyncEngine : IAsyncDisposable
             foreach (var file in final.Keys) folders.UnionWith(Ancestors(file));
             IEnumerable<string>? touchedFolders=affected ?? (changes is {Length:>0} ? changes.ToHashSet(StringComparer.OrdinalIgnoreCase) : null);
             var candidates = touchedFolders is null ? folders : touchedFolders.Concat(_inventoryWrites).SelectMany(p => Ancestors(p).Prepend(p)).Where(folders.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (touchedFolders is null || _verifyAllFolderStatus || _rebuiltInventory)
+            {
+                _verifyAllFolderStatus = false;
+                _deferredFolderStatus.RemoveWhere(folder => !folders.Contains(folder));
+                candidates = folders;
+            }
             foreach (var folder in candidates.OrderByDescending(p => p.Length))
             {
                 ct.ThrowIfCancellationRequested();
-                if (pendingFolders.ContainsKey(folder) || localSnapshot.IsUnavailable(folder) || PathRules.IsExcluded(folder, settings, true) || WasRemovedDuringPass(folder)) continue;
-                var full = PathRules.FullPath(settings.RootPath,folder);
-                try { if (Directory.Exists(full)) await _placeholders.MarkDirectoryInSyncAsync(full, ct); }
-                catch (Exception error) when (IsUnavailableScanError(error))
-                { PendingPath(folder); errors++; Record(ActivityKind.Error, folder, FileSystemError.Describe(error)); }
+                if (pendingFolders.ContainsKey(folder) || localSnapshot.IsUnavailable(folder) || PathRules.IsExcluded(folder, settings, true) || WasRemovedDuringPass(folder))
+                {
+                    _deferredFolderStatus.Remove(folder);
+                    continue;
+                }
+                await MarkVerifiedDirectoryAsync(settings, folder, ct);
             }
         }
         _localInventory = errors == 0 && localSnapshot.Issues.Count == 0 ? localSnapshot : null;
@@ -759,7 +812,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         if (snapshot.Issues.Count > 0) return false;
         foreach (var folder in changes.SelectMany(Ancestors).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(p => p.Length))
             if (!snapshot.IsUnavailable(folder) && snapshot.Directories.Contains(folder))
-                await _placeholders.MarkDirectoryInSyncAsync(PathRules.FullPath(settings.RootPath, folder), ct);
+                await MarkVerifiedDirectoryAsync(settings, folder, ct);
         ct.ThrowIfCancellationRequested();
         CommitInventory(changes);
         if (uploads.Count > 0 || delta != 0) SetStatus(_snapshot with {State=ClientState.UpToDate, Pending=0, Message="Your files are up to date",

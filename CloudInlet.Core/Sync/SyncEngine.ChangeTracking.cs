@@ -169,7 +169,8 @@ public sealed partial class SyncEngine
         if (_placeholders is not ILocalChangeJournal journal || _watcher is null || _journalRetry > DateTimeOffset.UtcNow) return;
         try
         {
-            if (!_journalInitialized)
+            var opening = !_journalInitialized;
+            if (opening)
             {
                 _journalInitialized = true;
                 long epoch;
@@ -186,7 +187,8 @@ public sealed partial class SyncEngine
                 })) { _localInventory = inventory; lock (_changesGate) if (_invalidations == epoch) _needsInventory = false; }
             }
             if (_journalScope is null) return;
-            while (true)
+            const int batchBudget = 8;
+            for (var read = 0; read < batchBudget; read++)
             {
                 var batch = await journal.ReadJournalAsync(ct);
                 if (batch.Lost)
@@ -198,6 +200,13 @@ public sealed partial class SyncEngine
                 if (batch.Paths.Count == 0) break;
                 _manifest.JournalChanges(batch.Paths.Where(p => !ConnectorPathsExcluded(p)).ToArray());
                 await journal.AcknowledgeJournalAsync(false, ct);
+                if (read + 1 == batchBudget)
+                {
+                    // The watcher covers new changes. If previous downtime still has unconsumed
+                    // records, establish a current baseline before trusting the restored inventory.
+                    if (opening) lock (_changesGate) _needsInventory = true;
+                    Wake();
+                }
             }
             lock (_changesGate) _dirty.UnionWith(_manifest.PendingLocalChanges());
         }

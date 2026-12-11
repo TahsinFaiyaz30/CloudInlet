@@ -51,7 +51,18 @@ public static class NativePlaceholderSmokeTest
             checks.Add("Created online-only placeholder with remote identity, size, and timestamp.");
 
             var folder = Path.GetDirectoryName(path)!;
-            await service.MarkDirectoryInSyncAsync(folder, cancellationToken);
+            using (var observer = CloudFilesNative.CreateFileW(folder, 1, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
+            {
+                Require(!observer.IsInvalid, "The test folder must have an open enumeration handle.");
+                await service.MarkDirectoryInSyncAsync(folder, cancellationToken);
+                Require(service.IsPlaceholder(folder), "Conversion must succeed while the original directory enumeration handle stays open.");
+                // The observer predates conversion. A newly opened file object sees the Cloud Files context.
+                using var converted = CloudFilesNative.CreateFileW(folder, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+                Require(!converted.IsInvalid, "The converted directory must remain accessible.");
+                CloudFilesNative.Check(CloudFilesNative.CfSetInSyncState(converted, 0, 0, IntPtr.Zero));
+                Require(service.HasLocalChanges(folder), "The test must clear the actual Explorer in-sync flag.");
+                await service.MarkDirectoryInSyncAsync(folder, cancellationToken);
+            }
             Require(service.IsPlaceholder(folder) && !service.HasLocalChanges(folder), "Explorer must see the verified directory in sync.");
             Require(!service.IsHydrated(path) && downloads == 0, "Marking a folder must not read online-only children.");
             checks.Add("Marked the parent directory in sync without hydrating its child.");

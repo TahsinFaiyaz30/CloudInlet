@@ -184,6 +184,8 @@ internal static class CloudFilesNative
     [DllImport("cldapi.dll")] [return: MarshalAs(UnmanagedType.U1)] internal static extern bool CfReferenceProtectedHandle(ProtectedHandle handle);
     [DllImport("cldapi.dll")] internal static extern void CfReleaseProtectedHandle(ProtectedHandle handle);
     [DllImport("cldapi.dll")] internal static extern IntPtr CfGetWin32HandleFromProtectedHandle(ProtectedHandle handle);
+    [DllImport("cldapi.dll")] internal static extern int CfConvertToPlaceholder(SafeFileHandle handle, byte[] identity, uint identityLength, uint flags, IntPtr usn, IntPtr overlapped);
+    [DllImport("cldapi.dll")] internal static extern int CfSetInSyncState(SafeFileHandle handle, uint state, uint flags, IntPtr usn);
     [DllImport("cldapi.dll")] internal static extern int CfConvertToPlaceholder(ProtectedHandle handle, byte[] identity, uint identityLength, uint flags, IntPtr usn, IntPtr overlapped);
     [DllImport("cldapi.dll")] internal static extern int CfUpdatePlaceholder(ProtectedHandle handle, in Metadata metadata, byte[] identity, uint identityLength, IntPtr ranges, uint count, uint flags, IntPtr usn, IntPtr overlapped);
     [DllImport("cldapi.dll", EntryPoint = "CfUpdatePlaceholder")]

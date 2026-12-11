@@ -162,6 +162,20 @@ public sealed class B2PcSyncAcceptanceTests
             }
             Assert.IsFalse(File.Exists(filePath) || Directory.Exists(folder));
             TestContext.WriteLine("Confirmed PC file and empty-folder deletions in the B2 current listing and history after two scans.");
+
+            engine.Start();
+            var observed = Directory.CreateDirectory(Path.Combine(root, "observed")).FullName;
+            using var observer = new FileSystemWatcher(observed) { EnableRaisingEvents = true };
+            using var watchDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            watchDeadline.CancelAfter(TimeSpan.FromMinutes(1));
+            while (!native.IsPlaceholder(observed) || native.HasLocalChanges(observed)) await Task.Delay(150, watchDeadline.Token);
+            var changed = "saved with the directory open"u8.ToArray();
+            await File.WriteAllBytesAsync(Path.Combine(observed, "watch.txt"), changed, ct);
+            while (status?.State != ClientState.UpToDate || !manifest.ReadAll().ContainsKey("observed/watch.txt"))
+                await Task.Delay(150, watchDeadline.Token);
+            await CheckBytes("observed/watch.txt", changed);
+            Assert.IsFalse(native.HasLocalChanges(observed));
+            TestContext.WriteLine("An open directory received its Explorer status and a subsequent save reached B2 automatically.");
         }
         finally
         {

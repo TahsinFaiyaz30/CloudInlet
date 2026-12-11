@@ -31,6 +31,23 @@ public sealed class SyncReconciliationProgressTests
     }
 
     [TestMethod]
+    public async Task OpenDirectoryDoesNotBlockIndependentSavesOrInvalidateTheInventory()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Desktop"));
+        h.Placeholders.HeldDirectory = h.Path("Desktop");
+        h.Engine.Start();
+        await UntilAsync(() => h.Placeholders.HeldDirectoryAttempts > 0 && h.Snapshot.State == ClientState.UpToDate);
+        var scans = h.Statuses.Count(s => s.Message.StartsWith("Checking local files:", StringComparison.Ordinal));
+        await File.WriteAllTextAsync(h.Path("another.txt"), "a separate save");
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("another.txt") && h.Snapshot.State == ClientState.UpToDate);
+        Assert.AreEqual(scans, h.Statuses.Count(s => s.Message.StartsWith("Checking local files:", StringComparison.Ordinal)));
+        h.Placeholders.HeldDirectory = null;
+        await h.Placeholders.Marked.Task.WaitAsync(TimeSpan.FromSeconds(40));
+        Assert.AreEqual(scans, h.Statuses.Count(s => s.Message.StartsWith("Checking local files:", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public async Task AwaitingFolderUploadReportsTheFolderInsteadOfAnonymousFinishing()
     {
         await using var h = new Harness();
@@ -321,6 +338,19 @@ public sealed class SyncReconciliationProgressTests
         {
             Journal.TryDequeue(out _);
             if (AfterJournalAck is { } pause) await pause(ct);
+        }
+        public volatile string? HeldDirectory;
+        public int HeldDirectoryAttempts;
+        public readonly TaskCompletionSource Marked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task MarkDirectoryInSyncAsync(string path, CancellationToken ct)
+        {
+            if (path == HeldDirectory)
+            {
+                Interlocked.Increment(ref HeldDirectoryAttempts);
+                throw new IOException("Directory is open", unchecked((int)0x80070020));
+            }
+            Marked.TrySetResult();
+            return Task.CompletedTask;
         }
         public bool RejectSeparateDirtyProbe;
         public int FileStateReads;
