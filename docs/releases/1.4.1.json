@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.1",
+  "previousTag": "v1.4.0",
+  "summary": "CloudInlet keeps syncing while folders are open in Windows and brings web storage, browser pairing and sign-in settings into the main app.",
+  "categories": [
+    {
+      "title": "Windows sync and File Explorer",
+      "items": [
+        {
+          "text": "Verified folders can update their Explorer status while another application is watching them. A busy folder badge retries independently, so nearby file saves continue uploading and the recovery checkpoint can advance.",
+          "commits": [
+            "0ea6e64aa7656bb3051adb741116aed2dbb2a6b5"
+          ]
+        },
+        {
+          "text": "CloudInlet processes Windows journal records in batches and ignores folder timestamp notifications from its own status updates. When a large backlog spans a restart, it checks the current local tree before relying on the saved inventory.",
+          "commits": [
+            "0ea6e64aa7656bb3051adb741116aed2dbb2a6b5"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Web workspace and browser access",
+      "items": [
+        {
+          "text": "Open CloudInlet Web in the navigation sidebar to connect an existing backup, browse cloud locations, manage browsers, configure sign-in methods or share files. Browser-opening commands become available once a storage location is connected.",
+          "commits": [
+            "0978bad6215a9ce578b8750dd8db96712bfe75c8"
+          ]
+        },
+        {
+          "text": "Opening a workspace, folder or file no longer creates a pairing invitation. Use Pair a browser and confirm in the browser. Previously paired browsers require one fresh pairing after the companion web update. Password sessions continue to work.",
+          "commits": [
+            "0978bad6215a9ce578b8750dd8db96712bfe75c8"
+          ]
+        },
+        {
+          "text": "Workspace and sharing passwords now accept eight or more characters on Windows and in CloudInlet Web.",
+          "commits": [
+            "0978bad6215a9ce578b8750dd8db96712bfe75c8"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Backblaze B2 and connector setup",
+      "items": [
+        {
+          "text": "The B2 connector accepts standard single-bucket keys and explains account, bucket, prefix and missing-permission errors separately. Accounts that can create keys can delegate access automatically. A key covering a parent folder requires explicit approval, and web edits follow the access selected for the location.",
+          "commits": [
+            "0978bad6215a9ce578b8750dd8db96712bfe75c8"
+          ]
+        },
+        {
+          "text": "Connector SDK 1.4.1 lets providers supply their own setup guidance and optional credential fields on the Web page.",
+          "commits": [
+            "0978bad6215a9ce578b8750dd8db96712bfe75c8"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update the desktop app, then open Cloud services to update the Backblaze B2 connector to 1.0.9. Existing Windows backup profiles stay in place.",
+    "If you host CloudInlet Web yourself, deploy the companion web update. To reconnect a previously paired browser, open CloudInlet Web in the Windows app, choose Pair a browser and confirm on the device."
+  ],
+  "validation": {
+    "items": [
+      "Windows acceptance verified directory status with an enumeration handle open. A save made in that directory uploaded automatically to a private B2 test bucket and the downloaded bytes matched.",
+      "The desktop Web setup was exercised in light and dark themes. Edge tests covered an unpaired bucket link, cancelling and confirming pairing, eight-character sharing passwords, and downloading private files."
+    ],
+    "links": [
+      {
+        "label": "CloudInlet Web verification",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet-Web/actions/runs/48789220075"
+      },
+      {
+        "label": "Windows and B2 acceptance coverage",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/0ea6e64aa7656bb3051adb741116aed2dbb2a6b5/CloudInlet.Tests/B2PcSyncAcceptanceTests.cs"
+      }
+    ]
+  }
+}
