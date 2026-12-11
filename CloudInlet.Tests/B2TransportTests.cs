@@ -102,8 +102,14 @@ public sealed class B2TransportTests
         using var store = new B2CloudStore(new FakeHandler((request, _) =>
         {
             Assert.AreEqual("b2_authorize_account", Operation(request));
-            return Task.FromResult(Authorization(["listFiles", "readFiles", "writeFiles", "deleteFiles", "readBucketNotifications", "writeBucketNotifications"],
-                [new { id = "bucket", name = "my-bucket" }]));
+            // B2 returns these capabilities together for a standard single-bucket Read and Write key.
+            string[] capabilities = [
+                "listAllBucketNames", "listBuckets", "readBuckets", "writeBuckets", "listFiles", "readFiles",
+                "writeFiles", "deleteFiles", "shareFiles", "readBucketEncryption", "writeBucketEncryption",
+                "readBucketReplications", "writeBucketReplications", "readBucketNotifications", "writeBucketNotifications",
+                "readBucketLogging", "writeBucketLogging", "readBucketLifecycleRules", "writeBucketLifecycleRules"
+            ];
+            return Task.FromResult(Authorization(capabilities, [new { id = "bucket", name = "my-bucket" }]));
         }));
         await store.ConnectAsync(new("pc", "local-only"));
         var location = new TransferLocation("b2", "account", "bucket", "", "photos", "Photos");
@@ -114,6 +120,50 @@ public sealed class B2TransportTests
         var binding = await store.ConfigureWebAsync(location, webKey, false, null, default);
         Assert.AreEqual("photos/", binding.Settings!.Value.GetProperty("prefix").GetString());
         Assert.IsFalse(binding.Settings.Value.GetProperty("writable").GetBoolean());
+        var editable = await store.ConfigureWebAsync(location, webKey, true, null, default);
+        Assert.IsTrue(editable.Settings!.Value.GetProperty("writable").GetBoolean());
+    }
+
+    [TestMethod]
+    [DataRow("writeKeys")]
+    [DataRow("unrecognizedCapability")]
+    public async Task WebKeyIdentifiesUnsupportedPermissions(string capability)
+    {
+        using var store = new B2CloudStore(new FakeHandler((request, _) =>
+        {
+            Assert.AreEqual("b2_authorize_account", Operation(request));
+            return Task.FromResult(Authorization(["listFiles", "readFiles", capability], [new { id = "bucket", name = "my-bucket" }]));
+        }));
+        await store.ConnectAsync(new("desktop-id", "desktop-secret"));
+        var fields = new Dictionary<string, string> { ["keyId"] = "web-id", ["key"] = "web-secret" };
+        var error = await Assert.ThrowsExceptionAsync<IOException>(() =>
+            store.ConfigureWebAsync(new("b2", "account", "bucket", "", "", "Files"), fields, false, null, default));
+        StringAssert.Contains(error.Message, capability);
+    }
+
+    [TestMethod]
+    public async Task WebSetupWithKeyIssuanceDelegatesOnlyTheSelectedFolderAndFileOperations()
+    {
+        using var store = new B2CloudStore(new FakeHandler(async (request, ct) =>
+        {
+            if (Operation(request) == "b2_authorize_account") return Authorization(["listFiles", "writeKeys"]);
+            Assert.AreEqual("b2_create_key", Operation(request));
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));
+            var body = payload.RootElement;
+            Assert.AreEqual("bucket", body.GetProperty("bucketIds").EnumerateArray().Single().GetString());
+            Assert.AreEqual("photos/", body.GetProperty("namePrefix").GetString());
+            CollectionAssert.AreEquivalent(new[] { "listFiles", "readFiles", "writeFiles", "deleteFiles" },
+                body.GetProperty("capabilities").EnumerateArray().Select(x => x.GetString()).ToArray());
+            return Json(new { applicationKeyId = "web-id", applicationKey = "issued-secret" });
+        }));
+        await store.ConnectAsync(new("desktop-id", "desktop-secret"));
+        Assert.IsTrue(store.SetupAdvice.CredentialsOptional);
+        var binding = await store.ConfigureWebAsync(new("b2", "account", "bucket", "", "photos", "Photos"),
+            new Dictionary<string, string>(), true, null, default);
+        var settings = binding.Settings!.Value;
+        Assert.AreEqual("web-id", settings.GetProperty("keyId").GetString());
+        Assert.AreEqual("issued-secret", settings.GetProperty("key").GetString());
+        Assert.IsFalse(settings.ToString().Contains("desktop-secret", StringComparison.Ordinal));
     }
 
     [TestMethod]

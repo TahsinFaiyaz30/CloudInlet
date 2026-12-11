@@ -11,8 +11,8 @@ namespace CloudInlet.Core.B2;
 public sealed partial class B2CloudStore
 {
     public WebSetupAdvice SetupAdvice => new(Current.Account.Capabilities.Contains("writeKeys")
-        ? "CloudInlet can create a separate key for this location. Your backup key stays on this PC."
-        : "Your backup key cannot create keys. In Backblaze App Keys, create a separate key for this bucket. The website uses it while this PC is off. Choose Read Only for viewing or Read and Write for editing.",
+        ? "Select Connect live storage to let Backblaze issue a web key for this location. Your backup key stays on this PC."
+        : "Your backup key stays on this PC. It can access files but cannot issue keys. For access while this PC is off, enter a separate web key for this bucket. If you already made one, reuse it. To create one, choose Read Only or Read and Write in Backblaze App Keys.",
         Current.Account.Capabilities.Contains("writeKeys"), "allowParentPrefix",
         "Allow a web key that also covers other folders in this bucket. CloudInlet Web will expose only the selected folder.");
 
@@ -31,7 +31,7 @@ public sealed partial class B2CloudStore
         bool allowParentPrefix = fields.GetValueOrDefault("allowParentPrefix") == "true";
         if (string.IsNullOrEmpty(key) && string.IsNullOrEmpty(keyId))
         {
-            if (!Current.Account.Capabilities.Contains("writeKeys")) throw new IOException("Create a dedicated application key in Backblaze for this bucket and exact folder prefix, then enter it here.");
+            if (!Current.Account.Capabilities.Contains("writeKeys")) throw new IOException("Enter the ID and secret of a separate web key for this bucket. You can reuse a web key you already created.");
             using var issued = await ApiAsync("b2_create_key", new
             {
                 accountId = Current.Account.AccountId,
@@ -63,13 +63,15 @@ public sealed partial class B2CloudStore
             string[] bucketCapabilities = [
                 "listAllBucketNames", "listBuckets", "readBuckets", "writeBuckets",
                 "readBucketEncryption", "writeBucketEncryption", "readBucketRetentions", "writeBucketRetentions",
+                "readBucketLifecycleRules", "writeBucketLifecycleRules",
                 "listFiles", "readFiles", "shareFiles", "writeFiles", "deleteFiles",
                 "readFileLegalHolds", "writeFileLegalHolds", "readFileRetentions", "writeFileRetentions",
                 "bypassGovernance", "readBucketReplications", "writeBucketReplications", "readBucketNotifications", "writeBucketNotifications",
                 "readBucketLogging", "writeBucketLogging"
             ];
-            if (auth.Account.Capabilities.Except(bucketCapabilities).Any())
-                throw new IOException("Use a standard bucket-scoped key without account administration permissions.");
+            var unsupported = auth.Account.Capabilities.Except(bucketCapabilities).Order(StringComparer.Ordinal).ToArray();
+            if (unsupported.Length > 0)
+                throw new IOException($"CloudInlet Web cannot accept these B2 permissions ({string.Join(", ", unsupported)}). Choose a standard key for this bucket.");
         }
         return new("b2-native-v4", null, JsonSerializer.SerializeToElement(new { bucket = location.ContainerId, prefix, keyId, key, writable, allowParentPrefix, until = expiresAt?.ToUnixTimeMilliseconds() }));
     }

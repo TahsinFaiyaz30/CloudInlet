@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "sdk": {
     "min": "1.4.1",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Connects standard single-bucket web keys, explains missing permissions, and offers automatic key creation for eligible accounts. A broader file prefix requires explicit approval.",
+  "releaseNotes": "Fixes web setup rejecting standard Backblaze keys with bucket lifecycle permissions. Setup explains when your existing web key can be reused and names any unsupported permissions.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",
