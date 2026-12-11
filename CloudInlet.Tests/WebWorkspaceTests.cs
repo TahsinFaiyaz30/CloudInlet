@@ -32,7 +32,8 @@ public sealed class WebWorkspaceTests
         using var fixture = new WorkspaceFixture();
         await fixture.Enroll();
         var expiry = DateTimeOffset.UtcNow.AddHours(1);
-        const string password = "fixture sharing password";
+        const string password = "12345678";
+        Assert.ThrowsException<ArgumentException>(() => WebWorkspace.SharingKey(password[..7], new byte[32]));
         var result = await fixture.Store.CreateShareAsync("Sample", new(1, true, false, [], password),
             [new("item", "file.txt", 3, "v1", false, expiry, "https://storage.example.invalid/read-only", expiry)],
             null, [], expiry, [new("Folder/file.txt", false, "file.txt")], "Backup", null, null, default);
@@ -91,7 +92,9 @@ public sealed class WebWorkspaceTests
         using var fixture = new WorkspaceFixture();
         var profile = await fixture.Enroll();
         var vault = WebWorkspace.Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
-        var link = await fixture.Store.CreatePairingAsync(default);
+        var (link, code) = await fixture.Store.CreatePairingCodeAsync(default);
+        Assert.AreEqual(10, code.Length);
+        Assert.IsTrue(code.Any(char.IsLetter) && code.Any(char.IsDigit));
         Assert.AreEqual(WebOrigin + "/", link.GetLeftPart(UriPartial.Path));
         var fragment = link.Fragment.Split('.');
         Assert.AreEqual("#pair=" + PairId, fragment[0]);
@@ -104,9 +107,10 @@ public sealed class WebWorkspaceTests
         Assert.AreEqual(B64(vault), Read(Open(pairKey, Read(pair.Body, "box")), "key"));
         Assert.IsFalse(pair.Body.Contains(B64(profile.OwnerKey), StringComparison.Ordinal));
         Assert.IsFalse(pair.Body.Contains(fragment[1], StringComparison.Ordinal));
-        Assert.AreNotEqual(link.AbsoluteUri, (await fixture.Store.CreatePairingAsync(default)).AbsoluteUri);
+        Assert.AreNotEqual(link.AbsoluteUri, (await fixture.Store.CreatePairingCodeAsync(default)).Link.AbsoluteUri);
 
-        const string password = "an isolated test passphrase";
+        const string password = "12345678";
+        await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.SetAccessModeAsync("reader_1", password[..7], default));
         await fixture.Store.SetAccessModeAsync(" Reader_1 ", password, default);
         var account = fixture.Calls.Last();
         Assert.AreEqual("/api/account", account.Path);
@@ -127,15 +131,16 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
-    public async Task OpensOnlyAPublishedFolderAndKeepsThePairingSecretInTheFragment()
+    public async Task OpeningPublishedFoldersNeverCreatesAPairingGrant()
     {
         using var fixture = new WorkspaceFixture();
         await fixture.Enroll();
-        await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.OpenInBrowserAsync(ConnectionId, true, default));
+        Assert.ThrowsException<InvalidOperationException>(() => fixture.Store.BrowserUri(ConnectionId));
+        await fixture.Store.SetAccessModeAsync(null, null, default);
         var location = new TransferLocation("fixture", "account", "bucket", "folder", "library", "My library");
         await fixture.Store.PublishAsync(location, [], default);
         var requestCount = fixture.Calls.Count;
-        var passwordUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, false, default);
+        var passwordUrl = fixture.Store.BrowserUri(ConnectionId);
         Assert.AreEqual(WebOrigin + "/?workspace=" + WorkspaceId + "&location=" + ConnectionId, passwordUrl.AbsoluteUri);
         Assert.AreEqual(requestCount, fixture.Calls.Count);
         var roots = new[] { new WebFolder(location with { Path = "" }, "", ConnectionId),
@@ -149,13 +154,13 @@ public sealed class WebWorkspaceTests
         var elsewhere = WebDestination.ForBackup(roots, _ => false, "scope", "private/file", true, false);
         Assert.IsNull(elsewhere.ConnectionId);
         Assert.AreEqual("scope", elsewhere.Storage);
-        var reveal = await fixture.Store.OpenInBrowserAsync(ConnectionId, false, default, item with { ConnectionId = ConnectionId });
+        var reveal = fixture.Store.BrowserUri(ConnectionId, item with { ConnectionId = ConnectionId });
         Assert.AreEqual(passwordUrl.Query, reveal.Query);
         Assert.AreEqual("#reveal=A%20%2B%20%23.pdf", reveal.Fragment);
-        var pairingUrl = await fixture.Store.OpenInBrowserAsync(ConnectionId, true, default);
-        Assert.AreEqual(passwordUrl.Query, pairingUrl.Query);
+        Assert.AreEqual(requestCount, fixture.Calls.Count);
+        var pairingUrl = (await fixture.Store.CreatePairingCodeAsync(default)).Link;
         StringAssert.StartsWith(pairingUrl.Fragment, "#pair=" + PairId + ".");
-        await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.OpenInBrowserAsync("bad&location=other", true, default));
+        Assert.ThrowsException<ArgumentException>(() => fixture.Store.BrowserUri("bad&location=other"));
     }
 
     [TestMethod]

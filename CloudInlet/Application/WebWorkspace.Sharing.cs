@@ -169,7 +169,7 @@ internal sealed partial class WebWorkspace
     internal static byte[] SharingKey(string password, byte[] linkKey)
     {
         if (password.Length == 0) return linkKey.ToArray();
-        if (password.Length is < 12 or > 1024) throw new ArgumentException("Use a sharing password of 12–1,024 characters.");
+        ValidateNewPassword(password);
         var input = Encoding.UTF8.GetBytes(password);
         byte[] salt = [.. "CloudInlet share password v1\n"u8, .. linkKey];
         try { return Rfc2898DeriveBytes.Pbkdf2(input, salt, 600_000, HashAlgorithmName.SHA256, 32); }

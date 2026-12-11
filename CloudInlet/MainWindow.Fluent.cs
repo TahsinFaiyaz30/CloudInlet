@@ -56,6 +56,7 @@ public sealed partial class MainWindow
         new("Activity", "activity", "transfer queue progress history speed copy move resume cancel"),
         new("Folder backup", "backup", "desktop documents pictures downloads folders custom import"),
         new("Files", "files", "explorer storage versions restore download pin free space"),
+        new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices sharing"),
         new("Cloud services", "services", "providers connect accounts install connectors catalog packages source publisher private"),
         new("Files and storage", "settings/sync", "on demand exclusions exclude filters storage sense disk"),
         new("Transfers and power", "settings/network", "network bandwidth upload download limits speed concurrency metered battery"),
@@ -119,6 +120,7 @@ public sealed partial class MainWindow
         "activity" => "",
         "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
         "files" => "Open your backed-up files, manage disk space, and recover earlier versions.",
+        "web" => "Manage your web workspace, connected storage and trusted browsers.",
         "services" => "Connect your storage accounts and manage their connectors.",
         "settings" => _settingsRoute switch
         {
@@ -146,6 +148,7 @@ public sealed partial class MainWindow
         if (double.IsFinite(homeWidth) && homeWidth > 0)
             ArrangeTiles(HomeQuickActions, homeWidth >= 576 * scale ? 2 : 1);
         HomeCloudTransferCard.IsEnabled = !_busy && _viewModel.Preview is null;
+        WebPage.IsEnabled = !_busy && _viewModel.Preview is null;
         ServicesPage.IsEnabled = !_busy && _viewModel.Preview is null;
 
         NavigationStatusCard.Visibility = Navigation.IsPaneOpen && Navigation.DisplayMode == NavigationViewDisplayMode.Expanded && _viewModel.IsConfigured

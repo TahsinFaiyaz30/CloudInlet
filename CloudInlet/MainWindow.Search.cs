@@ -126,6 +126,7 @@ public sealed partial class MainWindow
     private static string NavigationSearchGlyph(string route) => route switch
     {
         "overview" => "\uE80F", "activity" => "\uE81C", "backup" => "\uE8B7", "files" => "\uE8A5",
+        "web" => "\uE774",
         "services" or "settings/account" or "settings/onedrive" => "\uE753",
         _ => "\uE713"
     };

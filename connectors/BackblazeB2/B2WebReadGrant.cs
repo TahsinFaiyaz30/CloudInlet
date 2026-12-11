@@ -10,8 +10,14 @@ namespace CloudInlet.Core.B2;
 
 public sealed partial class B2CloudStore
 {
+    public WebSetupAdvice SetupAdvice => new(Current.Account.Capabilities.Contains("writeKeys")
+        ? "CloudInlet can create a separate key for this location. Your backup key stays on this PC."
+        : "Your backup key cannot create keys. In Backblaze App Keys, create a separate key for this bucket. The website uses it while this PC is off. Choose Read Only for viewing or Read and Write for editing.",
+        Current.Account.Capabilities.Contains("writeKeys"), "allowParentPrefix",
+        "Allow a web key that also covers other folders in this bucket. CloudInlet Web will expose only the selected folder.");
+
     public IReadOnlyList<ConnectorField> WebFields => [
-        new("keyId", "Dedicated web application key ID (optional if this account can create keys)"),
+        new("keyId", "Web application key ID"),
         new("key", "Dedicated web application key", true)
     ];
 
@@ -22,6 +28,7 @@ public sealed partial class B2CloudStore
         var required = writable ? new[] { "listFiles", "readFiles", "writeFiles", "deleteFiles" } : ["listFiles", "readFiles"];
         var keyId = fields.GetValueOrDefault("keyId")?.Trim();
         var key = fields.GetValueOrDefault("key")?.Trim();
+        bool allowParentPrefix = fields.GetValueOrDefault("allowParentPrefix") == "true";
         if (string.IsNullOrEmpty(key) && string.IsNullOrEmpty(keyId))
         {
             if (!Current.Account.Capabilities.Contains("writeKeys")) throw new IOException("Create a dedicated application key in Backblaze for this bucket and exact folder prefix, then enter it here.");
@@ -42,12 +49,29 @@ public sealed partial class B2CloudStore
             if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(keyId) || keyId == _credentials?.KeyId)
                 throw new IOException("Use a separate bucket-restricted web key, with both its ID and secret.");
             var auth = await AuthorizeAsync(new B2Credentials(keyId, key), token);
-            string[] permitted = ["listBuckets", "readBuckets", "listAllBucketNames", "shareFiles", "readBucketEncryption", "readFileLegalHolds", "readFileRetentions", .. required];
-            if (auth.Account.AccountId != Current.Account.AccountId || auth.Account.AllowedBucketId != location.ContainerId ||
-                (auth.Account.AllowedNamePrefix ?? "") != prefix || required.Except(auth.Account.Capabilities).Any() ||
-                auth.Account.Capabilities.Except(permitted).Any()) throw new IOException("The web key must match this bucket, folder and access level.");
+            if (auth.Account.AccountId != Current.Account.AccountId)
+                throw new IOException("This key belongs to a different Backblaze account.");
+            if (auth.Account.AllowedBucketId != location.ContainerId)
+                throw new IOException("Restrict the web key to this single bucket in Backblaze App Keys.");
+            var keyPrefix = auth.Account.AllowedNamePrefix ?? "";
+            if (!prefix.StartsWith(keyPrefix, StringComparison.Ordinal))
+                throw new IOException("This key cannot access the selected folder. Check its file name prefix in Backblaze.");
+            if (keyPrefix != prefix && !allowParentPrefix)
+                throw new IOException($"Use the file name prefix '{prefix}' or approve the broader key scope for this folder.");
+            var missing = required.Except(auth.Account.Capabilities).ToArray();
+            if (missing.Length > 0) throw new IOException("The web key is missing: " + string.Join(", ", missing) + ".");
+            string[] bucketCapabilities = [
+                "listAllBucketNames", "listBuckets", "readBuckets", "writeBuckets",
+                "readBucketEncryption", "writeBucketEncryption", "readBucketRetentions", "writeBucketRetentions",
+                "listFiles", "readFiles", "shareFiles", "writeFiles", "deleteFiles",
+                "readFileLegalHolds", "writeFileLegalHolds", "readFileRetentions", "writeFileRetentions",
+                "bypassGovernance", "readBucketReplications", "writeBucketReplications", "readBucketNotifications", "writeBucketNotifications",
+                "readBucketLogging", "writeBucketLogging"
+            ];
+            if (auth.Account.Capabilities.Except(bucketCapabilities).Any())
+                throw new IOException("Use a standard bucket-scoped key without account administration permissions.");
         }
-        return new("b2-native-v4", null, JsonSerializer.SerializeToElement(new { bucket = location.ContainerId, prefix, keyId, key, writable, until = expiresAt?.ToUnixTimeMilliseconds() }));
+        return new("b2-native-v4", null, JsonSerializer.SerializeToElement(new { bucket = location.ContainerId, prefix, keyId, key, writable, allowParentPrefix, until = expiresAt?.ToUnixTimeMilliseconds() }));
     }
 
     public async Task EnableNotificationsAsync(TransferLocation location, Uri receiver, string signingSecret, CancellationToken token)

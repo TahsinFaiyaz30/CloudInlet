@@ -90,6 +90,7 @@ public sealed partial class MainWindow : Window
     public string CurrentPageTitle => PageTitle.Text;
     public string CurrentRoute => SettingsPage.Visibility == Visibility.Visible
         ? _settingsRoute == "home" ? "settings" : $"settings/{_settingsRoute}"
+        : WebPage.Visibility == Visibility.Visible ? "web"
         : ServicesPage.Visibility == Visibility.Visible ? "services"
         : ActivityPage.Visibility == Visibility.Visible ? "activity"
         : BackupPage.Visibility == Visibility.Visible ? "backup"
@@ -152,6 +153,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            _workspaceView?.Dispose();
             _statusMotion.Dispose();
             DisposeWindowSizeConstraints();
             _backupUiLifetime.Cancel();
@@ -282,7 +284,7 @@ public sealed partial class MainWindow : Window
 
     private static string NormalizeNavigationRoute(string? route) => route?.Trim() switch
     {
-        "activity" => "activity", "backup" => "backup", "files" => "files", "services" or "connectors" => "services", "settings" or "settings/home" => "settings",
+        "activity" => "activity", "backup" => "backup", "files" => "files", "services" or "connectors" => "services", "web" => "web", "settings" or "settings/home" => "settings",
         string custom when custom.StartsWith("settings/provider-", StringComparison.Ordinal) && CloudInlet.Core.Connectors.ConnectorFormat.ValidId(custom[18..]) => custom,
         "settings/b2-transfer" => "settings/account", "settings/account" => "settings/account", "settings/onedrive" => "settings/onedrive", "settings/sync" => "settings/sync",
         "settings/network" => "settings/network", "settings/appearance" => "settings/appearance",
@@ -366,9 +368,9 @@ public sealed partial class MainWindow : Window
         FrameworkElement expectedPage = page switch
         {
             "activity" => ActivityPage, "backup" => BackupPage, "files" => FilesPage,
-            "settings" => SettingsPage, "services" => ServicesPage, _ => OverviewPage
+            "settings" => SettingsPage, "services" => ServicesPage, "web" => WebPage, _ => OverviewPage
         };
-        FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage];
+        FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage, WebPage];
         var expectedSelection = NavigationItemForRoute(route);
         if (CurrentRoute != route || expectedSelection is null || !ReferenceEquals(Navigation.SelectedItem, expectedSelection) ||
             pages.Any(item => (item.Visibility == Visibility.Visible) != ReferenceEquals(item, expectedPage)) ||
@@ -392,7 +394,7 @@ public sealed partial class MainWindow : Window
         var pages = new (string Name, FrameworkElement Element)[]
         {
             ("overview", OverviewPage), ("activity", ActivityPage), ("backup", BackupPage),
-            ("files", FilesPage), ("settings", SettingsPage), ("services", ServicesPage)
+            ("files", FilesPage), ("settings", SettingsPage), ("services", ServicesPage), ("web", WebPage)
         };
         var selectedFlags = string.Join(",", Navigation.MenuItems.Concat(Navigation.FooterMenuItems)
             .OfType<NavigationViewItem>().Select(item => $"{Item(item)}:{item.IsSelected}"));
@@ -535,7 +537,7 @@ public sealed partial class MainWindow : Window
     {
         if (page != "settings") OneDriveSettingsDetail.Content = null;
         _currentPage = page;
-        FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage];
+        FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage, WebPage];
         foreach (var item in pages) item.Visibility = Visibility.Collapsed;
         var selected = page switch
         {
@@ -543,12 +545,20 @@ public sealed partial class MainWindow : Window
             "backup" => BackupPage,
             "files" => FilesPage,
             "settings" => SettingsPage,
-            "services" => ServicesPage,
+            "services" => ServicesPage, "web" => WebPage,
             _ => OverviewPage
         };
         selected.Visibility = Visibility.Visible;
         UpdateStatusMotion();
         UpdatePageHeader();
+        if (page == "web") EnterWebPage();
+        else if (_workspaceView is not null)
+        {
+            _workspaceView.Dispose();
+            _workspaceView = null;
+            WebHost.Content = null;
+            _pendingWebShare = null;
+        }
         if (page == "services") EnterConnectors();
         if (page == "overview") RefreshConnectorRecovery();
         if (page == "backup") RefreshBackups(refreshMetadata: true);
@@ -567,6 +577,7 @@ public sealed partial class MainWindow : Window
             "backup" => "Folder backup",
             "files" => "Files",
             "services" => "Cloud services",
+            "web" => "CloudInlet Web",
             "settings" => _settingsRoute switch
             {
                 var route when route.StartsWith("provider-", StringComparison.Ordinal) => Manager.Snapshot.Installed.GetValueOrDefault(route[9..])?.Current.Manifest.Name ?? "Connector accounts",
@@ -655,7 +666,7 @@ public sealed partial class MainWindow : Window
         // A max-width StackPanel inside ScrollViewer can be centered using its
         // natural desired width even when it is arranged wider. Give it the
         // current viewport width explicitly so cards never slide offscreen.
-        foreach (var (viewer, content) in new[] { (OverviewPage, OverviewContent), (BackupPage, BackupContent), (FilesPage, FilesContent), (SettingsPage, SettingsContent) })
+        foreach (var (viewer, content) in new[] { (OverviewPage, OverviewContent), (BackupPage, BackupContent), (FilesPage, FilesContent), (SettingsPage, SettingsContent), (WebPage, WebContent) })
             if (viewer.ActualWidth > 0) content.Width = Math.Min(PageColumnWidth, viewer.ActualWidth);
         var headerWidth = ContentLayoutGrid.ActualWidth - PageHeader.Margin.Left - PageHeader.Margin.Right;
         if (headerWidth > 0) PageHeader.Width = Math.Min(PageColumnWidth, headerWidth);

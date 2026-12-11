@@ -7,6 +7,7 @@ using System.Text.Json;
 using CloudInlet.Core;
 using CloudInlet.Core.B2;
 using CloudInlet.Core.Sync;
+using CloudInlet.Core.Transfers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace CloudInlet.Tests;
@@ -93,6 +94,26 @@ public sealed class B2TransportTests
                 new Uri("https://cloud.example/events/workspace"), new string('b', 32), CancellationToken.None));
         StringAssert.Contains(error.Message, explanation);
         Assert.AreEqual(outcome == "unconfirmed" ? 1 : 0, writes);
+    }
+
+    [TestMethod]
+    public async Task WebKeyAcceptsStandardBucketCapabilitiesAndRequiresConsentForAParentPrefix()
+    {
+        using var store = new B2CloudStore(new FakeHandler((request, _) =>
+        {
+            Assert.AreEqual("b2_authorize_account", Operation(request));
+            return Task.FromResult(Authorization(["listFiles", "readFiles", "writeFiles", "deleteFiles", "readBucketNotifications", "writeBucketNotifications"],
+                [new { id = "bucket", name = "my-bucket" }]));
+        }));
+        await store.ConnectAsync(new("pc", "local-only"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "photos", "Photos");
+        var webKey = new Dictionary<string, string> { ["keyId"] = "web", ["key"] = "secondary" };
+        var mismatch = await Assert.ThrowsExceptionAsync<IOException>(() => store.ConfigureWebAsync(location, webKey, false, null, default));
+        StringAssert.Contains(mismatch.Message, "prefix");
+        webKey["allowParentPrefix"] = "true";
+        var binding = await store.ConfigureWebAsync(location, webKey, false, null, default);
+        Assert.AreEqual("photos/", binding.Settings!.Value.GetProperty("prefix").GetString());
+        Assert.IsFalse(binding.Settings.Value.GetProperty("writable").GetBoolean());
     }
 
     [TestMethod]

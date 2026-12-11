@@ -43,7 +43,9 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private bool? _configured;
-    internal bool IsConfigured => _configured ??= Load() is { WorkspaceId: not null, SetupComplete: true };
+    private static bool HasLocations(WebProfile? profile) => profile is { WorkspaceId: not null, SetupComplete: true } &&
+        profile.Folders.Any(folder => folder.ConnectionId is not null);
+    internal bool IsConfigured => _configured ??= HasLocations(Load());
 
     internal WebProfile? Load()
     {
@@ -62,7 +64,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     private void Save(WebProfile profile)
     {
         var plain = JsonSerializer.SerializeToUtf8Bytes(profile, Json);
-        try { ClientStorage.AtomicWrite(_path, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser)); _configured = profile.SetupComplete && profile.WorkspaceId is not null; }
+        try { ClientStorage.AtomicWrite(_path, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser)); _configured = HasLocations(profile); }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
@@ -85,8 +87,6 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         return hash.GetHashAndReset();
     }
     internal static string Proof(byte[] key) => Base64Url(Derive("CloudInlet owner v1\n"u8, key));
-
-    internal Task<Uri> CreatePairingAsync(CancellationToken token) => IssuePairingAsync(RandomNumberGenerator.GetBytes(32), token);
 
     internal async Task<(Uri Link, string Code)> CreatePairingCodeAsync(CancellationToken token)
     {
@@ -114,9 +114,11 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(plain); CryptographicOperations.ZeroMemory(vaultKey); }
     }
 
-    internal async Task<Uri> OpenInBrowserAsync(string? connectionId, bool pair, CancellationToken token, WebDestination? destination = null)
+    internal Uri BrowserUri(string? connectionId, WebDestination? destination = null)
     {
         var profile = ReadyProfile();
+        if (!profile.SetupComplete || !profile.Folders.Any(folder => folder.ConnectionId is not null))
+            throw new InvalidOperationException("Connect a storage location on the CloudInlet Web page first.");
         if (connectionId is not null && (!ValidId(connectionId) || !profile.Folders.Any(folder => folder.ConnectionId == connectionId)))
             throw new ArgumentException("Choose a published location in this workspace.", nameof(connectionId));
         var target = new UriBuilder(profile.WebOrigin)
@@ -124,7 +126,6 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
             Query = "workspace=" + profile.WorkspaceId + (connectionId is null ? "" : "&location=" + connectionId)
         };
         var fragment = new List<string>();
-        if (pair) fragment.Add((await CreatePairingAsync(token)).Fragment[1..]);
         if (destination is not null)
         {
             if (destination.Storage is not null) fragment.Add("storage=" + destination.Storage);
@@ -209,13 +210,20 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         }
     }
 
+    internal const int MinimumPasswordLength = 8;
+    internal static void ValidateNewPassword(string password)
+    {
+        if (password.Length is < MinimumPasswordLength or > 1024)
+            throw new ArgumentException($"Use a password of {MinimumPasswordLength}–1,024 characters.");
+    }
+
     internal static string ValidatePasswordLogin(string? username, string password)
     {
         username = username?.Trim().ToLowerInvariant();
         if (username is null || username.Length is < 3 or > 64 || !char.IsAsciiLetterOrDigit(username[0]) ||
             !username.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
             throw new ArgumentException("Use 3–64 letters, numbers, periods, underscores or hyphens for the username.");
-        if (password.Length is < 12 or > 1024) throw new ArgumentException("Use a password of 12–1,024 characters.");
+        ValidateNewPassword(password);
         return username;
     }
 

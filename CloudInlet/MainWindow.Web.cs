@@ -8,22 +8,20 @@ namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
-    private WebWorkspaceWindow? _workspaceWindow;
-    private Task ShowWebSettingsAsync()
+    private WebWorkspaceView? _workspaceView;
+    private string[]? _pendingWebShare;
+
+    private void EnterWebPage()
     {
-        if (_workspaceWindow is not null) { _workspaceWindow.Activate(); return _webSettingsClosed!.Task; }
-        var window = _workspaceWindow = new WebWorkspaceWindow(_controller, RootGrid.RequestedTheme, ConnectorToken);
-        var closed = _webSettingsClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        window.Closed += async (_, _) =>
+        if (_workspaceView is not null) return;
+        _workspaceView = new WebWorkspaceView(_controller, PickerOwner, ConnectorToken, ShowExplorerShareAsync, () =>
         {
-            _workspaceWindow = null; _webSettingsClosed = null;
-            closed.TrySetResult();
-            if (!_closed && window.ShareSelection is { } selection) await ShowExplorerShareAsync(selection);
-        };
-        window.Activate();
-        return closed.Task;
+            if (_pendingWebShare is not { } selection) return;
+            _pendingWebShare = null;
+            DispatcherQueue.TryEnqueue(async () => { if (!_closed && CurrentRoute == "web") await ShowExplorerShareAsync(selection); });
+        });
+        WebHost.Content = _workspaceView;
     }
-    private TaskCompletionSource? _webSettingsClosed;
 
     internal async Task ShowExplorerShareAsync(string[] paths)
     {
@@ -34,8 +32,9 @@ public sealed partial class MainWindow
             await InitialNavigationReady;
             if (_controller.Web.Load() is not { SetupComplete: true })
             {
-                await ShowWebSettingsAsync();
-                if (_closed || _controller.Web.Load() is not { SetupComplete: true }) return;
+                _pendingWebShare = paths;
+                RequestNavigationRoute("web");
+                return;
             }
             using var share = new ExplorerShareDialog(_controller, paths, ConnectorToken)
                 { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
@@ -50,13 +49,19 @@ public sealed partial class MainWindow
         if (_closed || _viewModel.Preview is not null) return;
         try
         {
-            if (_controller.Web.Load() is not { SetupComplete: true })
+            if (!profile.Web.IsConfigured)
             {
                 ShowWindow();
-                await ShowWebSettingsAsync();
-                if (_closed || _controller.Web.Load() is not { SetupComplete: true }) return;
+                RequestNavigationRoute("web");
+                return;
             }
-            var uri = await profile.OpenBackupWebAsync(item, ConnectorToken);
+            var uri = profile.BackupWebUri(item);
+            if (uri is null)
+            {
+                ShowWindow();
+                RequestNavigationRoute("web");
+                return;
+            }
             if (!_closed && !await global::Windows.System.Launcher.LaunchUriAsync(uri))
                 throw new IOException("Windows could not open CloudInlet Web.");
         }
@@ -109,13 +114,4 @@ public sealed partial class MainWindow
         catch (Exception error) { ShowError(error); }
     }
 
-    private async void WebWorkspace_Click(object sender, RoutedEventArgs args)
-    {
-        try
-        {
-            await ShowWebSettingsAsync();
-        }
-        catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
-        catch (Exception error) { if (!_closed) ShowWarning("CloudInlet Web", error.GetBaseException().Message); }
-    }
 }

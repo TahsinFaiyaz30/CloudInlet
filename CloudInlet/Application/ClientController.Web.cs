@@ -12,14 +12,13 @@ public sealed partial class ClientController
     private WebWorkspace? _webWorkspace;
     internal WebWorkspace Web => _accountOwner?.Web ?? (_webWorkspace ??= new(_storage.DirectoryPath, WebApi));
 
-    internal async Task<Uri> OpenBackupWebAsync(CloudInlet.Core.ActivityActionTarget? item, CancellationToken token)
+    internal Uri? BackupWebUri(CloudInlet.Core.ActivityActionTarget? item)
     {
         var workspace = Web.Load() ?? throw new InvalidOperationException("Set up CloudInlet Web first.");
         var settings = Settings;
         var connectorRoot=item is null ? null : ConnectorRootFor(item.Location);
         if (item is not null && connectorRoot is null && !CloudInlet.Core.ActivityLocationResolver.MatchesCurrentRoot(item.Location, settings))
             throw new IOException("This activity belongs to a backup that is no longer connected.");
-        var mode = await Web.AccessModeAsync(token);
         WebDestination? target = null;
         if (connectorRoot is { } synced && item is not null)
         {
@@ -36,15 +35,16 @@ public sealed partial class ClientController
             target = WebDestination.ForBackup(workspace.Folders, loc => loc.Provider == root.Provider && loc.ContainerId == root.ContainerId &&
                 (loc.AccountId == root.AccountId || loc.AccountId == settings.AccountId || UsesBackupBucket(loc)), storage, path, item is { IsFolder: false }, item is null);
         }
-        return await Web.OpenInBrowserAsync(target?.ConnectionId, mode.Mode is "pairing" or "both", token, target);
+        if (target is { ConnectionId: null }) return null;
+        return Web.BrowserUri(target?.ConnectionId, target);
     }
 
-    internal async Task<IReadOnlyList<ConnectorField>> LiveFieldsAsync(TransferLocation location, CancellationToken ct)
+    internal async Task<(IReadOnlyList<ConnectorField> Fields, WebSetupAdvice? Advice)> LiveFieldsAsync(TransferLocation location, CancellationToken ct)
     {
         var (session, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, ct);
         using var lease = owner;
-        return session is IWebLiveConnector live ? live.WebFields.ToArray() :
-            [new ConnectorField("gateway", "HTTPS origin of the independent connector gateway")];
+        return session is IWebLiveConnector live ? (live.WebFields.ToArray(), live.SetupAdvice) :
+            ([new ConnectorField("gateway", "HTTPS origin of the independent connector gateway")], null);
     }
 
     internal async Task ConnectLiveAsync(TransferLocation location, IReadOnlyDictionary<string,string> fields, bool writable, DateTimeOffset? until, CancellationToken ct)

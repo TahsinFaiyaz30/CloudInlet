@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "sdk": {
-    "min": "1.4.0",
+    "min": "1.4.1",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Verifies that Backblaze accepted the notification rule and explains how to enable events when the account uses background checks. Web access stays inside the selected backup key’s scope.",
+  "releaseNotes": "Connects standard single-bucket web keys, explains missing permissions, and offers automatic key creation for eligible accounts. A broader file prefix requires explicit approval.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

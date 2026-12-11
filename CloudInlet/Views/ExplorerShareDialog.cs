@@ -17,7 +17,7 @@ internal sealed class ExplorerShareDialog : ContentDialog, IDisposable
     private readonly ComboBox _audience = new() { Header = "Who can open this link", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBox _emails = new() { Header = "Invited email addresses", PlaceholderText = "Separate addresses with commas", Visibility = Visibility.Collapsed };
     private readonly CheckBox _protect = new() { Content = "Require a sharing password" };
-    private readonly PasswordBox _password = new() { Header = "Sharing password (at least 12 characters)", MaxLength = 1024, Visibility = Visibility.Collapsed };
+    private readonly PasswordBox _password = new() { Header = $"Sharing password (at least {WebWorkspace.MinimumPasswordLength} characters)", MaxLength = 1024, Visibility = Visibility.Collapsed };
     private readonly CheckBox _download = new() { Content = "Show download action", IsChecked = true };
     private readonly CheckBox _edit = new() { Content = "Allow editing supported text files", IsEnabled = false };
     private readonly ComboBox _duration = new() { Header = "Link duration", ItemsSource = new[] { "1 day", "7 days", "30 days", "90 days" }, SelectedIndex = 1 };
@@ -100,7 +100,7 @@ internal sealed class ExplorerShareDialog : ContentDialog, IDisposable
             }
             if (_destination.SelectedItem is not ShareBackup root) return;
             var password = _protect.IsChecked == true ? _password.Password : "";
-            if (_protect.IsChecked == true && password.Length < 12) throw new ArgumentException("Use at least 12 characters for the sharing password.");
+            if (_protect.IsChecked == true) WebWorkspace.ValidateNewPassword(password);
             var emails = _audience.SelectedIndex == 1 ? _emails.Text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) : [];
             if (_audience.SelectedIndex == 1 && (emails.Length is < 1 or > 20 || emails.Any(s => !System.Net.Mail.MailAddress.TryCreate(s, out var m) || m.Address != s)))
                 throw new ArgumentException("Enter 1–20 email addresses separated by commas.");
