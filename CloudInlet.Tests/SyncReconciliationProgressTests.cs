@@ -386,6 +386,37 @@ public sealed class SyncReconciliationProgressTests
     }
 
     [TestMethod]
+    public async Task LargeChangeBurstChecksOneBranchAndKeepsSeparatePaths()
+    {
+        var feed = new TestFeed();
+        await using var h = new Harness(feed);
+        Directory.CreateDirectory(h.Path("photos"));
+        Directory.CreateDirectory(h.Path("photos-old"));
+        await File.WriteAllTextAsync(h.Path("photos-old/untouched.txt"), "other branch");
+        await File.WriteAllTextAsync(h.Path("photos/img-9000.txt"), "original");
+        await File.WriteAllTextAsync(h.Path("notice.txt"), "before");
+        h.Engine.Start();
+        await UntilAsync(() => feed.Cursors.Contains("first") && h.Snapshot.State == ClientState.UpToDate);
+        var walks = h.Walks;
+        var listings = h.Listings;
+        var before = h.Cloud.Queries.Count;
+        var version = h.Cloud.Seed("photos/img-9000.txt", "from another computer");
+        var notice = h.Cloud.Seed("notice.txt", "also changed");
+        // Simulate a burst of transient file events. Only the final version still exists.
+        await h.Engine.RefreshPathsAsync(Enumerable.Range(1, 9000).Select(i => $"photos/img-{i}.txt").Append("notice.txt"));
+        var queries = h.Cloud.Queries.Skip(before).ToArray();
+        Assert.AreEqual(walks, h.Walks);
+        Assert.AreEqual(listings, h.Listings);
+        Assert.AreEqual(1, queries.Count(q => q == "CloudInlet/photos/"));
+        Assert.IsFalse(queries.Any(q => q.StartsWith("CloudInlet/photos-old", StringComparison.Ordinal)));
+        Assert.IsTrue(queries.Length < 20, $"The burst generated {queries.Length} provider lookups.");
+        var files = h.Manifest.ReadAll();
+        Assert.AreEqual(version.FileId, files["photos/img-9000.txt"].Remote.FileId);
+        Assert.AreEqual(notice.FileId, files["notice.txt"].Remote.FileId);
+        Assert.AreEqual("other branch", await File.ReadAllTextAsync(h.Path("photos-old/untouched.txt")));
+    }
+
+    [TestMethod]
     public async Task LargeJournalReplayAndAppearanceChangeDoNotForceNewLocalWalks()
     {
         await using var h = new Harness(new TestFeed());

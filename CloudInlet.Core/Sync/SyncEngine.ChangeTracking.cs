@@ -365,10 +365,42 @@ public sealed partial class SyncEngine
         if (ConnectorPathsExcluded(path)) return;
         lock (_changesGate)
         {
-            if (_dirty.Count >= 8192) { _needsInventory = true; _invalidations++; }
-            else _dirty.Add(path);
+            if ((!_needsInventory || _invalidations == 0) && _dirty.Add(path) && _dirty.Count > WatcherCapacity)
+            {
+                FoldLargeBatches();
+                if (_dirty.Count > WatcherCapacity)
+                {
+                    _scanReason = "Windows reported changes across too many separate locations";
+                    _needsInventory = true;
+                    _invalidations++;
+                    _dirty.Clear();
+                }
+            }
         }
         Wake();
+    }
+
+    private const int WatcherCapacity = 8192;
+    private const int SiblingBatchSize = 256;
+
+    // Called with _changesGate held. A large copy under an existing directory
+    // needs one verified branch listing, not thousands of provider lookups or
+    // another walk of the entire root. Retain sparse paths and root-level files.
+    private void FoldLargeBatches()
+    {
+        if (_dirty.Count < SiblingBatchSize) return;
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in _dirty)
+        {
+            var slash = path.LastIndexOf('/');
+            if (slash < 1) continue;
+            var folder = path[..slash];
+            counts[folder] = counts.GetValueOrDefault(folder) + 1;
+        }
+        var folders = counts.Where(p => p.Value >= SiblingBatchSize).Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (folders.Count == 0) return;
+        _dirty.RemoveWhere(path => Ancestors(path).Any(folders.Contains));
+        _dirty.UnionWith(folders);
     }
 
     private static bool ConnectorPathsExcluded(string path) => PathRules.IsExcluded(path, Array.Empty<string>());

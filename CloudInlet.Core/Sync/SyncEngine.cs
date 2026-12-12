@@ -284,7 +284,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     ReleaseCloudBatch();
                 batch = _feedBatch;
                 if (refresh is not null) _dirty.UnionWith(refresh);
-                if (background && !_needsInventory && _localInventory is not null) changes = _dirty.ToArray();
+                if (background && !_needsInventory && _localInventory is not null)
+                {
+                    FoldLargeBatches();
+                    changes = _dirty.ToArray();
+                }
                 if (!background) _scanReason = "Requested full check";
                 _needsInventory = false;
                 _dirty.Clear();
@@ -953,7 +957,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             try
             {
                 var path = PathRules.FullPath(settings.RootPath, relative);
-                if (snapshot.IsUnavailable(relative) || !File.Exists(path) || new FileInfo(path).LinkTarget is not null ||
+                if (snapshot.IsUnavailable(relative) || snapshot.Directories.Contains(relative) ||
+                    !File.Exists(path) || new FileInfo(path).LinkTarget is not null ||
                     Ancestors(relative).Any(dir => !snapshot.Directories.Contains(dir) || new DirectoryInfo(PathRules.FullPath(settings.RootPath, dir)).LinkTarget is not null)) return false;
                 disk = ReadLocal(path);
             }
