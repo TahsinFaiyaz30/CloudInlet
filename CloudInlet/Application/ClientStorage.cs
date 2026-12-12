@@ -181,7 +181,7 @@ public sealed partial class ClientStorage
             // A failed file remains visible in Attention, but a polling retry must not bury
             // the rest of history beneath identical errors. Changed errors and recovery
             // are recorded immediately; an ongoing issue gets a reminder every five minutes.
-            if (value.Kind == ActivityKind.Error && _lastErrors.TryGetValue(value.Path, out var previous) &&
+            if (value.Kind == ActivityKind.Error && value.SyncActionId is null && _lastErrors.TryGetValue(value.Path, out var previous) &&
                 value.Message == previous.Message && value.Time >= previous.Time && value.Time - previous.Time < TimeSpan.FromMinutes(5))
                 return false;
             TrackError(value);

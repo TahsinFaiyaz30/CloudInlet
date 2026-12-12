@@ -108,7 +108,23 @@ public sealed class WebWorkspaceTests
         Assert.IsFalse(pair.Body.Contains(B64(profile.OwnerKey), StringComparison.Ordinal));
         Assert.IsFalse(pair.Body.Contains(B64(pairKey), StringComparison.Ordinal));
         Assert.IsFalse(pair.Body.Contains(code, StringComparison.Ordinal));
-        Assert.AreEqual("waiting", await fixture.Store.PairingStatusAsync(challenge, default));
+        Assert.AreEqual("waiting", (await fixture.Store.PairingStatusAsync(challenge, default)).State);
+        Assert.IsTrue(JsonDocument.Parse(pair.Body).RootElement.GetProperty("desktopApproval").GetBoolean());
+        fixture.PairingState = new { state = "requested", requestId = ConnectionId };
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() => fixture.Store.PairingStatusAsync(challenge, default));
+        fixture.PairingState = new { state = "requested", requestId = ConnectionId, device = "Phone",
+            system = "Android", browser = "Chrome 136", ip = "192.0.2.1", requestedAt = DateTimeOffset.UtcNow };
+        var request = await fixture.Store.PairingStatusAsync(challenge, default);
+        Assert.AreEqual("Phone", request.Device);
+        Assert.AreEqual("Chrome 136", request.Browser);
+        Assert.AreEqual("192.0.2.1", request.Ip);
+        await fixture.Store.DecidePairingAsync(challenge, request.RequestId!, true, default);
+        var decision = fixture.Calls.Last();
+        Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), decision.Bearer);
+        Assert.AreEqual(ConnectionId, Read(decision.Body, "requestId"));
+        Assert.IsFalse(decision.Body.Contains(code, StringComparison.Ordinal));
+        await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => fixture.Store.DecidePairingAsync(
+            challenge with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) }, ConnectionId, true, default));
         await fixture.Store.CancelPairingAsync(challenge, default);
         Assert.AreEqual("DELETE", fixture.Calls.Last().Method);
         Assert.AreEqual(Read(pair.Body, "proof"), fixture.Calls.Last().Bearer);
@@ -224,6 +240,7 @@ public sealed class WebWorkspaceTests
         public readonly HttpClient Client;
         public readonly WebWorkspace Store;
         public string? LosePathOnce;
+        public object PairingState = new { state = "waiting" };
         private string _mode = "pairing";
         public WorkspaceFixture()
         {
@@ -245,7 +262,8 @@ public sealed class WebWorkspaceTests
                 "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
-                "/api/pairings/" + PairId + "/status" => new { state = "waiting" },
+                "/api/pairings/" + PairId + "/status" => PairingState,
+                "/api/pairings/" + PairId + "/decision" => new { state = "approved" },
                 "/api/pairings/" + PairId => new { discarded = true },
                 "/api/account" or "/api/access-mode" => new { mode = _mode, username = _mode == "password" ? "reader_1" : null },
                 "/api/connections" or "/api/connections/" + ConnectionId => new { id = ConnectionId },

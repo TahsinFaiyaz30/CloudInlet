@@ -382,7 +382,12 @@ public partial class App : Microsoft.UI.Xaml.Application
             File.Delete(failurePath);
             try
             {
-                if (commandLine.Contains("--ui-smoke-web")) await MainWindow.RunWebWorkspaceUiValidationAsync(output);
+                if (commandLine.Contains("--ui-smoke-activity"))
+                {
+                    await MainWindow.ValidateSyncActivityAsync(_trayWindow, output, smokeTheme == "Light" ? ElementTheme.Light : ElementTheme.Dark);
+                    await ApprovalWindow.ValidateAsync(MainWindow, output, smokeTheme ?? "Dark");
+                }
+                else if (commandLine.Contains("--ui-smoke-web")) await MainWindow.RunWebWorkspaceUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-connectors")) await MainWindow.RunConnectorUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-updates")) await MainWindow.RunUpdateOnlyUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-layout"))
@@ -412,6 +417,7 @@ public partial class App : Microsoft.UI.Xaml.Application
     private static string LiveStateDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "CloudBay", "UiLive", "Client");
     private static string UiSmokeOutput => Path.Combine(Environment.CurrentDirectory, "artifacts",
+        Environment.GetCommandLineArgs().Contains("--ui-smoke-activity") ? "ui-smoke-activity" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-web") ? "ui-smoke-web" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-connectors") ? "ui-smoke-connectors" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-updates") ? "ui-smoke-updates" :
@@ -639,14 +645,13 @@ public partial class App : Microsoft.UI.Xaml.Application
     private bool _confirmingQuit;
     private async Task RequestQuitAsync()
     {
-        if (_confirmingQuit || _exiting || MainWindow is null) return;
+        if (_confirmingQuit || _exiting || _controller is null) return;
         _confirmingQuit = true;
         try
         {
             _trayContextMenu?.Hide();
             _trayWindow?.AppWindow.Hide();
-            MainWindow.ShowWindow();
-            if (await MainWindow.ConfirmQuitAsync()) await QuitAsync();
+            if (await ApprovalWindow.QuitAsync(_controller.Settings.Theme)) await QuitAsync();
         }
         catch (OperationCanceledException) when (_exiting) { }
         finally { _confirmingQuit = false; }
@@ -655,6 +660,7 @@ public partial class App : Microsoft.UI.Xaml.Application
     private async Task QuitAsync()
     {
         if (_exiting) return; _exiting = true;
+        ApprovalWindow.DismissAll();
         _lifetime.Cancel();
         _notificationTimer?.Dispose();
         if (_notifications is not null) await _notifications.DisposeAsync();

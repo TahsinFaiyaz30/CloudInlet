@@ -27,7 +27,7 @@ public sealed partial class MainWindow : Window
     private readonly ClientController _controller;
     private const double PageColumnWidth = 1240;
     private string _statusStyleKey = "";
-    private readonly StatusIconMotion _statusMotion;
+    private readonly StatusIconMotion _statusMotion, _activityMotion;
     private readonly ClientViewModel _viewModel;
     private readonly Dictionary<string, ToggleSwitch> _backupSwitches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextBlock> _backupPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +104,7 @@ public sealed partial class MainWindow : Window
         _pendingInitialRoute = ReadInitialNavigationRoute();
         InitializeComponent();
         _statusMotion = new(OverviewStatusIcon, OverviewPreviousStatusIcon);
+        _activityMotion = new(ActivityStatusIcon, ActivityPreviousStatusIcon);
         Views.FluentIconMotion.Attach(RootGrid);
         NavigationSearch.QueryIcon = FluentIcons.Create("search", 20);
         InitializeNavigationSearch();
@@ -155,6 +156,7 @@ public sealed partial class MainWindow : Window
             _closed = true;
             _workspaceView?.Dispose();
             _statusMotion.Dispose();
+            _activityMotion.Dispose();
             DisposeWindowSizeConstraints();
             _backupUiLifetime.Cancel();
             _activeDialog?.Hide();
@@ -219,14 +221,6 @@ public sealed partial class MainWindow : Window
         if (!Environment.GetCommandLineArgs().Contains("--ui-smoke")) Activate();
         FluentIconMotion.PlayEntrance(RootGrid);
     }
-
-    internal async Task<bool> ConfirmQuitAsync() => await ShowModalAsync(new ContentDialog
-    {
-        XamlRoot = RootGrid.XamlRoot, Title = "Quit CloudInlet?",
-        Content = "Backups and transfers will stop until you open CloudInlet again.",
-        PrimaryButtonText = "Quit CloudInlet", CloseButtonText = "Keep running",
-        DefaultButton = ContentDialogButton.Close
-    }) == ContentDialogResult.Primary;
 
     public void ShowSettings()
     {
@@ -436,7 +430,7 @@ public sealed partial class MainWindow : Window
         if (_statusStyleKey != badgeStyle)
         {
             _statusStyleKey = badgeStyle;
-            OverviewStatusIcon.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[badgeStyle];
+            ActivityStatusIcon.Style = OverviewStatusIcon.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[badgeStyle];
         }
         var hasService = canPauseTransfers || HasConnectedService;
         WelcomePanel.Visibility = hasService ? Visibility.Collapsed : Visibility.Visible;
@@ -457,7 +451,7 @@ public sealed partial class MainWindow : Window
         CancelConnectionButton.Visibility = EditorSettings.IsConfigured || _newBackup is not null ? Visibility.Visible : Visibility.Collapsed;
         TransferProgressPanel.Visibility = _viewModel.IsProgressVisible ? Visibility.Visible : Visibility.Collapsed;
         TransferProgress.IsIndeterminate = _viewModel.IsProgressIndeterminate;
-        ReviewDeletionsButton.Visibility = snapshot.State == ClientState.Attention && snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
+        ActivityReview.Visibility = ReviewDeletionsButton.Visibility = _viewModel.HasReview ? Visibility.Visible : Visibility.Collapsed;
         OpenFolderButton.Style = snapshot.State == ClientState.Attention ? null : _openFolderAccentStyle;
         DisconnectButton.Visibility = EditorSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         DisconnectAccountCard.Visibility = EditorSettings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
@@ -606,6 +600,7 @@ public sealed partial class MainWindow : Window
         UpdateBreadcrumbNavigation();
         PageDescription.Text = PageDescriptionForRoute();
         PageDescription.Visibility = PageDescription.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ActivityStatus.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
         ActivityPending.Visibility = _currentPage == "activity" && _viewModel.ActivityStatusSummary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         StorageSummary.Visibility = _currentPage == "files" && _viewModel.HasStorageSummary ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -1552,8 +1547,13 @@ public sealed partial class MainWindow : Window
     private bool _updatingActivity;
     private ActivityFilter[] _renderedActivityFilters = [];
 
-    private void UpdateStatusMotion() => _statusMotion.Update(DisplaySnapshot.State, _viewModel.StatusGlyph,
-        AppWindow.IsVisible && OverviewPage.Visibility == Visibility.Visible && ConnectedOverview.Visibility == Visibility.Visible);
+    private void UpdateStatusMotion()
+    {
+        _statusMotion.Update(DisplaySnapshot.State, _viewModel.StatusGlyph,
+            AppWindow.IsVisible && OverviewPage.Visibility == Visibility.Visible && ConnectedOverview.Visibility == Visibility.Visible);
+        _activityMotion.Update(DisplaySnapshot.State, _viewModel.StatusGlyph,
+            AppWindow.IsVisible && ActivityPage.Visibility == Visibility.Visible);
+    }
 
     private void PresentActivityFilters()
     {
@@ -2015,32 +2015,22 @@ public sealed partial class MainWindow : Window
 
     private async void ReviewDeletions_Click(object sender, RoutedEventArgs args)
     {
-        if (_busy) return;
-        await RunAsync("Reviewing pending changes…", async () =>
+        if (_viewModel.Preview is not null) return;
+        try { await ApprovalWindow.ReviewAsync(_controller); }
+        catch (Exception error) { ShowError(error); }
+    }
+
+    private async void ActivityIssue_Click(object sender, RoutedEventArgs args)
+    {
+        if (_viewModel.Preview is not null || sender is not FrameworkElement { DataContext: IActivityActionRow row }
+            || row.Actions.IssueId is not { } id) return;
+        try
         {
-            var snapshot = _controller.Snapshot;
-            if (snapshot.State != ClientState.Attention || !snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)) return;
-            var reviewed = _controller.PendingDeletionReviews();
-            var count = reviewed.Sum(r => r.Review.Versions.Count);
-            if (count == 0) return;
-            var dialog = new ContentDialog
-            {
-                XamlRoot = RootGrid.XamlRoot,
-                RequestedTheme = RootGrid.RequestedTheme,
-                Title = "Apply these sync changes?",
-                Content = new ScrollViewer { MaxHeight = 320, Content = SourceImportDialog.Text(string.Join("\n\n", reviewed.Select(r => r.Review.Description))) },
-                PrimaryButtonText = $"Apply {count:N0} change{(count == 1 ? "" : "s")}",
-                CloseButtonText = "Keep paused",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await ShowModalAsync(dialog) != ContentDialogResult.Primary) return;
-            // Recheck after the dialog: a new scan may replace the pending set.
-            var pending = _controller.PendingDeletionReviews();
-            if (pending.Count != reviewed.Count || reviewed.Any(item => !pending.Any(current => ReferenceEquals(current.Engine, item.Engine) && current.Review.Versions.SetEquals(item.Review.Versions))))
-                throw new InvalidOperationException("The pending changes have been updated. Review them again before approving.");
-            foreach (var item in reviewed) item.Engine.ApproveDeletions(item.Review);
-            ShowInfo("Changes approved. CloudInlet will continue syncing.");
-        });
+            if (row.Actions.IsReview) await ApprovalWindow.ReviewAsync(_controller, id);
+            else if (_controller.RetryActivity(id)) ShowInfo("Retry requested for this sync folder.");
+            if (!_closed) Refresh();
+        }
+        catch (Exception error) { ShowError(error); }
     }
 
     private void Diagnostics_Click(object sender, RoutedEventArgs args)

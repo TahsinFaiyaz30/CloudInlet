@@ -41,7 +41,7 @@ internal sealed partial class WebWorkspaceView
         _body.Children.Clear();
         var card = new StackPanel { Spacing = 14 };
         card.Children.Add(SourceImportDialog.Heading("Finish pairing"));
-        card.Children.Add(SourceImportDialog.Text("Open in browser copies the code. On the website, choose Enter code and paste it.", true));
+        card.Children.Add(SourceImportDialog.Text("Open in browser copies your code. Paste it on the website, then review the browser details on this PC.", true));
 
         var value = new TextBlock { Text = pairing.Code.Insert(5, " "), IsTextSelectionEnabled = true,
             Style = UiStyle("SubtitleTextBlockStyle"), FontFamily = new("Consolas") };
@@ -87,7 +87,7 @@ internal sealed partial class WebWorkspaceView
         ToolTipService.SetToolTip(open, "Copy the pairing code and open " + pairing.Website.Authority);
         ToolTipService.SetToolTip(copyLink, pairing.Website.AbsoluteUri);
         card.Children.Add(Commands(open, copyLink, cancel));
-        var waiting = SourceImportDialog.Text("Waiting for confirmation in your browser…", true);
+        var waiting = SourceImportDialog.Text("Waiting for a browser to request access…", true);
         AutomationProperties.SetLiveSetting(waiting, AutomationLiveSetting.Polite);
         var ring = new ProgressRing { Width = 16, Height = 16, IsActive = true };
         var status = new Grid { ColumnSpacing = 8 };
@@ -139,26 +139,82 @@ internal sealed partial class WebWorkspaceView
     private async Task WatchPairing(WebPairingCode pairing, CancellationTokenSource watch, Action<string, bool> update)
     {
         var token = watch.Token;
+        using var prompt = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<bool>? answer = null;
+        string? requestId = null;
+        bool approved = false;
         try
         {
-            while (!token.IsCancellationRequested)
+            while (!token.IsCancellationRequested && DateTimeOffset.UtcNow < pairing.ExpiresAt)
             {
-                await Task.Delay(TimeSpan.FromSeconds(4), token);
                 using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
-                request.CancelAfter(TimeSpan.FromSeconds(6));
-                string? state = null;
-                try { state = await _controller.Web.PairingStatusAsync(pairing, request.Token); }
-                catch (HttpRequestException) { }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                if (token.IsCancellationRequested) return;
-                if (state == "paired") { update("Browser paired. You can manage it under Manage devices.", true); return; }
-                if (DateTimeOffset.UtcNow >= pairing.ExpiresAt || state == "inactive") { update("This code is no longer active. Generate a new code to pair another browser.", true); return; }
-                update(state is null ? "Waiting to reconnect to the website…" : "Waiting for confirmation in your browser…", false);
+                request.CancelAfter(TimeSpan.FromSeconds(7));
+                try
+                {
+                    var state = await _controller.Web.PairingStatusAsync(pairing, request.Token);
+                    token.ThrowIfCancellationRequested();
+                    switch (state.State)
+                    {
+                        case "requested":
+                            if (answer is null)
+                            {
+                                requestId = state.RequestId!;
+                                update("Check the browser details in the pairing window.", false);
+                                answer = ApprovalWindow.PairAsync(_controller.Settings.Theme,
+                                    [$"Browser · {state.Browser}", $"Device · {state.Device} · {state.System}",
+                                     $"IP address · {state.Ip}", $"Website · {pairing.Website.Authority}",
+                                     $"Requested · {state.RequestedAt?.ToLocalTime():g}"], prompt.Token);
+                            }
+                            if (state.RequestId != requestId) throw new InvalidDataException("Pairing request changed. Generate a new code.");
+                            if (!answer.IsCompleted) break;
+                            var allow = await answer;
+                            token.ThrowIfCancellationRequested();
+                            await _controller.Web.DecidePairingAsync(pairing, requestId!, allow, request.Token);
+                            if (!allow) { update("Pairing declined. This browser has no new access.", true); return; }
+                            approved = true;
+                            update("Approved. Waiting for the browser to finish pairing…", false);
+                            break;
+                        case "approved":
+                            approved = true;
+                            update("Approved. Waiting for the browser to finish pairing…", false);
+                            break;
+                        case "paired":
+                            update("Browser paired. You can revoke access in Manage devices.", true);
+                            return;
+                        case "declined":
+                        case "inactive":
+                            update("Pairing cancelled. Generate a new code to try again.", true);
+                            return;
+                        default:
+                            update("Waiting for a browser to request access…", false);
+                            break;
+                    }
+                }
+                catch (HttpRequestException) { update("Reconnecting to CloudInlet Web…", false); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { update("Reconnecting to CloudInlet Web…", false); }
+                var delay = Task.Delay(TimeSpan.FromSeconds(1.5), token);
+                if (answer is { IsCompleted: false }) await Task.WhenAny(answer, delay);
+                else await delay;
             }
+            if (!token.IsCancellationRequested) update("This code expired. Generate a new code to try again.", true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { if (!token.IsCancellationRequested) ShowError(error); }
-        finally { if (ReferenceEquals(_pairingWatch, watch)) _pairingWatch = null; watch.Dispose(); }
+        catch (Exception error) { if (!token.IsCancellationRequested) { update("Pairing stopped.", true); ShowError(error); } }
+        finally
+        {
+            prompt.Cancel();
+            if (answer is not null) { try { await answer; } catch (OperationCanceledException) { } }
+            if (!approved && token.IsCancellationRequested)
+            {
+                // Back, navigation and closing the app withdraw an unused code. The server
+                // also expires it and refuses redemption unless this PC approved the request.
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await _controller.Web.CancelPairingAsync(pairing, timeout.Token); }
+                catch (Exception error) when (error is HttpRequestException or OperationCanceledException or InvalidOperationException or IOException) { }
+            }
+            if (ReferenceEquals(_pairingWatch, watch)) _pairingWatch = null;
+            watch.Dispose();
+        }
     }
 
     private static void CopyText(string value)

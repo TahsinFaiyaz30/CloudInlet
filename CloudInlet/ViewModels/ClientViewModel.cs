@@ -49,7 +49,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     public bool HasActivityRows { get; private set; }
     public bool HasTransferSummary { get; private set; }
     public string TransferSummary { get; private set; } = "";
-    public string ActivityStatusSummary => string.Join(" · ", new[] { TransferSummary, TransferSpeedSummary }.Where(part => part.Length > 0));
+    public string ActivityStatusSummary => string.Join(" · ", new[]
+    {
+        HasStatusDetail ? StatusDescription : "", HasLastSync ? LastSyncLabel : "", TransferSummary, TransferSpeedSummary
+    }.Where(part => part.Length > 0).Distinct());
+    public bool HasReview { get; private set; }
     public string AdditionalTransfersSummary { get; private set; } = "";
     public bool HasAdditionalTransfers { get; private set; }
     public string QueueSummary { get; private set; } = "";
@@ -114,23 +118,32 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             snapshot.DownloadBytesPerSecond > 0 ? $"↓ {FormatSpeed(snapshot.DownloadBytesPerSecond)}" : ""
         }.Where(value => value.Length > 0)) : "";
         HasTransferSpeed = TransferSpeedSummary.Length > 0;
-        var events = (Preview?.Activity ?? _controller.Activity)
-            .Where(item => item.Completed || item.Kind is not (ActivityKind.Upload or ActivityKind.Download))
-            .OrderByDescending(item => item.Time).ToArray();
+        var issues = Preview is null ? _controller.ActiveSyncIssues() :
+            Preview.Activity.Where(item => item.SyncActionId.HasValue).GroupBy(item => item.SyncActionId!.Value)
+                .ToDictionary(g => g.Key, g => g.MaxBy(e => e.Time)!);
+        HasReview = issues.Values.Any(e => e.Kind == ActivityKind.Review) ||
+            snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal);
+        var events = ActivityTimeline.Rows(Preview?.Activity ?? _controller.Activity, issues, snapshot.Transfers);
         if (!_lastActivity.SequenceEqual(events))
         {
             _lastActivity = events;
-            // A completed transfer adds one history entry. Retain all other
-            // row identities so the native virtualizer keeps its viewport and
-            // existing render state instead of receiving a full remove/add.
-            var retained = Activity.GroupBy(row => row.Event)
-                .ToDictionary(group => group.Key, group => new Queue<ActivityItem>(group));
+            // Keep the same row, focus and expansion when a retry changes state or succeeds.
+            var attempts = new Dictionary<ActivityTimeline.Target, ActivityItem>();
+            foreach (var row in Activity)
+                if (ActivityTimeline.Unfinished(row.Event) && ActivityTimeline.Identify(row.Event) is { } target)
+                    attempts.TryAdd(target, row);
+            var retained = Activity.Where(row => !ActivityTimeline.Unfinished(row.Event) || ActivityTimeline.Identify(row.Event) is null)
+                .GroupBy(row => row.Event).ToDictionary(group => group.Key, group => new Queue<ActivityItem>(group));
             var history = new List<ActivityItem>(events.Length);
             foreach (var item in events)
             {
-                var display = retained.TryGetValue(item, out var matches) && matches.Count > 0
-                    ? matches.Dequeue() : new ActivityItem(item);
-                history.Add(display);
+                if (ActivityTimeline.Identify(item) is { } key && attempts.Remove(key, out var attempt) && item.Time >= attempt.Event.Time)
+                {
+                    attempt.Update(item);
+                    history.Add(attempt);
+                }
+                else history.Add(retained.TryGetValue(item, out var matches) && matches.Count > 0
+                    ? matches.Dequeue() : new ActivityItem(item));
             }
             ReplaceIfChanged(Activity, history);
             ReplaceIfChanged(RecentActivity, history.Take(3).ToArray());
@@ -138,12 +151,15 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         HasActivity = events.Length > 0;
         RefreshTransfers(snapshot);
         foreach (var row in Activity)
+        {
+            row.Actions.SetIssue(row.Event.SyncActionId is { } id && issues.ContainsKey(id) ? id : null, row.Event.Kind == ActivityKind.Review);
             row.Actions.SetTarget(profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
+        }
         foreach (var row in _transferItems.Values)
             row.Actions.SetTarget(row.Transfer.LocalRoot is null
                 ? ActivityLocationResolver.ForTransfer(row.Transfer, settings)
                 : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
-        if (HasTransferSummary && snapshot.State == ClientState.Syncing)
+        if (HasTransferSummary && snapshot.State == ClientState.Syncing && HasTransfers)
         {
             StatusDescription = TransferSummary;
             HasStatusDetail = true;
@@ -175,10 +191,16 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     private void RefreshTransfers(SyncSnapshot snapshot)
     {
         var liveIds = new HashSet<string>(StringComparer.Ordinal);
+        var attempts = Activity.Where(row => ActivityTimeline.Unfinished(row.Event) && row.Event.Location is not null)
+            .Select(row => row.Event.Location!.RootPath + "|" + row.Event.Location.RelativePath.Replace('\\', '/'))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var active = new List<TransferItem>();
         var queued = new List<TransferItem>();
         foreach (var transfer in snapshot.Transfers)
         {
+            // A retry already has a row with its explanation and action.
+            if (transfer.Phase == TransferPhase.Retrying && transfer.LocalRoot is { } root &&
+                attempts.Contains(root + "|" + transfer.RelativePath.Replace('\\', '/'))) continue;
             if (!liveIds.Add(transfer.Id)) continue;
             // A root needing attention does not stop another root's live
             // traffic. Global pause suppresses all displayed wire rates.
@@ -238,7 +260,8 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     {
         var waitingJobs = _cloudJobs.Where(job => job.CanResume);
         var finishedJobs = _cloudJobs.Where(job => !job.IsRunning && !job.CanResume).ToArray();
-        IEnumerable<object> history = Activity;
+        var jobIds = _cloudJobs.Select(row => row.Job.Plan.Id).ToHashSet(StringComparer.Ordinal);
+        IEnumerable<object> history = Activity.Where(row => row.Event.TransferJobId is not { } id || !jobIds.Contains(id));
         if (finishedJobs.Length > 0)
             history = history.Concat(finishedJobs).OrderByDescending(row =>
                 row is ActivityItem file ? file.Event.Time : ((CloudJobItem)row).Job.Plan.CreatedUtc);
@@ -306,7 +329,14 @@ public sealed class ClientViewModel : INotifyPropertyChanged
 
 public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, INotifyPropertyChanged
 {
-    public ActivityEvent Event { get; } = activity;
+    public ActivityEvent Event { get; private set; } = activity;
+    internal void Update(ActivityEvent item)
+    {
+        if (item == Event) return;
+        Event = item;
+        if (!ActivityTimeline.Unfinished(item)) _expanded = false;
+        PropertyChanged?.Invoke(this, new(null));
+    }
     public ActivityRowActions Actions { get; } = new();
     public string SpeedText => "";
     public Microsoft.UI.Xaml.Visibility SpeedVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
@@ -317,22 +347,25 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
     public bool IsIndeterminate => false;
     public string Location => Path;
     public string ProgressAccessibleName => "";
-    public string Title { get; } = activity.Kind switch
+    public string Title => Event.Kind switch
     {
-        ActivityKind.Upload => activity.Completed ? "Uploaded" : "Uploading",
-        ActivityKind.Download => activity.Completed ? "Downloaded" : "Downloading",
+        ActivityKind.Upload => Event.Completed ? "Uploaded" : "Uploading",
+        ActivityKind.Download => Event.Completed ? "Downloaded" : "Downloading",
         ActivityKind.Delete => "Removed",
         ActivityKind.Restore => "Restored",
-        ActivityKind.Backup when activity.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",
-        ActivityKind.Backup when activity.Message.Contains("stopped", StringComparison.OrdinalIgnoreCase) || activity.Message.Contains("restored to", StringComparison.OrdinalIgnoreCase) => "Backup stopped",
-        ActivityKind.Backup when activity.Message.Contains("Recovered", StringComparison.OrdinalIgnoreCase) => "Backup recovered",
+        ActivityKind.Backup when Event.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",
+        ActivityKind.Backup when Event.Message.Contains("stopped", StringComparison.OrdinalIgnoreCase) || Event.Message.Contains("restored to", StringComparison.OrdinalIgnoreCase) => "Backup stopped",
+        ActivityKind.Backup when Event.Message.Contains("Recovered", StringComparison.OrdinalIgnoreCase) => "Backup recovered",
         ActivityKind.Backup => "Folder backup",
         ActivityKind.FolderSync => "Folder sync",
         ActivityKind.Conflict => "Conflict preserved",
+        ActivityKind.Review => "Review requested",
+        ActivityKind.Waiting => "Waiting for file",
+        ActivityKind.Retrying => "Retrying",
         ActivityKind.Error => "Needs attention",
         _ => "CloudInlet"
     };
-    public string FileName { get; } = string.IsNullOrEmpty(activity.Path) ? activity.Message : activity.Path.Replace('\\', '/').Split('/').Last();
+    public string FileName => string.IsNullOrEmpty(Event.Path) ? Event.Message : Event.Path.Replace('\\', '/').Split('/').Last();
     public event PropertyChangedEventHandler? PropertyChanged;
     private bool _expanded;
     public bool HasDetail => !string.IsNullOrWhiteSpace(Detail) && Detail != FileName;
@@ -348,22 +381,25 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
         }
     }
     public Microsoft.UI.Xaml.Visibility TrayDetailVisibility => HasDetail && Expanded ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string Detail { get; } = activity.Message;
-    public string Path { get; } = activity.Path;
-    public string TimeText { get; } = activity.Time.LocalDateTime.Date == DateTime.Today ? activity.Time.ToLocalTime().ToString("t") : activity.Time.ToLocalTime().ToString("g");
-    public string TimeFullText { get; } = activity.Time.ToLocalTime().ToString("f");
-    public string SizeText { get; } = activity.Bytes > 0 ? ClientViewModel.FormatSize(activity.Bytes) : "";
+    public string Detail => Event.Message;
+    public string Path => Event.Path;
+    public string TimeText => Event.Time.LocalDateTime.Date == DateTime.Today ? Event.Time.ToLocalTime().ToString("t") : Event.Time.ToLocalTime().ToString("g");
+    public string TimeFullText => Event.Time.ToLocalTime().ToString("f");
+    public string SizeText => Event.Bytes > 0 ? ClientViewModel.FormatSize(Event.Bytes) : "";
     public string Summary => string.Join(" · ", new[] { Title, SizeText, TimeText }.Where(value => value.Length > 0));
     public string StatusLine => Summary;
-    public Microsoft.UI.Xaml.Visibility DetailVisibility { get; } = activity.Kind is ActivityKind.Error or ActivityKind.Conflict or ActivityKind.Delete
+    public Microsoft.UI.Xaml.Visibility DetailVisibility => Event.Kind is ActivityKind.Error or ActivityKind.Conflict or ActivityKind.Delete or ActivityKind.Waiting or ActivityKind.Retrying or ActivityKind.Review
         ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string Glyph { get; } = activity.Kind switch
+    public string Glyph => Event.Kind switch
     {
         ActivityKind.Upload => "\uE898",
         ActivityKind.Download => "\uE896",
         ActivityKind.Delete => "\uE74D",
         ActivityKind.Restore => "\uE777",
         ActivityKind.Backup or ActivityKind.FolderSync => "\uE8B7",
+        ActivityKind.Review => "\uE8A1",
+        ActivityKind.Waiting => "\uE823",
+        ActivityKind.Retrying => "\uE72C",
         ActivityKind.Conflict or ActivityKind.Error => "\uE7BA",
         _ => "\uE946"
     };

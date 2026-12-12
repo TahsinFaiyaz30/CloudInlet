@@ -25,6 +25,19 @@ public sealed class ActivityRowActions : INotifyPropertyChanged
     public Visibility WebVisibility => Target is null || !_webConfigured ? Visibility.Collapsed : Visibility.Visible;
     public string OpenFolderToolTip => OpenFolderPath is null ? "Open folder" : "Open folder · " + OpenFolderPath;
     public string CloudToolTip => "View version history";
+    public Guid? IssueId { get; private set; }
+    public bool IsReview { get; private set; }
+    public string IssueLabel => IsReview ? "Review" : "Retry";
+    public string IssueGlyph => IsReview ? "\uE8A1" : "\uE72C";
+    public Visibility IssueVisibility => IssueId.HasValue ? Visibility.Visible : Visibility.Collapsed;
+
+    public void SetIssue(Guid? id, bool review)
+    {
+        if (IssueId == id && IsReview == review) return;
+        IssueId = id;
+        IsReview = review;
+        PropertyChanged?.Invoke(this, new(null));
+    }
 
     public void SetTarget(ActivityActionTarget? target, bool presentation = false, bool webConfigured = false)
     {

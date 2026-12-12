@@ -61,6 +61,7 @@
     <None Include="../connectors/BackblazeB2/logo.png" Link="TestArtwork/b2.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../connectors/OneDrive/logo.png" Link="TestArtwork/onedrive.png" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../CloudInlet/Windows/FolderIconResourceReader.cs" Link="Native/FolderIconResourceReader.cs" />
+    <Compile Include="../CloudInlet/ViewModels/ActivityTimeline.cs" Link="Presentation/ActivityTimeline.cs" />
     <Compile Include="../CloudInlet/ViewModels/ProgressPresentation.cs" Link="Presentation/ProgressPresentation.cs" />
   </ItemGroup>
 </Project>

@@ -735,9 +735,31 @@ public sealed partial class ClientController : IAsyncDisposable
         foreach (var engine in _customRoots.Values.Select(root => root.Engine).Prepend(_engine).OfType<SyncEngine>())
             if (!ApplyManualPause(engine) && resume) engine.Resume();
     }
+    private IEnumerable<SyncEngine> SyncEngines => BackupProfiles.SelectMany(p =>
+        p._customRoots.Values.Select(r => r.Engine).Prepend(p._engine).OfType<SyncEngine>()
+            .Concat(p._connectorRoots.Values.Select(r => r.Engine)));
+
+    // Keep actionable items available even when many successes rotate the history log.
+    private readonly ConcurrentDictionary<Guid, ActivityEvent> _activeIssues = new();
+    private int _eventsUntilCleanup = 512;
+    internal IReadOnlyDictionary<Guid, ActivityEvent> ActiveSyncIssues()
+    {
+        var result = new Dictionary<Guid, ActivityEvent>();
+        foreach (var engine in SyncEngines)
+        {
+            if (engine.PendingReviewId is { } review && _activeIssues.TryGetValue(review, out var item))
+                result[review] = item;
+            if (engine.IsPaused) continue;
+            foreach (var id in engine.PendingRetryIds)
+                if (_activeIssues.TryGetValue(id, out var issue)) result[id] = issue;
+        }
+        return result;
+    }
+
+    internal bool RetryActivity(Guid id) => SyncEngines.Any(engine => engine.Retry(id));
+
     internal IReadOnlyList<(SyncEngine Engine, SyncEngine.DeletionReview Review)> PendingDeletionReviews() =>
-        BackupProfiles.SelectMany(p => p._customRoots.Values.Select(r => r.Engine).Prepend(p._engine).OfType<SyncEngine>())
-            .Concat(_connectorRoots.Values.Select(r=>r.Engine))
+        SyncEngines
             .Select(engine => (Engine: engine, Review: engine.CaptureDeletionReview()))
             .Where(item => item.Review is not null).Select(item => (item.Engine, item.Review!)).ToArray();
 
@@ -765,7 +787,8 @@ public sealed partial class ClientController : IAsyncDisposable
         await _cloud!.RestoreAsync(settings.BucketId, version, _lifetime.Token);
         AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Restore, version.Key, "A previous B2 version was restored")
         { Location = new(folder?.SourcePath ?? settings.RootPath, folder?.Name, relative, settings.BucketId, prefix) });
-        await SyncNowAsync();
+        var engine = backupName is null ? _engine! : GetCustom(backupName).Engine;
+        await engine.RefreshPathsAsync([relative], _lifetime.Token);
     }
     public Task SetPinAsync(string relativePath, PinMode mode, string? backupName = null)
     {
@@ -842,7 +865,7 @@ public sealed partial class ClientController : IAsyncDisposable
         if (reviewed.Length > 0)
         {
             pending = reviewed.Sum(item => item.Snapshot.Pending);
-            message = $"Review required: {pending:N0} changes across {reviewed.Length:N0} sync folders are waiting for approval.";
+            message = $"Review required: {pending:N0} {(pending == 1 ? "change" : "changes")} in {reviewed.Length:N0} sync {(reviewed.Length == 1 ? "folder" : "folders")} awaiting approval.";
         }
         else if (selected.Name.Length > 0) message = selected.Name + ": " + message;
         var previous = Snapshot;
@@ -876,6 +899,18 @@ public sealed partial class ClientController : IAsyncDisposable
     }
     private void AddActivity(ActivityEvent value)
     {
+        if (value.SyncActionId is { } id)
+        {
+            if (Interlocked.Decrement(ref _eventsUntilCleanup) <= 0)
+            {
+                Interlocked.Exchange(ref _eventsUntilCleanup, 256);
+                var previous = _activeIssues.Keys;
+                var current = SyncEngines.SelectMany(e => e.PendingRetryIds.Append(e.PendingReviewId ?? Guid.Empty)).ToHashSet();
+                foreach (var old in previous)
+                    if (!current.Contains(old)) _activeIssues.TryRemove(old, out _);
+            }
+            _activeIssues[id] = value;
+        }
         if (!_storage.Log(value)) return;
         _accountOwner?.AddActivity(value);
         NotifyChanged();

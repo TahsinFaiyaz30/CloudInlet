@@ -222,8 +222,8 @@ public sealed partial class TrayWindow : Window
         TrayProgress.IsIndeterminate = _viewModel.IsProgressIndeterminate;
         TrayProgressDetail.Visibility = string.IsNullOrEmpty(_viewModel.ProgressLabel) ? Visibility.Collapsed : Visibility.Visible;
         UpdateScrollRegion();
-        TrayPrimaryLabel.Text = snapshot.State == ClientState.Attention
-            ? snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal) ? "Review changes" : "Open CloudInlet"
+        TrayPrimaryLabel.Text = _viewModel.HasReview ? "Review changes"
+            : snapshot.State == ClientState.Attention ? "Open CloudInlet"
             : settings.IsConfigured ? "Open folder" : "Connect account";
         TrayPrimaryGlyph.IconSource = new FontIconSource
         {
@@ -356,9 +356,11 @@ public sealed partial class TrayWindow : Window
         // threshold or a change to the user's Windows accessibility setting.
         var buttons = new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity }.Where(b => b.Visibility == Visibility.Visible).ToArray();
         const double gap = 6;
-        _footerStacked = buttons.Length > 1 && buttons.Max(NaturalWidth) * buttons.Length + gap * (buttons.Length - 1) > availableWidth;
-        TrayFooter.ColumnSpacing = TrayFooter.RowSpacing = gap;
         var columns = new[] { TrayPrimaryColumn, TrayWebColumn, TrayActivityColumn };
+        // WinUI reserves both gaps even when the last column is zero-width.
+        // Allow for subpixel rounding at the edges of each button.
+        _footerStacked = buttons.Length > 1 &&
+            (Math.Ceiling(buttons.Max(NaturalWidth)) + 2) * buttons.Length + gap * (columns.Length - 1) > availableWidth;
         var visibleColumns = _footerStacked ? 1 : buttons.Length;
         for (int index = 0; index < columns.Length; index++)
             columns[index].Width = index < visibleColumns ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
@@ -462,8 +464,11 @@ public sealed partial class TrayWindow : Window
         if (_viewModel.Preview is not null || sender is not FrameworkElement { DataContext: IActivityActionRow row } || row.Actions.Target is not { } target) return;
         try
         {
-            var folder = await ActivityRowNavigation.ResolveFolderAsync(target, _controller.Settings);
-            if (_closed || !ActivityLocationResolver.MatchesCurrentRoot(target.Location, _controller.Settings)) return;
+            var profile = _controller.BackupProfiles.FirstOrDefault(p => ActivityLocationResolver.MatchesCurrentRoot(target.Location, p.Settings))
+                ?? throw new IOException("This backup account is no longer connected.");
+            var folder = await ActivityRowNavigation.ResolveFolderAsync(target, profile.Settings);
+            if (_closed || !_controller.BackupProfiles.Contains(profile) ||
+                !ActivityLocationResolver.MatchesCurrentRoot(target.Location, profile.Settings)) return;
             SystemIntegration.Reveal(folder);
             AppWindow.Hide();
         }
@@ -497,9 +502,29 @@ public sealed partial class TrayWindow : Window
         }
     }
 
-    private void TrayPrimary_Click(object sender, RoutedEventArgs args)
+    private async void ActivityIssue_Click(object sender, RoutedEventArgs args)
+    {
+        if (_viewModel.Preview is not null || sender is not FrameworkElement { DataContext: IActivityActionRow row } ||
+            row.Actions.IssueId is not { } id) return;
+        if (row.Actions.IsReview) await ReviewFromTrayAsync(id);
+        else
+        {
+            _controller.RetryActivity(id);
+            Refresh();
+        }
+    }
+
+    private async Task ReviewFromTrayAsync(Guid? id = null)
+    {
+        AppWindow.Hide();
+        try { await ApprovalWindow.ReviewAsync(_controller, id); }
+        catch (Exception error) { if (!_closed) { ShowAtTray(); ShowError(error); } }
+    }
+
+    private async void TrayPrimary_Click(object sender, RoutedEventArgs args)
     {
         if (_viewModel.Preview is not null) return;
+        if (_viewModel.HasReview) { await ReviewFromTrayAsync(); return; }
         if (DisplaySnapshot.State == ClientState.Attention)
         {
             AppWindow.Hide();
@@ -782,10 +807,12 @@ public sealed partial class TrayWindow : Window
                 TrayActivityLabel.FontSize *= 2;
                 UpdateFooterLayout();
                 TrayRoot.UpdateLayout();
+                await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
+                    $"Scaled footer{suffix} stacked={_footerStacked} primary={TrayOpenFolder.ActualWidth} activity={TrayViewActivity.ActualWidth} text={TrayPrimaryLabel.FontSize} web={TrayOpenWeb.Visibility}.{Environment.NewLine}");
                 if (!_footerStacked || Grid.GetRow(TrayViewActivity) != (TrayOpenWeb.Visibility == Visibility.Visible ? 2 : 1) || Grid.GetColumn(TrayViewActivity) != 0)
                     throw new InvalidOperationException("Large tray action text must stack rather than overflow two narrow columns.");
                 AssertFooterWithinViewport();
-                foreach (var button in new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity })
+                foreach (var button in new[] { TrayOpenFolder, TrayOpenWeb, TrayViewActivity }.Where(b => b.Visibility == Visibility.Visible))
                 {
                     var content = (FrameworkElement)button.Content;
                     if (content.DesiredSize.Width + button.Padding.Left + button.Padding.Right +
@@ -807,6 +834,8 @@ public sealed partial class TrayWindow : Window
                 AppWindow.Resize(new SizeInt32((int)Math.Round(264 * scale), (int)Math.Round(380 * scale)));
                 await Task.Delay(220);
                 TrayRoot.UpdateLayout();
+                await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
+                    $"Narrow footer{suffix} stacked={_footerStacked} scrollable={TrayContentScroll.ScrollableHeight}.{Environment.NewLine}");
                 if (!_footerStacked || TrayContentScroll.ScrollableHeight <= 0)
                     throw new InvalidOperationException("A narrow tray must stack its actions and keep its body scrollable.");
                 AssertFooterWithinViewport();

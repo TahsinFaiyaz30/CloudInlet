@@ -10,6 +10,56 @@ namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
+    internal async Task ValidateSyncActivityAsync(TrayWindow tray, string output, ElementTheme theme)
+    {
+        var sample = ClientPreview.ForState(ClientState.Attention);
+        var preview = sample with
+        {
+            Settings = sample.Settings with { Theme = theme.ToString() },
+            Snapshot = sample.Snapshot with { Pending = 1, Message = "Review required: 1 change in 1 sync folder awaiting approval." },
+            Activity = [
+                sample.Activity[0] with { Kind = ActivityKind.Review, SyncActionId = Guid.NewGuid(), Message = "A newer version is available. Review the change before updating this PC." },
+                sample.Activity[1] with { Kind = ActivityKind.Waiting, SyncActionId = Guid.NewGuid(), Message = "Another app is using this file. CloudInlet will retry automatically." },
+                sample.Activity[0] with { Time = DateTimeOffset.UtcNow.AddDays(-1) }
+            ]
+        };
+        _viewModel.SetPreview(preview);
+        ApplyTheme(theme.ToString());
+        AppWindow.Resize(new SizeInt32(1000, 740));
+        AppWindow.Show();
+        Activate();
+        await InitialNavigationReady.WaitAsync(TimeSpan.FromSeconds(30));
+        ShowActivity();
+        Refresh();
+        await Task.Delay(550);
+        if (ActivityStatus.Visibility != Visibility.Visible || ActivityReview.Visibility != Visibility.Visible ||
+            _viewModel.RecentActivity.Count(i => i.Actions.IssueVisibility == Visibility.Visible) != 2)
+            throw new InvalidOperationException("Activity lost a pending action.");
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"activity-{theme}.png"));
+        var existing = _viewModel.RecentActivity.Single(row => row.Event.Kind == ActivityKind.Waiting);
+        existing.Expanded = true;
+        var retry = preview.Activity[1] with { Kind = ActivityKind.Error, Message = "File still in use.", Time = DateTimeOffset.UtcNow };
+        _viewModel.SetPreview(preview with { Activity = [retry, .. preview.Activity] });
+        if (_viewModel.Activity.Count != 3 || _viewModel.ActivityRows[0] != existing ||
+            _viewModel.RecentActivity[0] != existing || existing.Detail != retry.Message || !existing.Expanded)
+            throw new InvalidOperationException("Retry must update the same row at the top of both views.");
+        var completed = retry with { Kind = ActivityKind.Download, Message = "Downloaded", SyncActionId = null, Time = retry.Time.AddSeconds(1) };
+        _viewModel.SetPreview(preview with { Activity = [completed, preview.Activity[0], preview.Activity[2]] });
+        if (_viewModel.Activity.Count != 3 || _viewModel.ActivityRows[0] != existing || _viewModel.RecentActivity[0] != existing ||
+            existing.Title != "Downloaded" || existing.Actions.IssueId.HasValue || existing.Expanded)
+            throw new InvalidOperationException("A successful retry must replace the warning and clear its action.");
+        _viewModel.SetPreview(preview);
+        ShowOverview();
+        await Task.Delay(400);
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"home-{theme}.png"));
+        AppWindow.Hide();
+        tray.SetPreview(preview);
+        tray.ShowAtTray(keepOpenForInspection: true);
+        await Task.Delay(450);
+        await UiSmokeCapture.SaveAsync((FrameworkElement)tray.Content, Path.Combine(output, $"mini-{theme}.png"));
+        tray.AppWindow.Hide();
+    }
+
     internal async Task<ClientPreview> ShowActivityPreviewAsync(ElementTheme theme)
     {
         PresentActivitySample(theme);

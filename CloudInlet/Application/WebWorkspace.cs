@@ -26,6 +26,8 @@ internal sealed record WebDestination(string? ConnectionId, string? Storage, str
     }
 }
 internal sealed record WebAccessMode(string Mode, string? Username);
+internal sealed record WebPairingStatus(string State, string? RequestId = null,
+    string? Device = null, string? System = null, string? Browser = null, string? Ip = null, DateTimeOffset? RequestedAt = null);
 internal sealed record WebPairingCode(string Id, string Code, Uri Website, DateTimeOffset ExpiresAt, string DiscardProof)
 {
     internal string QrPayload => "CLOUDINLET PAIR 1 " + Code;
@@ -107,7 +109,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         {
             using var request = Authorized(profile, HttpMethod.Post, "/api/pairings");
             var proof = Base64Url(Derive("CloudInlet pair v1\n"u8, key));
-            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof, box = Seal(key, plain) });
+            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof, box = Seal(key, plain), desktopApproval = true });
             var issued = await SendForIdentityAsync(request, token);
             return new(issued.Id, code, new Uri(profile.WebOrigin), issued.ExpiresAt ??
                 throw new InvalidDataException("The web service did not return a pairing expiry."), proof);
@@ -124,16 +126,30 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         response.EnsureSuccessStatusCode();
     }
 
-    internal async Task<string> PairingStatusAsync(WebPairingCode pairing, CancellationToken token)
+    internal async Task<WebPairingStatus> PairingStatusAsync(WebPairingCode pairing, CancellationToken token)
     {
         var profile = ReadyProfile();
         using var request = Authorized(profile, HttpMethod.Get, "/api/pairings/" + pairing.Id + "/status?workspaceId=" + profile.WorkspaceId);
         using var response = await http.SendAsync(request, token);
         response.EnsureSuccessStatusCode();
-        var status = await response.Content.ReadFromJsonAsync<PairingState>(cancellationToken: token);
-        return status is { State: "waiting" or "paired" or "inactive" } ? status.State : throw new InvalidDataException("Unrecognized pairing status.");
+        var status = await response.Content.ReadFromJsonAsync<WebPairingStatus>(cancellationToken: token);
+        if (status is { State: "requested", RequestId: { } id, RequestedAt: not null } && ValidId(id) &&
+            new[] { status.Device, status.System, status.Browser, status.Ip }.All(
+                s => !string.IsNullOrWhiteSpace(s) && s.Length <= 64 && !s.Any(char.IsControl))) return status;
+        return status is { State: "waiting" or "paired" or "declined" or "approved" or "inactive" }
+            ? status : throw new InvalidDataException("Unrecognized pairing status. Check your CloudInlet Web version.");
     }
-    private sealed record PairingState(string State);
+
+    internal async Task DecidePairingAsync(WebPairingCode pairing, string requestId, bool approve, CancellationToken token)
+    {
+        if (!ValidId(requestId) || pairing.ExpiresAt <= DateTimeOffset.UtcNow)
+            throw new InvalidOperationException("This pairing request is no longer valid.");
+        var profile = ReadyProfile();
+        using var request = Authorized(profile, HttpMethod.Post, "/api/pairings/" + pairing.Id + "/decision");
+        request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, requestId, approve });
+        using var response = await http.SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+    }
 
     internal Uri BrowserUri(string? connectionId, WebDestination? destination = null)
     {

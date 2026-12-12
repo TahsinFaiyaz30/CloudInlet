@@ -34,6 +34,13 @@
                                            TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
                             </StackPanel>
                             <views:ActionWrapPanel Spacing="6">
+                                <Button x:Name="ActivityIssue" MinHeight="32" Visibility="{Binding Actions.IssueVisibility}"
+                                        Style="{StaticResource AccentButtonStyle}" Click="ActivityIssue_Click" AutomationProperties.Name="{Binding Actions.IssueLabel}">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <FontIcon Glyph="{Binding Actions.IssueGlyph}" FontSize="15" />
+                                        <TextBlock Text="{Binding Actions.IssueLabel}" />
+                                    </StackPanel>
+                                </Button>
                                 <Button x:Name="ActivityOpenFolder" AutomationProperties.Name="Open folder" MinHeight="32" Visibility="{Binding Actions.OpenFolderVisibility}"
                                         ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}" Click="ActivityOpenFolder_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="7">
@@ -63,6 +70,33 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+            </DataTemplate>
+            <DataTemplate x:Key="HomeActivityTemplate">
+                <Grid Padding="0,10" ColumnSpacing="10" Loaded="ActivityRow_Loaded" Tag="TrayActivityRow" Background="Transparent">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <FontIcon Glyph="{Binding Glyph}" FontSize="18" VerticalAlignment="Top" Margin="0,2,0,0" IsHitTestVisible="False" />
+                    <views:ActivityCommandPanel Grid.Column="1">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Path}" />
+                            <TextBlock Text="{Binding Summary}" Style="{StaticResource CloudInletSecondaryTextStyle}" ToolTipService.ToolTip="{Binding Detail}" />
+                        </StackPanel>
+                        <views:ActionWrapPanel Spacing="2">
+                            <Button Content="{Binding Actions.IssueLabel}" Visibility="{Binding Actions.IssueVisibility}" Click="ActivityIssue_Click" />
+                            <Button Visibility="{Binding Actions.OpenFolderVisibility}" Style="{StaticResource SubtleButtonStyle}" Click="ActivityOpenFolder_Click"
+                                    AutomationProperties.Name="Open folder" ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}" Padding="7">
+                                <FontIcon Glyph="&#xE8B7;" FontSize="15" />
+                            </Button>
+                            <Button Visibility="{Binding Actions.WebVisibility}" Style="{StaticResource SubtleButtonStyle}" Click="ActivityOpenWeb_Click"
+                                    AutomationProperties.Name="Open in web" ToolTipService.ToolTip="Open in web" Padding="7">
+                                <FontIcon Glyph="&#xE774;" FontSize="15" />
+                            </Button>
+                            <Button Visibility="{Binding Actions.CloudVisibility}" Style="{StaticResource SubtleButtonStyle}" Click="ActivityViewCloud_Click"
+                                    AutomationProperties.Name="Version history" ToolTipService.ToolTip="Version history" Padding="7">
+                                <FontIcon Glyph="&#xE753;" FontSize="15" />
+                            </Button>
+                        </views:ActionWrapPanel>
+                    </views:ActivityCommandPanel>
+                </Grid>
             </DataTemplate>
             <DataTemplate x:Key="CloudJobActivityTemplate">
                 <Border Tag="ActivityCard" Style="{StaticResource ActivityFeedRowStyle}">
@@ -235,11 +269,19 @@
                                 </views:ActionWrapPanel>
                             </InfoBar.Content>
                         </InfoBar>
-                        <TextBlock
-                            x:Name="ActivityPending"
-                            Text="{Binding ActivityStatusSummary}"
-                            Style="{StaticResource CloudInletSecondaryTextStyle}"
-                            Visibility="Collapsed" />
+                        <Grid x:Name="ActivityStatus" Visibility="Collapsed" ColumnSpacing="12" Padding="0,4,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <Grid Tag="StatusArtwork" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <IconSourceElement x:Name="ActivityPreviousStatusIcon" Width="22" Height="22" Opacity="0" />
+                                <IconSourceElement x:Name="ActivityStatusIcon" Width="22" Height="22" />
+                            </Grid>
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding StatusTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock x:Name="ActivityPending" Text="{Binding ActivityStatusSummary}" TextWrapping="Wrap"
+                                           Style="{StaticResource CloudInletSecondaryTextStyle}" Visibility="Collapsed" />
+                            </StackPanel>
+                            <Button Grid.Column="2" x:Name="ActivityReview" Content="Review changes" Click="ReviewDeletions_Click" Visibility="Collapsed" />
+                        </Grid>
                         <TextBlock
                             x:Name="StorageSummary"
                             Text="{Binding StorageSummary}"
@@ -434,7 +476,7 @@
                                                 </Grid>
                                                 <ItemsControl
                                                     ItemsSource="{Binding RecentActivity}"
-                                                    ItemTemplate="{StaticResource ActivityTemplate}" />
+                                                    ItemTemplate="{StaticResource HomeActivityTemplate}" />
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>

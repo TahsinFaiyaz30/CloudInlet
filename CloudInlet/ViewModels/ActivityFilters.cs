@@ -6,7 +6,7 @@ namespace CloudInlet.ViewModels;
 public enum ActivityFilter
 {
     All, Uploading, Downloading, Preparing, Verifying, Discovering, Copying, Moving, BackingUp,
-    Queued, Paused, Retrying, Interrupted, Errors, Conflicts,
+    Queued, Paused, Retrying, Review, Interrupted, Errors, Conflicts,
     Uploaded, Downloaded, Backups, FolderSync, Restored, Removed, Completed, Cancelled, Information
 }
 
@@ -37,6 +37,7 @@ public static class ActivityFilters
         },
         ActivityItem history => history.Event.Kind switch
         {
+            ActivityKind.Review => ActivityFilter.Review, ActivityKind.Waiting or ActivityKind.Retrying => ActivityFilter.Retrying,
             ActivityKind.Upload => history.Event.Completed ? ActivityFilter.Uploaded : ActivityFilter.Uploading,
             ActivityKind.Download => history.Event.Completed ? ActivityFilter.Downloaded : ActivityFilter.Downloading,
             ActivityKind.Restore => ActivityFilter.Restored, ActivityKind.Delete => ActivityFilter.Removed,
