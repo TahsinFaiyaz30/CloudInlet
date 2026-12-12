@@ -15,7 +15,14 @@ public sealed partial class SyncEngine
     private string? _indexScope;
     private DateTimeOffset _lastAudit;
     private int _quietPolls;
-    private string FeedScope(AppSettings settings) => Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(settings)));
+    // Appearance, bandwidth, taskbar and notification preferences do not change the tree.
+    private static string FeedScope(AppSettings s) => Digest(new
+    {
+        s.AccountId, s.BucketId, s.RootPath, s.Prefix, s.FilesOnDemand, s.Exclusions,
+        s.DisabledLegacyExclusions, s.SelectedExclusions, s.GuidedExclusions, s.RootBindings
+    });
+    private static string Digest(object value) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)));
     private readonly TaskCompletionSource _initialFeed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string? _batchScope;
 
@@ -51,7 +58,8 @@ public sealed partial class SyncEngine
 
                     var reconnect = !connected;
                     connected = true;
-                    _feedHealthy = batch.CoversExternalChanges;
+                    if (!batch.CoversExternalChanges) RecoverCloudFeed();
+                    else _feedHealthy = true;
                     if (reconnect || batch.Reset || batch.Keys.Count > 0 || cursor != batch.Cursor)
                     {
                         var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -105,11 +113,50 @@ public sealed partial class SyncEngine
     private LocalSnapshot? _localInventory;
     private DateTimeOffset _nextRemoteCheck;
 
-    private bool _journalInitialized;
+    private volatile bool _journalInitialized;
+    private string? _journalIdentity;
+    private bool _drainingJournal;
+    private string _scanReason = "Initial inventory";
+    private HashSet<string> _outstanding = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _nextRetry = DateTimeOffset.MaxValue;
+    private int _retryAttempts;
+    private bool _retryCycle;
+    private bool _unrepresentableCloudKeys;
+    private int _retryRequested;
     private string? _journalScope;
     private DateTimeOffset _journalRetry;
     private bool _rebuiltInventory;
-    private Dictionary<string, string>? _lastCloudVersions;
+    private bool _restampInventory;
+    private CancellationTokenSource? _backgroundListing;
+    private DateTimeOffset _allowListingYield;
+
+    // Only an idle, read-only audit can yield. A partial page must never be
+    // interpreted as a deletion, and deliberate recovery scans always finish.
+    private async Task<List<CloudObject>?> ReadIdleListingAsync(AppSettings settings, CancellationToken ct)
+    {
+        using var listing = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_changesGate)
+        {
+            if (_dirty.Count != 0 || _needsInventory || _feedBatch is not null || _retryRequested != 0)
+                return null;
+            _backgroundListing = listing;
+        }
+        try
+        {
+            var files = await ReadCloudInventoryAsync(settings, listing.Token);
+            listing.Token.ThrowIfCancellationRequested();
+            return files;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && listing.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            lock (_changesGate) _backgroundListing = null;
+        }
+    }
+
     private async Task<List<CloudObject>> ReadCloudInventoryAsync(AppSettings settings, CancellationToken ct)
     {
         var inventory = new List<CloudObject>();
@@ -127,6 +174,33 @@ public sealed partial class SyncEngine
     {
         _manifest.PutDirectory(entry);
         if (_cloudIndex is { } index) index[entry.Remote.Key] = entry.Remote;
+    }
+
+    // A version change to an already verified key cannot change the folder
+    // hierarchy. Keep the normal conflict, approval and transfer code, but
+    // read only the corresponding SQLite rows. Structural changes take the
+    // full hierarchy validation path, including case collisions on Windows.
+    private Dictionary<string, SyncEntry>? ExistingFilesOnly(AppSettings settings, HashSet<string>? affected,
+        HashSet<string> changedKeys, string[]? changes)
+    {
+        if (affected is not { Count: > 0 and <= 32 } || changes is null ||
+            _localInventory is not { } inventory || _cloudIndex is null || _verifyAllFolderStatus ||
+            inventory.BlockedPaths.Count != 0 || !_retryActions.IsEmpty || _unrepresentableCloudKeys ||
+            _snapshot.State is not (ClientState.UpToDate or ClientState.Attention)) return null;
+        var files = new Dictionary<string, SyncEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in affected)
+        {
+            var key = settings.Prefix + path;
+            if (!inventory.Files.ContainsKey(path) || inventory.Directories.Contains(path) ||
+                !_cloudIndex.TryGetValue(key, out var remote) || remote.Action != "upload" ||
+                remote.Key != key || PathRules.IsExcluded(path, settings) ||
+                Ancestors(path).Any(parent => !inventory.Directories.Contains(parent))) return null;
+            var prior = _manifest.ReadAll(path).GetValueOrDefault(path);
+            if (prior is null || prior.RelativePath != path || prior.Remote.Key != key) return null;
+            files.Add(path, prior);
+        }
+        var known = files.Values.Select(f => f.Remote.Key).ToHashSet(StringComparer.Ordinal);
+        return changedKeys.All(known.Contains) && changes.All(files.ContainsKey) ? files : null;
     }
 
     private async Task RefreshCloudPathsAsync(AppSettings settings, string[] changes, CancellationToken ct)
@@ -177,45 +251,86 @@ public sealed partial class SyncEngine
                 lock (_changesGate) epoch = _invalidations;
                 var identity = await journal.OpenJournalAsync(_settings.RootPath, ct);
                 _manifest.BindLocalRoot(identity);
-                _journalScope = Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { identity, settings = _settings })));
+                var settings = _settings;
+                var scope = Digest(new { identity, tree = FeedScope(settings) });
                 var inventory = new LocalSnapshot();
-                if (_manifest.RestoreInventory(_journalScope, (path, value) =>
+                void Restore(string path, string? value)
                 {
                     if (value == "blocked") inventory.Block(path);
                     else if (value is null) inventory.Directories.Add(path);
-                    else inventory.Files.Add(path, System.Text.Json.JsonSerializer.Deserialize<LocalFile>(value)!);
-                })) { _localInventory = inventory; lock (_changesGate) if (_invalidations == epoch) _needsInventory = false; }
+                    else inventory.Files.Add(path, System.Text.Json.JsonSerializer.Deserialize<LocalFile>(value)
+                        ?? throw new InvalidDataException("The local inventory is incomplete."));
+                }
+
+                // Also accept the previous version's stamp for this exact device and settings.
+                // Only restore on startup. A live watcher may have newer, unsaved metadata.
+                if (_localInventory is null && epoch == 0 &&
+                    (_manifest.RestoreInventory(scope, Restore) || _manifest.RestoreInventory(Digest(new { identity, settings }), Restore)))
+                {
+                    _localInventory = inventory;
+                    lock (_changesGate) if (_invalidations == epoch) _needsInventory = false;
+                }
+                else if (_journalScope is null && _localInventory is not null &&
+                         (_journalIdentity is null || _journalIdentity == identity))
+                {
+                    // The watcher stayed up throughout a journal outage. Re-stamp
+                    // its live inventory only after a successful journal read.
+                    _restampInventory = true;
+                }
+                else if (_journalIdentity != identity || _journalScope != scope)
+                    _localInventory = null;
+                _drainingJournal = ReferenceEquals(_localInventory, inventory);
+                _journalIdentity = identity;
+                _journalScope = scope;
+                lock (_changesGate) _dirty.UnionWith(_manifest.PendingLocalChanges());
             }
             if (_journalScope is null) return;
             const int batchBudget = 8;
-            for (var read = 0; read < batchBudget; read++)
+            for (var read = 0; ; read++)
             {
                 var batch = await journal.ReadJournalAsync(ct);
                 if (batch.Lost)
                 {
+                    _scanReason = "Windows change history was reset";
                     _manifest.InvalidateInventory(); _localInventory = null; _journalInitialized = false;
+                    _drainingJournal = false;
                     await journal.AcknowledgeJournalAsync(true, ct);
                     break;
                 }
-                if (batch.Paths.Count == 0) break;
-                _manifest.JournalChanges(batch.Paths.Where(p => !ConnectorPathsExcluded(p)).ToArray());
+                if (batch.Paths.Count == 0) { _drainingJournal = false; break; }
+                var accepted = batch.Paths.Where(p => !ConnectorPathsExcluded(p)).ToArray();
+                _manifest.JournalChanges(accepted);
+                lock (_changesGate) _dirty.UnionWith(accepted);
                 await journal.AcknowledgeJournalAsync(false, ct);
-                if (read + 1 == batchBudget)
+                if (read + 1 == batchBudget && !_drainingJournal)
                 {
-                    // The watcher covers new changes. If previous downtime still has unconsumed
-                    // records, establish a current baseline before trusting the restored inventory.
-                    if (opening) lock (_changesGate) _needsInventory = true;
                     Wake();
+                    break;
                 }
+                if (_drainingJournal && (read + 1) % batchBudget == 0)
+                    SetStatus(_snapshot with { State = ClientState.Syncing, Message = "Catching up on changes made while CloudInlet was closed" });
             }
-            lock (_changesGate) _dirty.UnionWith(_manifest.PendingLocalChanges());
+        }
+        catch (OperationCanceledException)
+        {
+            if (_drainingJournal) _localInventory = null;
+            _drainingJournal = false;
+            _journalInitialized = false;
+            throw;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             _journalInitialized = false;
             _journalRetry = DateTimeOffset.UtcNow.AddMinutes(1);
-            _journalScope = null; _localInventory = null; _manifest.InvalidateInventory();
-            System.Diagnostics.Trace.TraceInformation("Windows change tracking is unavailable for this root. A full inventory will recover it.");
+            // Watcher coverage is still valid in this process. Never restore an
+            // untracked interval after a restart or an incomplete journal replay.
+            if (_drainingJournal || _journalScope is null && _journalIdentity is not null && _needsInventory)
+                _localInventory = null;
+            _drainingJournal = false;
+            _journalScope = null;
+            _manifest.InvalidateInventory();
+            _scanReason = "Windows change history unavailable";
+            System.Diagnostics.Trace.TraceInformation("Using live Windows notifications until the change journal is available.");
         }
     }
 
@@ -223,11 +338,13 @@ public sealed partial class SyncEngine
     {
         if (_journalScope is null) return;
         if (_localInventory is not { } local) { _manifest.InvalidateInventory(); return; }
-        bool replace = _rebuiltInventory || changed is null;
-        if (!replace && changed is string[] { Length: 0 } && _inventoryWrites.Count == 0) return;
+        bool replace = _rebuiltInventory || changed is null || _restampInventory;
+        if (!replace && changed is string[] { Length: 0 } && _inventoryWrites.Count == 0 && _outstanding.Count == 0) return;
         IEnumerable<string> paths = replace ? local.Directories.Concat(local.Files.Keys).Concat(local.BlockedPaths) : changed!.Concat(_inventoryWrites).Distinct(StringComparer.OrdinalIgnoreCase);
-        _manifest.SaveInventory(_journalScope, replace, paths.Select(p => local.Files.TryGetValue(p, out var f) ?
-            (p, (string?)System.Text.Json.JsonSerializer.Serialize(f), true) : local.BlockedPaths.Contains(p) ? (p, (string?)"blocked", true) : (p, (string?)null, local.Directories.Contains(p))));
+        _manifest.SaveInventory(_journalScope, replace, paths.Select(p => local.BlockedPaths.Contains(p) ?
+            (p, (string?)"blocked", true) : local.Files.TryGetValue(p, out var f) ?
+            (p, (string?)System.Text.Json.JsonSerializer.Serialize(f), true) : (p, (string?)null, local.Directories.Contains(p))), _outstanding);
+        _restampInventory = false;
     }
 
     private void LocalMetadataChanged(string fullPath)
@@ -256,9 +373,9 @@ public sealed partial class SyncEngine
 
     private static bool ConnectorPathsExcluded(string path) => PathRules.IsExcluded(path, Array.Empty<string>());
 
-    private void InvalidateInventory()
+    private void InvalidateInventory(string reason = "Windows notifications were interrupted")
     {
-        lock (_changesGate) { _needsInventory = true; _invalidations++; _dirty.Clear(); }
+        lock (_changesGate) { _scanReason = reason; _needsInventory = true; _invalidations++; _dirty.Clear(); }
         Wake();
     }
 

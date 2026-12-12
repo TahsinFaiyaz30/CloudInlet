@@ -102,6 +102,7 @@ public sealed partial class SyncEngine
             }
             catch (IOException) { /* A pending save needs the verified upload pipeline. */ }
         }
+        string[] refresh;
         await _cycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -142,6 +143,7 @@ public sealed partial class SyncEngine
                 UploadedLocal uploaded;
                 await using (prepared.Source) uploaded = await UploadPreparedLocalAsync(prepared, settings, ct);
                 await VerifyUploadedLocalAsync(uploaded, settings, ct);
+                current[key] = uploaded.File;
                 _transfers.Complete(item.Relative, ActivityKind.Upload);
             }
             foreach (var item in selected.Where(s => s.Folder && !Directory.EnumerateFileSystemEntries(s.Safe).Any()))
@@ -153,10 +155,30 @@ public sealed partial class SyncEngine
                     Directory.GetLastWriteTimeUtc(item.Safe), cancellationToken: ct);
                 await _cloud.VerifyUploadAsync(marker, settings.BucketId, ct);
                 RememberDirectory(new(item.Relative, marker));
+                current[key] = marker;
             }
-            await ReconcileAsync(ct, null, await ReadCloudInventoryAsync(settings, ct));
-            return ReviewShare(paths, ct);
+            // Newly uploaded entries already passed the normal integrity checks.
+            // Do not scan or transfer unrelated folders just to publish their link.
+            try
+            {
+                var ready = ReviewShare(paths, ct);
+                if (ready.All(e => e.IsFolder && e.Id.Length == 0 ||
+                    current.GetValueOrDefault(settings.Prefix + e.RelativePath + (e.IsFolder ? "/" : ""))?.FileId == e.Id))
+                    return ready;
+            }
+            catch (IOException) { /* Existing edits still need normal conflict resolution. */ }
+            refresh = paths.Select(p => Path.GetRelativePath(settings.RootPath, p).Replace('\\', '/')).ToArray();
         }
         finally { _cycleGate.Release(); }
+        await RefreshPathsAsync(refresh, ct);
+        ct.ThrowIfCancellationRequested();
+        var result = ReviewShare(paths, ct);
+        foreach (var entry in result.Where(e => e.Id.Length > 0))
+        {
+            var key = _settings.Prefix + entry.RelativePath + (entry.IsFolder ? "/" : "");
+            if ((await FindCurrentAsync(_settings.BucketId, key, ct))?.FileId != entry.Id)
+                throw new IOException("The cloud copy changed. Review the latest version before sharing.");
+        }
+        return result;
     }
 }

@@ -85,7 +85,8 @@ public sealed partial class SyncManifest
         foreach(var path in paths) { key.Value=path; cmd.ExecuteNonQuery(); }
         tx.Commit();
     }
-    internal void SaveInventory(string scope, bool replace, IEnumerable<(string Path,string? Data,bool Exists)> rows)
+    internal void SaveInventory(string scope, bool replace, IEnumerable<(string Path,string? Data,bool Exists)> rows,
+        IEnumerable<string>? outstanding = null)
     {
         using var db=Open(); using var tx=db.BeginTransaction(); using var cmd=db.CreateCommand(); cmd.Transaction=tx;
         if(replace) { cmd.CommandText="DELETE FROM local_inventory"; cmd.ExecuteNonQuery(); }
@@ -97,7 +98,17 @@ public sealed partial class SyncManifest
         }
         cmd.Parameters.Clear();
         cmd.CommandText="INSERT OR REPLACE INTO inventory_stamp(id,scope) VALUES(1,$s); DELETE FROM local_changes";
-        cmd.Parameters.AddWithValue("$s",scope); cmd.ExecuteNonQuery(); tx.Commit();
+        cmd.Parameters.AddWithValue("$s",scope); cmd.ExecuteNonQuery();
+        // Acknowledging Windows and advancing a connector cursor must never strand a
+        // failed transfer or a review. Publish the new baseline and its exceptions together.
+        if (outstanding is not null)
+        {
+            cmd.Parameters.Clear();
+            cmd.CommandText = "INSERT OR IGNORE INTO local_changes(path) VALUES($path)";
+            var path = cmd.Parameters.Add("$path", SqliteType.Text);
+            foreach (var item in outstanding) { path.Value = item; cmd.ExecuteNonQuery(); }
+        }
+        tx.Commit();
     }
 
     private SqliteConnection Open()

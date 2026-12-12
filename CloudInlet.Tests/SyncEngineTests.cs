@@ -21,6 +21,7 @@ public sealed class SyncEngineTests
         var items = await h.Engine.PrepareShareAsync([h.Path("Shared")], progress, default);
         CollectionAssert.AreEquivalent(new[] { "Shared", "Shared/new.txt", "Shared/Empty" }, items.Select(i => i.RelativePath).ToArray());
         Assert.AreEqual("private fixture", h.Store.Text("CloudInlet/Shared/new.txt"));
+        Assert.IsFalse(h.Store.Keys.Contains("CloudInlet/outside.txt"), "Sharing should leave unrelated items alone.");
         var uploads = h.Store.Uploads;
         await h.Engine.PrepareShareAsync([h.Path("Shared/new.txt")], progress, default);
         Assert.AreEqual(uploads, h.Store.Uploads, "An existing verified file should not upload again.");

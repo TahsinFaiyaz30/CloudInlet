@@ -20,6 +20,14 @@ CloudInlet commits local paths to SQLite before acknowledging Windows. On restar
 
 A connector can supply a durable change feed directly or use the CloudInlet Web receiver. For B2, enable notifications in the Windows workspace settings. If B2 reports that its API is disabled, request Event Notifications from Backblaze Support. CloudInlet continues checking metadata in the meantime. Incoming notifications are authenticated before acknowledgement and may arrive twice or out of order. The hosted service retains seven days of encrypted hints. An old cursor triggers inventory recovery. A healthy feed also receives a six-hour inventory audit. Without full external change coverage, quiet cloud metadata checks back off to fifteen minutes at the default settings. Windows processes each available change on resume. [Microsoft file change tracking](https://learn.microsoft.com/en-us/windows/apps/develop/files/change-tracking-filesystem) · [B2 event delivery](https://www.backblaze.com/docs/cloud-storage-event-notifications-reference-guide)
 
+## What happens during ordinary work
+
+Windows notifies the engine when files move, change or disappear. The engine groups bursts over 150 ms. A normal save checks the affected path against the provider and runs the verified upload pipeline. An idle cloud listing can yield to a save. CloudInlet discards the incomplete listing and retries it after a short delay. A second pass gets time to finish even during continuous edits.
+
+The journal records pending paths in SQLite before Windows receives an acknowledgment. The same transaction that publishes the local inventory carries forward unresolved paths. A cloud cursor advances only after that transaction. A file in use, an access error or a pending decision can therefore survive a restart while unrelated work continues. Automatic retries back off from two seconds to one minute. **Retry** requests an earlier check. **Review** applies only to the exact versions displayed. The activity feed shows the latest attempt while the diagnostic log retains earlier errors.
+
+A missing checkpoint, loss of watcher coverage, replacement of the sync root or a change to file rules can require a new local inventory. Changing appearance or bandwidth preserves the inventory. **Sync now** remains an explicit full check. A connector without a reliable change feed still needs periodic cloud listings.
+
 ## Why the app repeatedly checks files
 
 The owner saw “Checking local files”, “Comparing local and cloud files”, “Checking folder changes”, and “Checking Windows file status” recur on a backup with over 60,000 files. The goal is to make the cost of a typical save follow the number of changed files and let an idle PC stay quiet.

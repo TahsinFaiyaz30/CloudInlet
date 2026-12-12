@@ -81,16 +81,35 @@ public sealed partial class SyncEngine : IAsyncDisposable
     public void Configure(AppSettings settings)
     {
         PathRules.ValidateSettings(settings);
+        var treeChanged = FeedScope(_settings) != FeedScope(settings);
         lock (_stateGate)
         {
+            var previous = _settings;
             _settings = settings;
+            if (!treeChanged && previous.ReviewRemoteChanges == settings.ReviewRemoteChanges &&
+                previous.PermanentlyDeleteCloudHistory == settings.PermanentlyDeleteCloudHistory)
+            {
+                Wake();
+                return;
+            }
+            _approvedDeletionReview = null;
+            _pendingDeletionReview = null;
+            _reviewId = null;
             // An in-flight reconciliation owns a snapshot of the old preferences. Stop
             // it before it can infer deletions or transfer newly excluded items.
             try { _cycleCancellation?.Cancel(); } catch (ObjectDisposedException) { }
         }
-        _journalInitialized = false;
-        _journalRetry = DateTimeOffset.MinValue;
-        InvalidateInventory();
+        if (treeChanged)
+        {
+            _journalInitialized = false;
+            _journalRetry = DateTimeOffset.MinValue;
+            InvalidateInventory("Sync location or file rules changed");
+        }
+        else
+        {
+            Interlocked.Exchange(ref _retryRequested, 1);
+            Wake();
+        }
     }
     public bool IsPaused => _paused;
     public async Task WaitForCurrentCycleAsync(CancellationToken token)
@@ -123,18 +142,23 @@ public sealed partial class SyncEngine : IAsyncDisposable
         SetStatus(_snapshot with { State = ClientState.Paused, Message = "Sync paused" });
     }
     public void Resume() { lock (_stateGate) { _paused = false; _resumeAt = null; } Wake(); }
-    public sealed record DeletionReview(IReadOnlySet<string> Versions, string Description);
+    public sealed record DeletionReview(IReadOnlySet<string> Versions, string Description)
+    {
+        public Guid? ActionId { get; init; }
+    }
+    private Guid? _reviewId;
     private string _reviewDescription = "";
     public DeletionReview? CaptureDeletionReview()
     {
-        lock (_stateGate) return _pendingDeletionReview is { } paths ? new(new HashSet<string>(paths, StringComparer.Ordinal), _reviewDescription) : null;
+        lock (_stateGate) return _pendingDeletionReview is { } paths ? new(new HashSet<string>(paths, StringComparer.Ordinal), _reviewDescription) { ActionId = _reviewId } : null;
     }
 
     public void ApproveDeletions(DeletionReview? reviewed = null)
     {
         lock (_stateGate)
         {
-            if (reviewed is not null && _pendingDeletionReview?.SetEquals(reviewed.Versions) != true)
+            if (reviewed is not null && (_pendingDeletionReview?.SetEquals(reviewed.Versions) != true ||
+                reviewed.ActionId is not null && reviewed.ActionId != _reviewId))
                 throw new IOException("The files awaiting deletion changed. Review them again.");
             _approvedDeletionReview = _pendingDeletionReview is null ? null : new(_pendingDeletionReview, StringComparer.Ordinal);
         }
@@ -143,6 +167,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private void Wake()
     {
         if (_lifetime.IsCancellationRequested) return;
+        lock (_changesGate)
+            if (_backgroundListing is { IsCancellationRequested: false } listing)
+                _ = listing.CancelAsync();
         try { if (_wake.CurrentCount == 0) _wake.Release(); }
         catch (Exception error) when (error is SemaphoreFullException or ObjectDisposedException) { }
     }
@@ -158,7 +185,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         try
         {
             if (Directory.Exists(full)) await _placeholders.MarkDirectoryInSyncAsync(full, ct);
-            _deferredFolderStatus.Remove(folder);
+            if (_deferredFolderStatus.Remove(folder) && !_outstanding.Contains(folder))
+                ResolveIssue(folder);
         }
         catch (Exception ex) when (IsUnavailableScanError(ex))
         {
@@ -181,7 +209,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             if (_localInventory is { } local && local.Directories.Contains(folder) && !local.IsUnavailable(folder) &&
                 !PathRules.IsExcluded(folder, _settings, true))
                 await MarkVerifiedDirectoryAsync(_settings, folder, ct);
-            else _deferredFolderStatus.Remove(folder);
+            else if (_deferredFolderStatus.Remove(folder) && !_outstanding.Contains(folder))
+                ResolveIssue(folder);
         }
         Interlocked.Exchange(ref _nextFolderStatusTicks, _deferredFolderStatus.Count == 0 ? long.MaxValue : DateTime.UtcNow.AddSeconds(30).Ticks);
     }
@@ -194,16 +223,21 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 await Task.WhenAny(_initialFeed.Task, Task.Delay(TimeSpan.FromSeconds(2), _lifetime.Token));
             while (!_lifetime.IsCancellationRequested)
             {
-                var untilPoll = _nextRemoteCheck - DateTimeOffset.UtcNow;
-                var folderRetry = Interlocked.Read(ref _nextFolderStatusTicks);
-                if (folderRetry != long.MaxValue && _snapshot.State == ClientState.UpToDate)
-                    untilPoll = TimeSpan.FromTicks(Math.Min(untilPoll.Ticks, folderRetry - DateTime.UtcNow.Ticks));
+                var now = DateTimeOffset.UtcNow;
+                var due = _nextRemoteCheck;
+                if (_snapshot.State == ClientState.Paused)
+                    due = _resumeAt ?? now.AddSeconds(Math.Min(30, _settings.PollSeconds));
+                else
+                {
+                    if (_nextRetry < due || _retryCycle) due = _nextRetry;
+                    var folderRetry = Interlocked.Read(ref _nextFolderStatusTicks);
+                    if (!_retryCycle && folderRetry < due.UtcTicks) due = new DateTimeOffset(folderRetry, TimeSpan.Zero);
+                }
+                var untilPoll = due - now;
                 var delay = untilPoll > TimeSpan.Zero ? untilPoll : TimeSpan.Zero;
                 if (await _wake.WaitAsync(delay, _lifetime.Token))
                     await Task.Delay(150, _lifetime.Token);
                 await RunCycleAsync(true, _lifetime.Token);
-                if (_nextRemoteCheck <= DateTimeOffset.UtcNow)
-                    _nextRemoteCheck = DateTimeOffset.UtcNow.AddSeconds(_settings.PollSeconds);
 
             }
         }
@@ -212,7 +246,13 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     public Task SyncNowAsync(CancellationToken cancellationToken = default) => RunCycleAsync(false, cancellationToken);
 
-    private async Task RunCycleAsync(bool background, CancellationToken cancellationToken)
+    public Task RefreshPathsAsync(IEnumerable<string> relativePaths, CancellationToken ct = default)
+    {
+        var paths = relativePaths.Select(PathRules.ValidateRelative).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return paths.Length == 0 ? Task.CompletedTask : RunCycleAsync(true, ct, paths);
+    }
+
+    private async Task RunCycleAsync(bool background, CancellationToken cancellationToken, string[]? refresh = null)
     {
         await _cycleGate.WaitAsync(cancellationToken);
         try
@@ -227,7 +267,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
             using var cycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
             lock (_stateGate) _cycleCancellation = cycle;
             _rebuiltInventory = false; _inventoryWrites.Clear();
-            if(Interlocked.Exchange(ref _recoverFeed,0)!=0) _nextRemoteCheck=DateTimeOffset.MinValue;
+            if (_watcher is { EnableRaisingEvents: false } watcher)
+            {
+                CheckRoot(_settings);
+                watcher.EnableRaisingEvents = true;
+                InvalidateInventory("Windows change notifications restarted");
+            }
+            var recovery = Interlocked.Exchange(ref _recoverFeed, 0) != 0;
+            if (recovery) _nextRemoteCheck = DateTimeOffset.MinValue;
             await ReadLocalJournalAsync(cycle.Token);
             CloudChangeBatch? batch;
             string[]? changes = null;
@@ -236,106 +283,163 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 if (_batchScope is not null && _batchScope != FeedScope(_settings))
                     ReleaseCloudBatch();
                 batch = _feedBatch;
+                if (refresh is not null) _dirty.UnionWith(refresh);
                 if (background && !_needsInventory && _localInventory is not null) changes = _dirty.ToArray();
+                if (!background) _scanReason = "Requested full check";
                 _needsInventory = false;
                 _dirty.Clear();
             }
+            var requested = Interlocked.Exchange(ref _retryRequested, 0) != 0;
+            var retry = refresh is not null || requested || _nextRetry <= DateTimeOffset.UtcNow;
+            bool approving;
+            lock (_stateGate) approving = _approvedDeletionReview is not null;
             try
             {
-                if (batch is null && changes is not null && changes.Length > 0 && _nextRemoteCheck > DateTimeOffset.UtcNow &&
-                    await SyncChangedFilesAsync(changes, cycle.Token)) return;
-                if (batch is null && changes is {Length: 0} && background && _nextRemoteCheck > DateTimeOffset.UtcNow && _snapshot.State == ClientState.UpToDate)
+                if (requested) Interlocked.Exchange(ref _nextFolderStatusTicks, DateTime.UtcNow.Ticks);
+                if (batch is null && changes is not null && _nextRemoteCheck > DateTimeOffset.UtcNow &&
+                    !retry && !_retryCycle && !approving)
                 {
-                    await RetryFolderStatusAsync(cycle.Token);
-                    return;
+                    if (changes.Length > 0 && await SyncChangedFilesAsync(changes, cycle.Token)) return;
+                    if (changes.Length == 0 && _snapshot.State is ClientState.UpToDate or ClientState.Attention or ClientState.Syncing)
+                    {
+                        await RetryFolderStatusAsync(cycle.Token);
+                        return;
+                    }
                 }
                 CheckRoot(_settings);
-                var settings=_settings;
-                var scope=FeedScope(settings);
+                var settings = _settings;
+                var scope = FeedScope(settings);
                 if (_indexScope != scope)
                 {
                     _cloudIndex = null;
-                    _lastCloudVersions = null;
                     _nextRemoteCheck = DateTimeOffset.MinValue;
                     _indexScope = scope;
                 }
                 var checkpoint = batch is not null ? _manifest.ChangeCheckpoint(scope) : null;
-                bool cachedRestart = _cloudIndex is null && batch is { Reset: false, CoversExternalChanges: true } && checkpoint is not null &&
-                    _localInventory is not null && checkpoint.Value.Checked.AddHours(6)>DateTimeOffset.UtcNow;
-                if(cachedRestart)
-                {
-                    _cloudIndex = new(_manifest.ReadAll().Values.Select(f=>f.Remote).Concat(_manifest.ReadDirectories().Values.Select(f=>f.Remote))
-                        .ToDictionary(f=>f.Key,StringComparer.Ordinal),StringComparer.Ordinal);
-                    _lastAudit=checkpoint!.Value.Checked;
-                }
                 var now = DateTimeOffset.UtcNow;
-                bool incremental = background && _cloudIndex is not null && _lastAudit.AddHours(6) > now &&
-                    (batch is { Reset: false } && (_feedHealthy || _nextRemoteCheck > now) ||
-                     batch is null && changes is { Length: > 0 and <= 256 } && _snapshot.State == ClientState.UpToDate && _nextRemoteCheck > now);
-                List<CloudObject> cloud;
-                if(incremental)
+                bool cachedRestart = _cloudIndex is null && batch is { Reset: false, CoversExternalChanges: true } &&
+                    checkpoint is not null && changes is not null && checkpoint.Value.Checked.AddHours(6) > now;
+                if (cachedRestart)
                 {
-                    if (changes is { Length: > 0 }) await RefreshCloudPathsAsync(settings, changes, cycle.Token);
-                    foreach(var key in (batch?.Keys ?? []).Distinct(StringComparer.Ordinal))
+                    _cloudIndex = new(_manifest.ReadAll().Values.Select(f => f.Remote).Concat(_manifest.ReadDirectories().Values.Select(f => f.Remote))
+                        .ToDictionary(f => f.Key, StringComparer.Ordinal), StringComparer.Ordinal);
+                    _lastAudit = checkpoint!.Value.Checked;
+                }
+                bool incremental = background && changes is not null && _cloudIndex is not null && _lastAudit.AddHours(6) > now &&
+                    batch is not { Reset: true } && (_nextRemoteCheck > now || cachedRestart);
+                var changedKeys = new HashSet<string>(StringComparer.Ordinal);
+                if (incremental)
+                {
+                    foreach (var key in (batch?.Keys ?? []).Distinct(StringComparer.Ordinal))
                     {
-                        if(!key.StartsWith(settings.Prefix,StringComparison.Ordinal)) continue;
-                        if(await _cloud.GetCurrentObjectAsync(settings.BucketId,key,cycle.Token) is {} current)
-                            _cloudIndex![key]=current;
-                        else _cloudIndex!.TryRemove(key, out _);
+                        if (!key.StartsWith(settings.Prefix, StringComparison.Ordinal)) continue;
+                        var current = await FindCurrentAsync(settings.BucketId, key, cycle.Token);
+                        if (current is null)
+                        {
+                            if (_cloudIndex!.TryRemove(key, out _)) changedKeys.Add(key);
+                        }
+                        else
+                        {
+                            if (!_cloudIndex!.TryGetValue(key, out var prior) || current.FileId != prior.FileId) changedKeys.Add(key);
+                            _cloudIndex[key] = current;
+                        }
                     }
-                    cloud=_cloudIndex!.Values.ToList();
                 }
                 else
                 {
-                    cloud=await ReadCloudInventoryAsync(settings,cycle.Token);
-                    _lastAudit=DateTimeOffset.UtcNow;
-                    _cloudIndex=new(cloud.ToDictionary(f=>f.Key,StringComparer.Ordinal),StringComparer.Ordinal);
-                }
-                var versions = cloud.Where(item => item.Action == "upload").ToDictionary(item => item.Key, item => item.FileId, StringComparer.Ordinal);
-                bool same=_lastCloudVersions is not null && _lastCloudVersions.Count==versions.Count &&
-                    versions.All(item=>_lastCloudVersions.TryGetValue(item.Key,out var old) && item.Value==old);
-                SyncSnapshot? completed = null;
-                if(changes is not {Length:0} || _snapshot.State!=ClientState.UpToDate || !same)
-                {
-                    HashSet<string>? affected = null;
-                    if (incremental && !cachedRestart && changes is not null && _snapshot.State==ClientState.UpToDate)
+                    // A complete listing is an independent cloud audit. It never forces a PC walk.
+                    var idle = background && !recovery && batch is null && changes is { Length: 0 } &&
+                        !retry && !_retryCycle && !approving && _cloudIndex is not null &&
+                        _lastAudit.AddHours(6) > now && now >= _allowListingYield;
+                    var cloud = idle ? await ReadIdleListingAsync(settings, cycle.Token)
+                        : await ReadCloudInventoryAsync(settings, cycle.Token);
+                    if (cloud is null)
                     {
-                        affected=new(changes,StringComparer.OrdinalIgnoreCase);
-                        foreach(var key in batch?.Keys ?? [])
+                        // Serve the queued save first, then retry the audit. Bound
+                        // preemption so continuous edits cannot starve remote checks.
+                        _nextRemoteCheck = DateTimeOffset.UtcNow.AddSeconds(2);
+                        _allowListingYield = DateTimeOffset.UtcNow.AddSeconds(30);
+                        Wake();
+                        return;
+                    }
+                    var next = new ConcurrentDictionary<string, CloudObject>(StringComparer.Ordinal);
+                    foreach (var item in cloud)
+                    {
+                        if (!next.TryAdd(item.Key, item)) throw new InvalidDataException("The connector returned duplicate storage keys.");
+                        if (_cloudIndex is not null && (!_cloudIndex.TryGetValue(item.Key, out var old) || old.FileId != item.FileId))
+                            changedKeys.Add(item.Key);
+                    }
+                    if (_cloudIndex is not null)
+                        foreach (var key in _cloudIndex.Keys)
+                            if (!next.ContainsKey(key)) changedKeys.Add(key);
+                    _lastAudit = DateTimeOffset.UtcNow;
+                    _cloudIndex = next;
+                }
+
+                // Duplicate or self-generated notifications can advance the cursor without
+                // rebuilding the tree, rewriting folder marks or disturbing a pending review.
+                var reconcile = changes is not { Length: 0 } || changedKeys.Count > 0 || retry || approving ||
+                    _retryCycle || cachedRestart || _snapshot.State is ClientState.Paused or ClientState.Connecting || !incremental && (_snapshot.State != ClientState.UpToDate || batch is { Reset: true });
+                SyncSnapshot? completed = null;
+                if (reconcile)
+                {
+                    if (changes is not null && _outstanding.Count > 0)
+                        changes = changes.Union(_outstanding, StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (incremental && changes!.Length > 0)
+                        await RefreshCloudPathsAsync(settings, changes, cycle.Token);
+                    HashSet<string>? affected = null;
+                    if (changes is not null && !cachedRestart && !_retryCycle && !_unrepresentableCloudKeys &&
+                        _snapshot.State != ClientState.Connecting && batch is not { Reset: true })
+                    {
+                        affected = new(changes, StringComparer.OrdinalIgnoreCase);
+                        foreach (var key in changedKeys)
                         {
-                            var path=key.TrimEnd('/');
-                            if(path.StartsWith(settings.Prefix,StringComparison.Ordinal) && path.Length>settings.Prefix.Length)
+                            var path = key.TrimEnd('/');
+                            if (path.StartsWith(settings.Prefix, StringComparison.Ordinal) && path.Length > settings.Prefix.Length)
                                 affected.Add(path[settings.Prefix.Length..]);
                         }
                     }
-                    completed = await ReconcileAsync(cycle.Token, changes, cloud, affected);
-                }
-                cycle.Token.ThrowIfCancellationRequested();
-                _lastCloudVersions=versions;
-                if ((completed ?? _snapshot).State == ClientState.UpToDate)
-                {
+                    var replacements = ExistingFilesOnly(settings, affected, changedKeys, changes);
+                    completed = await ReconcileAsync(cycle.Token, changes, affected, replacements);
+                    cycle.Token.ThrowIfCancellationRequested();
                     CommitInventory(changes);
-                    if (batch is not null)
-                    {
-                        _manifest.SaveChangeCheckpoint(scope, batch.Cursor, _lastAudit);
-                        ReleaseCloudBatch();
-                    }
+                    _retryCycle = false;
+                    ClearResolvedActions();
+                    if (_deferredFolderStatus.Count > 0) await RetryFolderStatusAsync(cycle.Token);
                 }
-                else if (_journalScope is not null)
+                if (batch is not null)
                 {
-                    // Keep acknowledged journal paths durable while a lock, conflict or review is outstanding.
-                    _manifest.InvalidateInventory();
+                    // Pending operations are committed first. On a crash before this write
+                    // the same hints are replayed and verified again.
+                    _manifest.SaveChangeCheckpoint(scope, batch.Cursor, _unrepresentableCloudKeys ? DateTimeOffset.UnixEpoch : _lastAudit);
+                    ReleaseCloudBatch();
                 }
                 if (completed is not null) SetStatus(completed);
-                _quietPolls = same && changes is {Length:0} && _snapshot.State==ClientState.UpToDate ? Math.Min(5,_quietPolls+1) : 0;
-                var delay = _feedHealthy && _snapshot.State==ClientState.UpToDate ? _lastAudit.AddHours(6) - DateTimeOffset.UtcNow :
-                    TimeSpan.FromSeconds(Math.Max(settings.PollSeconds,Math.Min(900,settings.PollSeconds*(1<<_quietPolls))));
-                if (!incremental || _feedHealthy || _nextRemoteCheck<=DateTimeOffset.UtcNow) _nextRemoteCheck=DateTimeOffset.UtcNow.Add(delay);
+                if (!incremental)
+                    _quietPolls = !reconcile ? Math.Min(5, _quietPolls + 1) : 0;
+                if (_feedHealthy) _nextRemoteCheck = _lastAudit.AddHours(6);
+                else if (!incremental || _nextRemoteCheck <= now)
+                    _nextRemoteCheck = DateTimeOffset.UtcNow.AddSeconds(Math.Max(settings.PollSeconds, Math.Min(900, settings.PollSeconds * (1 << _quietPolls))));
             }
             catch
             {
-                _nextRemoteCheck=DateTimeOffset.UtcNow.AddSeconds(Math.Min(5,_settings.PollSeconds));
-                _cloudIndex=null; _localInventory=null; _manifest.InvalidateInventory();
+                // A provider timeout is not a gap in Windows tracking. Replay the
+                // uncommitted paths, including writes we made before interruption.
+                if (changes is null || _rebuiltInventory)
+                {
+                    _localInventory = null;
+                    _scanReason = "Previous inventory interrupted";
+                }
+                else
+                {
+                    lock (_changesGate)
+                    {
+                        _dirty.UnionWith(changes);
+                        _dirty.UnionWith(_inventoryWrites);
+                    }
+                }
+                _retryCycle = true;
+                ScheduleRetry();
                 throw;
             }
         }
@@ -343,6 +447,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
             _cycleCancellation?.IsCancellationRequested == true) { }
         catch (Exception exception)
         {
+            if (!_retryCycle || _nextRetry <= DateTimeOffset.UtcNow)
+            {
+                _retryCycle = true;
+                ScheduleRetry();
+            }
             var offline = exception is HttpRequestException;
             SetStatus(_snapshot with { State = offline ? ClientState.Offline : ClientState.Attention,
                 Message = offline ? "Connection unavailable. Changes will retry automatically." : exception.Message });
@@ -351,7 +460,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         finally { lock (_stateGate) _cycleCancellation = null; _cycleGate.Release(); }
     }
 
-    private async Task<SyncSnapshot> ReconcileAsync(CancellationToken ct, string[]? changes, List<CloudObject> cloudInventory, HashSet<string>? affected = null)
+    private async Task<SyncSnapshot> ReconcileAsync(CancellationToken ct, string[]? changes, HashSet<string>? affected,
+        Dictionary<string, SyncEntry>? replacements)
     {
         bool Relevant(string path) => affected is null || affected.Contains(path) || Ancestors(path).Any(affected.Contains);
         var settings = _settings;
@@ -362,14 +472,32 @@ public sealed partial class SyncEngine : IAsyncDisposable
             _nextStagingCleanup = DateTimeOffset.UtcNow.AddDays(1);
         }
         _transfers.Reset();
-        SetStatus(_snapshot with { State = ClientState.Syncing, Pending = 0, Message = "Checking for changes" });
-        var baseline = _manifest.ReadAll();
-        var directoryBaseline = _manifest.ReadDirectories();
+        var before = _snapshot;
+        SetStatus(before with { State = ClientState.Syncing, Pending = 0,
+            Message = replacements is null ? "Checking for changes" : "Syncing changed files" });
+        long localBefore = 0;
+        if (replacements is not null)
+        {
+            foreach (var path in replacements.Keys)
+                if (_localInventory!.Files[path] is { Hydrated: true } file) localBefore += file.Size;
+            changes = replacements.Keys.ToArray();
+            _inventoryWrites.UnionWith(changes);
+        }
         var registrationRecovery = _manifest.ReadRegistrationRecovery();
         _removedDuringPass.Clear();
         Interlocked.Exchange(ref _folderRemovedDuringScan, 0);
         var localSnapshot = await Task.Run(() => RefreshLocalInventory(settings, changes, ct), ct);
-        Volatile.Write(ref _scannedDirectories, new HashSet<string>(localSnapshot.Directories, StringComparer.OrdinalIgnoreCase));
+        // A rename, lock or directory replacement can race the provider event.
+        if (replacements is not null && replacements.Keys.Any(path => !localSnapshot.Files.ContainsKey(path) ||
+            localSnapshot.IsUnavailable(path) || localSnapshot.Directories.Contains(path)))
+            replacements = null;
+        var baseline = replacements ?? _manifest.ReadAll();
+        IReadOnlyDictionary<string, SyncDirectoryEntry> directoryBaseline = replacements is null
+            ? _manifest.ReadDirectories() : new Dictionary<string, SyncDirectoryEntry>();
+        IEnumerable<CloudObject> cloudInventory = replacements is null
+            ? _cloudIndex!.Values : replacements.Values.Select(item => _cloudIndex![item.Remote.Key]);
+        if (replacements is null)
+            Volatile.Write(ref _scannedDirectories, new HashSet<string>(localSnapshot.Directories, StringComparer.OrdinalIgnoreCase));
         var scanIssues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void ReportScanIssues(LocalSnapshot snapshot)
         {
@@ -377,11 +505,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 if (scanIssues.Add(issue.Key)) Record(ActivityKind.Error, issue.Key, issue.Value);
         }
         ReportScanIssues(localSnapshot);
-        var local = localSnapshot.Files;
+        var local = replacements is null ? localSnapshot.Files :
+            replacements.Keys.ToDictionary(p => p, p => localSnapshot.Files[p], StringComparer.OrdinalIgnoreCase);
         var remote = new Dictionary<string, CloudObject>(StringComparer.OrdinalIgnoreCase);
         var remoteDirectories = new Dictionary<string, CloudObject>(StringComparer.OrdinalIgnoreCase);
         var invalid = 0;
-        SetStatus(_snapshot with { Message = "Checking cloud storage" });
+        var unresolved = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        _unrepresentableCloudKeys = false;
+        if (replacements is null) SetStatus(_snapshot with { Message = "Checking cloud storage" });
         foreach (var file in cloudInventory)
         {
             if (file.Action != "upload" || file.Key == settings.Prefix) continue;
@@ -389,7 +520,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             if (directory && file.Size != 0) throw new InvalidDataException("Cloud storage contains a nonempty object whose name ends in '/'. It cannot be represented as a Windows folder.");
             string relative;
             try { relative = PathRules.FromKey(directory ? file.Key[..^1] : file.Key, settings.Prefix); }
-            catch (InvalidDataException error) { invalid++; Record(ActivityKind.Error, file.Key, error.Message); continue; }
+            catch (InvalidDataException error) { invalid++; _unrepresentableCloudKeys = true; Record(ActivityKind.Error, file.Key, error.Message); continue; }
             if (PathRules.IsExcluded(relative, settings, isDirectory: directory)) continue;
             if (localSnapshot.IsUnavailable(relative)) continue;
             if (!(directory ? remoteDirectories : remote).TryAdd(relative, file))
@@ -415,6 +546,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             catch (Exception error)
             {
                 localSnapshot.Block(relative);
+                unresolved.TryAdd(relative, 0);
                 invalid++;
                 Record(ActivityKind.Error, relative, error.Message);
             }
@@ -471,27 +603,37 @@ public sealed partial class SyncEngine : IAsyncDisposable
             foreach (var item in inbound)
                 review.Add(item + "\0" + (remote.GetValueOrDefault(item[2..])?.FileId ?? "<absent>"));
         }
+        if (!massDelete && residuals.Length == 0 && inbound.Count > 0)
+            review.RemoveWhere(item => !inbound.Contains(item[..item.IndexOf('\0')]));
         var needsReview = massDelete || residuals.Length > 0 || inbound.Count > 0;
         bool approved;
+        Guid? newReview = null;
         lock (_stateGate)
         {
             approved = _approvedDeletionReview?.SetEquals(review) == true;
-            _pendingDeletionReview = needsReview ? review : null;
+            if (!needsReview || approved) _reviewId = null;
+            else if (_reviewId is null || _pendingDeletionReview?.SetEquals(review) != true)
+                newReview = _reviewId = Guid.NewGuid();
+            _pendingDeletionReview = needsReview && !approved ? review : null;
             if (needsReview)
             {
-                var label = inbound.Count > 0 ? $"{inbound.Count:N0} remote file changes are waiting for permission to update this PC." : residuals.Length > 0 ? $"{residuals.Length:N0} current cloud items are new or changed at paths removed from this PC. {(settings.PermanentlyDeleteCloudHistory ? "Approval permanently deletes their cloud history." : "Approval removes these versions from the current listing.")}" : "Changes apply to the other side of sync.";
+                var label = inbound.Count > 0 ? $"{inbound.Count:N0} remote {(inbound.Count == 1 ? "file change is" : "file changes are")} waiting for permission to update this PC." : residuals.Length > 0 ? $"{residuals.Length:N0} current cloud items are new or changed at paths removed from this PC. {(settings.PermanentlyDeleteCloudHistory ? "Approval permanently deletes their cloud history." : "Approval removes these versions from the current listing.")}" : "Changes apply to the other side of sync.";
                 _reviewDescription = settings.RootPath + " — " + label + Environment.NewLine +
                     string.Join(Environment.NewLine, residuals.Select(r => r.Key).Concat(deletions.Select(d => d[2..])).Concat(inbound.Select(d => d[2..])).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
             }
             _approvedDeletionReview = null;
         }
+        if (newReview.HasValue)
+            RecordReview(review, newReview.Value);
+        if (approved) Record(ActivityKind.Information, "", $"Approved {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")} for this sync folder.");
         var waitingForReview = needsReview && !approved;
         var deferred = waitingForReview
             ? (inbound.Count > 0 && !massDelete && residuals.Length == 0 ? inbound : review.Select(item => item[..item.IndexOf('\0')])).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pendingFolders = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
-        void PendingPath(string p) { pendingFolders.TryAdd(p, 0); foreach (var ancestor in Ancestors(p)) pendingFolders.TryAdd(ancestor, 0); }
-        foreach (var p in deferred) PendingPath(p[2..]);
+        void HoldFolder(string p) { pendingFolders.TryAdd(p, 0); foreach (var ancestor in Ancestors(p)) pendingFolders.TryAdd(ancestor, 0); }
+        void PendingPath(string p) { unresolved.TryAdd(p, 0); HoldFolder(p); }
+        foreach (var p in deferred) HoldFolder(p[2..]);
         var errors = invalid + scanIssues.Count;
         var busyFiles = 0;
         // Settle the exact reviewed cloud versions before dropping any baseline evidence.
@@ -505,6 +647,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 if (!IsAbsent(PathRules.FullPath(settings.RootPath, root)))
                 {
                     deferred.Add((directory ? "D:" : "F:") + relative);
+                    PendingPath(relative);
                     Wake();
                     continue;
                 }
@@ -523,7 +666,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         var uploads = new List<string>();
         var downloads = new List<RemoteChange>();
-        SetStatus(_snapshot with { Message = "Comparing local and cloud files" });
+        if (replacements is null) SetStatus(_snapshot with { Message = "Comparing local and cloud files" });
         foreach (var relative in local.Keys.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
@@ -602,7 +745,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 PendingPath(relative);
                 errors++;
                 _transfers.Phase(relative, ActivityKind.Upload, TransferPhase.Retrying);
-                if (SharingViolation(error)) { errors--; busyFiles++; } else Record(ActivityKind.Error, relative, error.Message);
+                if (SharingViolation(error)) { errors--; busyFiles++; RecordWaiting(relative); } else Record(ActivityKind.Error, relative, error.Message);
             }
         }
 
@@ -614,7 +757,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _transfers.Queue(downloads.Where(item => item.ReviewLocalEdit || !settings.FilesOnDemand ||
             item.Observed is { IsPlaceholder: false }).Select(item => (item.Relative, ActivityKind.Download, item.File.Size)));
         var remaining = uploads.Count + downloads.Count;
-        SetStatus(_snapshot with { Pending = remaining, Message = remaining == 0 ? "Checking folder changes" : $"Syncing {remaining} files" });
+        if (remaining > 0 || replacements is null)
+            SetStatus(_snapshot with { Pending = remaining, Message = remaining == 0 ? "Checking folder changes" : $"Syncing {remaining} files" });
         var limits = TransferLimits.For(settings);
         void FinishTransfer(string relative, ActivityKind kind, Exception? error = null)
         {
@@ -629,7 +773,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     Wake();
                 }
                 else if (error is null) _transfers.Complete(relative, kind);
-                else if (SharingViolation(error)) { Interlocked.Increment(ref busyFiles); _transfers.Phase(relative, kind, TransferPhase.Retrying); error = null; }
+                else if (SharingViolation(error)) { Interlocked.Increment(ref busyFiles); _transfers.Phase(relative, kind, TransferPhase.Retrying); RecordWaiting(relative); error = null; }
                 else { Interlocked.Increment(ref errors); _transfers.Phase(relative, kind, TransferPhase.Retrying); }
                 var left = Interlocked.Decrement(ref remaining);
                 SetStatus(_snapshot with { Pending = Math.Max(0, left) });
@@ -648,8 +792,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
             SetStatus(_snapshot with { Pending = remaining, Message = "Backing up preserved local edits" });
             await UploadPipelineAsync(copies, settings, limits.Uploads, FinishTransfer, ct);
         }
-        var final = _manifest.ReadAll();
-        errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), deferred, settings, PendingPath, affected, ct);
+        // A conflict copy creates a new name and needs the ordinary hierarchy pass.
+        if (preservedEdits.Count > 0) replacements = null;
+        var final = replacements is null ? _manifest.ReadAll() :
+            replacements.Keys.SelectMany(p => _manifest.ReadAll(p)).ToDictionary(e => e.Key, e => e.Value, StringComparer.OrdinalIgnoreCase);
+        if (replacements is null)
+            errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), deferred, settings, PendingPath, affected, ct);
         // Recheck the paths we changed for disk usage. The watcher owns changes that arrived during this pass.
         var touched = scheduledUploads.Select(x => x.Relative).Concat(downloads.Select(x => x.Relative))
             .Concat(preservedEdits.Select(x => x.Relative)).Concat(local.Keys.Where(p => !final.ContainsKey(p))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -664,7 +812,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         errors += scanIssues.Count - previousIssues;
         if (invalid == 0)
         {
-            var folders = new HashSet<string>(localSnapshot.Directories, StringComparer.OrdinalIgnoreCase);
+            var folders = replacements is null ? new HashSet<string>(localSnapshot.Directories, StringComparer.OrdinalIgnoreCase)
+                : replacements.Keys.SelectMany(Ancestors).ToHashSet(StringComparer.OrdinalIgnoreCase);
             folders.UnionWith(remoteDirectories.Keys);
             foreach (var file in final.Keys) folders.UnionWith(Ancestors(file));
             IEnumerable<string>? touchedFolders=affected ?? (changes is {Length:>0} ? changes.ToHashSet(StringComparer.OrdinalIgnoreCase) : null);
@@ -686,14 +835,35 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 await MarkVerifiedDirectoryAsync(settings, folder, ct);
             }
         }
-        _localInventory = errors == 0 && localSnapshot.Issues.Count == 0 ? localSnapshot : null;
-        var localBytes = localSnapshot.Files.Values.Where(f => f.Hydrated).Sum(f => f.Size);
+        foreach (var path in scanIssues) unresolved.TryAdd(path, 0);
+        var pending = new HashSet<string>(unresolved.Keys, StringComparer.OrdinalIgnoreCase);
+        if (pending.Count > 0) ScheduleRetry();
+        else { _nextRetry = DateTimeOffset.MaxValue; _retryAttempts = 0; }
+        if (waitingForReview)
+        {
+            pending.UnionWith(review.Select(ReviewPath));
+            if (residuals.Length > 0) pending.UnionWith(missingFolders);
+        }
+        _outstanding = pending;
+        _localInventory = localSnapshot;
+        var fileCount = final.Count;
+        var cloudBytes = final.Values.Sum(f => f.Remote.Size);
+        long localBytes;
+        if (replacements is null) localBytes = localSnapshot.Files.Values.Where(f => f.Hydrated).Sum(f => f.Size);
+        else
+        {
+            fileCount += before.FileCount - replacements.Count;
+            cloudBytes += before.CloudBytes - replacements.Values.Sum(f => f.Remote.Size);
+            localBytes = before.LocalBytes - localBefore;
+            foreach (var path in replacements.Keys)
+                if (localSnapshot.Files.GetValueOrDefault(path) is { Hydrated: true } file) localBytes += file.Size;
+        }
         return new(errors == 0 && !waitingForReview ? (busyFiles > 0 ? ClientState.Syncing : ClientState.UpToDate) : ClientState.Attention,
-            waitingForReview ? $"Review required: {review.Count:N0} pending changes." :
+            waitingForReview ? $"Review required: {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")}." :
             busyFiles > 0 && errors == 0 ? $"Waiting for {busyFiles:N0} open file(s). Changes will retry automatically." : errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
                 ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
                 : $"{errors} items need attention. Failed changes will retry.",
-            waitingForReview ? review.Count : busyFiles, final.Count, final.Values.Sum(f => f.Remote.Size), localBytes, LastSync: DateTimeOffset.UtcNow);
+            waitingForReview ? review.Count : busyFiles, fileCount, cloudBytes, localBytes, LastSync: DateTimeOffset.UtcNow);
     }
 
     private void RefreshFileMetadata(LocalSnapshot snapshot, AppSettings settings, string relative)
@@ -721,18 +891,30 @@ public sealed partial class SyncEngine : IAsyncDisposable
         {
             ct.ThrowIfCancellationRequested();
             if (Ancestors(relative).Any(inspected.Contains)) continue;
-            if (snapshot.IsUnavailable(relative)) return ScanLocal(settings, ct, "Checking folder changes");
-            if (Ancestors(relative).Any(dir => new DirectoryInfo(PathRules.FullPath(settings.RootPath, dir)).LinkTarget is not null))
-                return ScanLocal(settings, ct, "Checking folder changes");
-            var path = PathRules.FullPath(settings.RootPath, relative);
+            // Retry just the inaccessible branch. Retain protection for all other paths.
+            if (Ancestors(relative).Any(snapshot.BlockedPaths.Contains)) continue;
+            string path;
+            try { path = PathRules.FullPath(settings.RootPath, relative); }
+            catch (Exception error) when (IsUnavailableScanError(error))
+            {
+                snapshot.Block(relative, error);
+                continue;
+            }
+            var wasBlocked = snapshot.BlockedPaths.Contains(relative);
             bool directory = Directory.Exists(path);
             if (PathRules.IsExcluded(relative, settings, directory)) continue;
-            if (directory || snapshot.Directories.Contains(relative))
+            if (directory || snapshot.Directories.Contains(relative) || wasBlocked || snapshot.IsUnavailable(relative))
             {
-                if (snapshot.BlockedPaths.Any(p => p.Equals(relative, StringComparison.OrdinalIgnoreCase) || p.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase)))
-                    return ScanLocal(settings, ct, "Checking folder changes");
-                if (!directory && !File.Exists(path) && !IsAbsent(path)) { snapshot.Block(relative); continue; }
+                try
+                {
+                    if (wasBlocked && directory && new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint)
+                        && VerifiedTreeCopy.IsProtectedCompatibilityJunction(path)) continue;
+                    if (!directory && !File.Exists(path) && !IsAbsent(path))
+                        throw new IOException("Windows could not inspect this item.");
+                }
+                catch (Exception error) when (IsUnavailableScanError(error)) { snapshot.Block(relative, error); continue; }
                 bool Within(string p) => p.Equals(relative, StringComparison.OrdinalIgnoreCase) || p.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase);
+                snapshot.ClearBlocks(Within, _inventoryWrites);
                 foreach (var p in snapshot.Files.Keys.Where(Within).ToArray()) { snapshot.Files.Remove(p); _inventoryWrites.Add(p); }
                 foreach (var p in snapshot.Directories.Where(Within).ToArray()) { snapshot.Directories.Remove(p); _inventoryWrites.Add(p); }
                 if (directory)
@@ -756,7 +938,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private async Task<bool> SyncChangedFilesAsync(string[] changes, CancellationToken ct)
     {
         var settings = _settings;
-        if (_localInventory is not { } snapshot || changes.Length > 64 || _snapshot.State != ClientState.UpToDate) return false;
+        var previous = _snapshot;
+        if (_localInventory is not { } snapshot || changes.Length > 64 ||
+            previous.State != ClientState.UpToDate && _outstanding.Count == 0 ||
+            changes.Any(p => _outstanding.Contains(p) || Ancestors(p).Any(_outstanding.Contains))) return false;
         CheckRoot(settings);
         var uploads = new List<(string Relative, long Size)>();
         long cloudDelta = 0;
@@ -764,10 +949,15 @@ public sealed partial class SyncEngine : IAsyncDisposable
         foreach (var relative in changes)
         {
             if (PathRules.IsExcluded(relative, settings)) continue;
-            var path = PathRules.FullPath(settings.RootPath, relative);
-            if (snapshot.IsUnavailable(relative) || !File.Exists(path) || new FileInfo(path).LinkTarget is not null ||
-                Ancestors(relative).Any(dir => !snapshot.Directories.Contains(dir) || new DirectoryInfo(PathRules.FullPath(settings.RootPath, dir)).LinkTarget is not null)) return false;
-            var disk = ReadLocal(path);
+            LocalFile disk;
+            try
+            {
+                var path = PathRules.FullPath(settings.RootPath, relative);
+                if (snapshot.IsUnavailable(relative) || !File.Exists(path) || new FileInfo(path).LinkTarget is not null ||
+                    Ancestors(relative).Any(dir => !snapshot.Directories.Contains(dir) || new DirectoryInfo(PathRules.FullPath(settings.RootPath, dir)).LinkTarget is not null)) return false;
+                disk = ReadLocal(path);
+            }
+            catch (Exception error) when (IsUnavailableScanError(error)) { return false; }
             var prior = _manifest.ReadAll(relative).GetValueOrDefault(relative);
             if (prior is null)
             {
@@ -800,7 +990,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             await UploadPipelineAsync(uploads, settings, TransferLimits.For(settings).Uploads, (path,kind,error) => {
                 if (error is null) _transfers.Complete(path,kind); else Interlocked.CompareExchange(ref failure,error,null);
             },ct);
-            if (failure is not null) { if (SharingViolation(failure)) return false; throw failure; }
+            if (failure is not null) return false;
         }
         long delta = 0;
         foreach (var relative in changes.Where(p => !PathRules.IsExcluded(p, settings)))
@@ -809,14 +999,17 @@ public sealed partial class SyncEngine : IAsyncDisposable
             RefreshFileMetadata(snapshot,settings,relative);
             if (snapshot.Files.TryGetValue(relative,out var fresh) && fresh.Hydrated) delta += fresh.Size;
         }
-        if (snapshot.Issues.Count > 0) return false;
+        if (changes.Any(snapshot.IsUnavailable)) return false;
         foreach (var folder in changes.SelectMany(Ancestors).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(p => p.Length))
             if (!snapshot.IsUnavailable(folder) && snapshot.Directories.Contains(folder))
                 await MarkVerifiedDirectoryAsync(settings, folder, ct);
         ct.ThrowIfCancellationRequested();
         CommitInventory(changes);
-        if (uploads.Count > 0 || delta != 0) SetStatus(_snapshot with {State=ClientState.UpToDate, Pending=0, Message="Your files are up to date",
-            FileCount=_snapshot.FileCount + added, LocalBytes=_snapshot.LocalBytes + delta, CloudBytes=_snapshot.CloudBytes + cloudDelta, LastSync=DateTimeOffset.UtcNow});
+        if (uploads.Count > 0 || delta != 0) SetStatus(previous with
+        {
+            FileCount = previous.FileCount + added, LocalBytes = previous.LocalBytes + delta,
+            CloudBytes = previous.CloudBytes + cloudDelta, LastSync = DateTimeOffset.UtcNow
+        });
         return true;
     }
 
@@ -843,7 +1036,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             reportedAt = now;
             SetStatus(_snapshot with { Pending = 0,
                 Message = $"{phase}: {inspectedFiles:N0} {(inspectedFiles == 1 ? "file" : "files")}, " +
-                    $"{inspectedFolders:N0} {(inspectedFolders == 1 ? "folder" : "folders")} checked" });
+                    $"{inspectedFolders:N0} {(inspectedFolders == 1 ? "folder" : "folders")} checked" +
+                    (subtree is null ? " · " + _scanReason : "") });
         }
         ReportProgress(force: true);
         var directories = new Stack<string>();
@@ -1629,9 +1823,6 @@ public sealed partial class SyncEngine : IAsyncDisposable
             _snapshot = _transfers.Apply(value); _status(_snapshot);
         }
     }
-    private void Record(ActivityKind kind, string path, string message, long bytes = 0) =>
-        _activity(new(DateTimeOffset.UtcNow, kind, path, message, bytes));
-
     public async ValueTask DisposeAsync()
     {
         _lifetime.Cancel();
@@ -1673,6 +1864,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     "readable folders can continue syncing. " + FileSystemError.Describe(error));
         }
 
+        public void ClearBlocks(Predicate<string> within, HashSet<string> writes)
+        {
+            if (_unavailable.Count == 0) return;
+            foreach (var path in _unavailable.Where(p => within(p)).ToArray())
+            {
+                _unavailable.Remove(path);
+                Issues.Remove(path);
+                writes.Add(path);
+            }
+            _protectedParents.Clear();
+            foreach (var path in _unavailable) _protectedParents.UnionWith(Ancestors(path));
+        }
+
         public bool IsUnavailable(string relative)
         {
             if (_protectedParents.Contains(relative)) return true;
@@ -1688,7 +1892,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
         public void RemoveUnavailableEntries()
         {
             foreach (var path in Files.Keys.Where(IsUnavailable).ToArray()) Files.Remove(path);
-            Directories.RemoveWhere(IsUnavailable);
+            // Keep a known parent in the inventory while its blocked child protects it.
+            // Removing that parent would manufacture a missing folder when access resumes.
+            Directories.RemoveWhere(path => _unavailable.Contains(path) || Ancestors(path).Any(_unavailable.Contains));
         }
     }
     private sealed class InlineProgress(Action<TransferProgress> action) : IProgress<TransferProgress>

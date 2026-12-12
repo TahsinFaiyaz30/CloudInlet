@@ -8,7 +8,7 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
     public string? LocalRoot { get; init; }
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
-public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync }
+public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync, Review, Waiting, Retrying }
 /// <summary>The exact root and cloud namespace that produced an event. Contains no credentials.</summary>
 public sealed record ActivityLocation(string RootPath, string? BackupName, string RelativePath, string BucketId, string Prefix);
 public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, string Path, string Message,
@@ -16,6 +16,8 @@ public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, strin
 {
     public ActivityLocation? Location { get; init; }
     public string? TransferJobId { get; init; }
+    // A historical row must never authorize work against a later issue at the same path.
+    public Guid? SyncActionId { get; init; }
 }
 public enum PinMode { OnlineOnly, Available, AlwaysAvailable }
 public enum ClientState { NotConnected, Connecting, Syncing, UpToDate, Paused, Offline, Attention }

@@ -204,6 +204,31 @@ public sealed class SyncReconciliationProgressTests
     }
 
     [TestMethod]
+    public async Task ACloudFileReplacementUpdatesOnlyItsFileAndKeepsTheRootTotals()
+    {
+        var feed = new TestFeed();
+        await using var h = new Harness(feed);
+        await File.WriteAllTextAsync(h.Path("note.txt"), "original");
+        await File.WriteAllTextAsync(h.Path("keep.txt"), "unrelated");
+        h.Engine.Start();
+        await UntilAsync(() => feed.Cursors.Contains("first") && h.Snapshot.State == ClientState.UpToDate);
+        var baseline = h.Snapshot;
+        var before = h.Statuses.Count;
+        var listingCount = h.Listings;
+        var changed = h.Cloud.Seed("note.txt", "updated from a browser");
+        feed.Changes.Writer.TryWrite(new("second", [changed.Key], false));
+        await UntilAsync(() => feed.Cursors.Contains("second") && h.Snapshot.State == ClientState.UpToDate);
+        Assert.AreEqual("updated from a browser", await File.ReadAllTextAsync(h.Path("note.txt")));
+        Assert.AreEqual("unrelated", await File.ReadAllTextAsync(h.Path("keep.txt")));
+        Assert.AreEqual(baseline.FileCount, h.Snapshot.FileCount);
+        Assert.AreEqual(baseline.CloudBytes + changed.Size - 8, h.Snapshot.CloudBytes);
+        Assert.AreEqual(baseline.LocalBytes + changed.Size - 8, h.Snapshot.LocalBytes);
+        Assert.AreEqual(listingCount, h.Listings);
+        Assert.IsFalse(h.Statuses.Skip(before).Any(s => s.Message.StartsWith("Checking folder changes") ||
+            s.Message.StartsWith("Checking local files") || s.Message.StartsWith("Comparing local and cloud")));
+    }
+
+    [TestMethod]
     public async Task CloudNotificationOpensAnExactVersionReviewAndRecoversAfterRestart()
     {
         var feed=new TestFeed();
@@ -258,6 +283,133 @@ public sealed class SyncReconciliationProgressTests
         Assert.AreEqual(1, h.Cloud.Uploads);
     }
 
+    [TestMethod]
+    public async Task ReviewDoesNotBlockLaterBatchesOrAnUnrelatedSaveAndRestart()
+    {
+        var feed = new TestFeed();
+        await using var h = new Harness(feed, true);
+        await File.WriteAllTextAsync(h.Path("one.txt"), "first");
+        await File.WriteAllTextAsync(h.Path("two.txt"), "second");
+        h.Engine.Start();
+        await UntilAsync(() => feed.Cursors.Contains("first") && h.Snapshot.State == ClientState.UpToDate);
+        var walks = h.Walks;
+        var listings = h.Listings;
+        var first = h.Cloud.Seed("one.txt", "updated");
+        feed.Changes.Writer.TryWrite(new("second", [first.Key], false));
+        await UntilAsync(() => feed.Cursors.Contains("second") && h.Engine.PendingReviewId is not null);
+        var stale = h.Engine.CaptureDeletionReview()!;
+        Assert.IsTrue(h.HasQueuedChange("one.txt"));
+        Assert.IsTrue(h.Events.Any(e => e.Kind == ActivityKind.Review && e.SyncActionId == stale.ActionId));
+        await File.WriteAllTextAsync(h.Path("unrelated.txt"), "local save");
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("unrelated.txt"));
+        Assert.AreEqual(stale.ActionId, h.Engine.PendingReviewId);
+        var second = h.Cloud.Seed("two.txt", "another device");
+        feed.Changes.Writer.TryWrite(new("third", [second.Key, second.Key], false));
+        await UntilAsync(() => feed.Cursors.Contains("third") && h.Engine.CaptureDeletionReview()?.Versions.Count == 2);
+        Assert.ThrowsException<IOException>(() => h.Engine.ApproveDeletions(stale));
+        Assert.AreEqual(2, h.Events.Count(e => e.Kind == ActivityKind.Review));
+        await h.RestartAsync();
+        await UntilAsync(() => h.Engine.CaptureDeletionReview()?.Versions.Count == 2);
+        Assert.AreEqual(walks, h.Walks);
+        Assert.AreEqual(listings, h.Listings);
+        Assert.AreEqual("first", await File.ReadAllTextAsync(h.Path("one.txt")));
+        Assert.AreEqual("second", await File.ReadAllTextAsync(h.Path("two.txt")));
+    }
+
+    [TestMethod]
+    public async Task InterruptedJournalKeepsLiveWatcherCoverageAndRecoversOnRestart()
+    {
+        await using var h = new Harness();
+        await File.WriteAllTextAsync(h.Path("saved.txt"), "initial");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        var walks = h.Walks;
+        h.Placeholders.JournalUnavailable = true;
+        await File.WriteAllTextAsync(h.Path("changed.txt"), "watcher");
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("changed.txt"));
+        Assert.AreEqual(walks, h.Walks);
+        await h.RestartAsync();
+        await UntilAsync(() => h.Walks > walks && h.Snapshot.State == ClientState.UpToDate);
+        Assert.AreEqual(2, h.Cloud.Uploads);
+    }
+
+    [TestMethod]
+    public async Task ANewSaveInterruptsAnIdleListingWithoutPublishingAPartialInventory()
+    {
+        await using var h = new Harness(pollSeconds: 1);
+        await File.WriteAllTextAsync(h.Path("unchanged.txt"), "original");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        var walks = h.Walks;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Cloud.ContinueListing = release.Task;
+        h.Cloud.ListingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await h.Cloud.ListingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await File.WriteAllTextAsync(h.Path("new.txt"), "new file");
+            await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("new.txt"));
+            Assert.IsTrue(h.Cloud.ListingCancelled);
+            Assert.AreEqual(2, h.Manifest.ReadAll().Count);
+            Assert.AreEqual(walks, h.Walks);
+            Assert.IsFalse(h.Events.Any(e => e.Kind is ActivityKind.Delete or ActivityKind.Error));
+        }
+        finally { release.TrySetResult(); }
+        await UntilAsync(() => h.Listings >= 3 && h.Snapshot.State == ClientState.UpToDate);
+        Assert.AreEqual(2, h.Cloud.Uploads);
+    }
+
+    [TestMethod]
+    public async Task ReadDenialKeepsWorkingSiblingsAndRetryIsBoundToTheLiveIssue()
+    {
+        await using var h = new Harness();
+        await File.WriteAllTextAsync(h.Path("blocked.txt"), "keep me");
+        h.Placeholders.Denied = h.Path("blocked.txt");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.Attention);
+        var issue = h.Events.Single(item => item.Kind == ActivityKind.Error);
+        Assert.IsTrue(issue.SyncActionId.HasValue);
+        var walks = h.Walks;
+        var listings = h.Listings;
+        await File.WriteAllTextAsync(h.Path("working.txt"), "other save");
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("working.txt"));
+        Assert.IsTrue(h.HasQueuedChange("blocked.txt"));
+        h.Placeholders.Denied = null;
+        Assert.IsTrue(h.Engine.Retry(issue.SyncActionId.Value));
+        Assert.IsTrue(h.Events.Any(e => e.Kind == ActivityKind.Retrying && e.SyncActionId == issue.SyncActionId));
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        Assert.IsFalse(h.Engine.Retry(issue.SyncActionId.Value));
+        Assert.IsFalse(h.HasQueuedChange("blocked.txt"));
+        Assert.AreEqual(2, h.Manifest.ReadAll().Count);
+        Assert.AreEqual(walks, h.Walks);
+        Assert.AreEqual(listings, h.Listings);
+    }
+
+    [TestMethod]
+    public async Task LargeJournalReplayAndAppearanceChangeDoNotForceNewLocalWalks()
+    {
+        await using var h = new Harness(new TestFeed());
+        await File.WriteAllTextAsync(h.Path("unrelated.txt"), "untouched");
+        h.Engine.Start();
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate);
+        var walks = h.Walks;
+        var listings = h.Listings;
+        await h.Engine.DisposeAsync();
+        for (int i = 0; i < 14; i++)
+        {
+            var name = $"offline-{i}.txt";
+            await File.WriteAllTextAsync(h.Path(name), name);
+            h.Placeholders.Journal.Enqueue(name);
+        }
+        h.StartFresh();
+        await UntilAsync(() => h.Manifest.ReadAll().Count == 15 && h.Snapshot.State == ClientState.UpToDate);
+        h.Engine.Configure(h.Settings with { Theme = "Light" });
+        await File.WriteAllTextAsync(h.Path("after.txt"), "after");
+        await UntilAsync(() => h.Manifest.ReadAll().Count == 16);
+        Assert.AreEqual(walks, h.Walks);
+        Assert.AreEqual(listings, h.Listings);
+    }
+
     private sealed class TestFeed : ICloudChangeFeed
     {
         private CloudChangeBatch? _previous;
@@ -299,16 +451,22 @@ public sealed class SyncReconciliationProgressTests
         public Action<SyncSnapshot>? StatusObserved { get; set; }
         private readonly ICloudChangeFeed? _feed;
         private readonly bool _review;
-        public Harness(ICloudChangeFeed? feed=null,bool review=false)
+        private readonly int _pollSeconds;
+        public Harness(ICloudChangeFeed? feed=null,bool review=false, int pollSeconds = 60)
         {
             Directory.CreateDirectory(Root);
             Manifest = new(Database);
-            _feed=feed;_review=review;
+            _feed=feed;_review=review;_pollSeconds=pollSeconds;
             Engine=NewEngine();
         }
-        public async Task RestartAsync() {await Engine.DisposeAsync(); Engine=NewEngine(); Engine.Start();}
-        private SyncEngine NewEngine() => new(Cloud, Placeholders, Manifest, new AppSettings { RootPath = Root, BucketId = "bucket", KeyId = "key", ReviewRemoteChanges=_review },
-                System.IO.Path.Combine(_directory, "Recovery"), _ => { }, status => { StatusObserved?.Invoke(status); Snapshot = status; Statuses.Enqueue(status); }, changeFeed:_feed);
+        public int Walks => Statuses.Count(s => s.Message.StartsWith("Checking local files:", StringComparison.Ordinal));
+        public int Listings => Cloud.Queries.Count(q => q == "CloudInlet/");
+        public AppSettings Settings => new() { RootPath = Root, BucketId = "bucket", KeyId = "key", ReviewRemoteChanges = _review, PollSeconds = _pollSeconds };
+        public ConcurrentQueue<ActivityEvent> Events { get; } = new();
+        public async Task RestartAsync() { await Engine.DisposeAsync(); StartFresh(); }
+        public void StartFresh() { Snapshot = new(ClientState.Connecting, ""); Engine = NewEngine(); Engine.Start(); }
+        private SyncEngine NewEngine() => new(Cloud, Placeholders, Manifest, Settings,
+                System.IO.Path.Combine(_directory, "Recovery"), Events.Enqueue, status => { StatusObserved?.Invoke(status); Snapshot = status; Statuses.Enqueue(status); }, changeFeed:_feed);
         public bool HasQueuedChange(string path)
         {
             using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=Database }.ToString());
@@ -330,10 +488,12 @@ public sealed class SyncReconciliationProgressTests
     private sealed class FakePlaceholders : IPlaceholderService, ILocalChangeJournal
     {
         public readonly ConcurrentQueue<string> Journal = new();
+        public volatile bool JournalUnavailable;
+        public volatile string? Denied;
         public Func<CancellationToken, Task>? AfterJournalAck;
         public Task<string> OpenJournalAsync(string root, CancellationToken ct) => Task.FromResult(root);
         public Task<(bool Lost, IReadOnlyList<string> Paths)> ReadJournalAsync(CancellationToken ct) =>
-            Task.FromResult<(bool, IReadOnlyList<string>)>((false, Journal.TryPeek(out var path) ? new[] {path} : Array.Empty<string>()));
+            JournalUnavailable ? throw new NotSupportedException() : Task.FromResult<(bool, IReadOnlyList<string>)>((false, Journal.TryPeek(out var path) ? new[] {path} : Array.Empty<string>()));
         public async Task AcknowledgeJournalAsync(bool reset, CancellationToken ct)
         {
             Journal.TryDequeue(out _);
@@ -355,7 +515,11 @@ public sealed class SyncReconciliationProgressTests
         public bool RejectSeparateDirtyProbe;
         public int FileStateReads;
         public PlaceholderFileState GetFileState(string path)
-        { FileStateReads++; return new(false, true, false); }
+        {
+            if (path == Denied) throw new UnauthorizedAccessException("Test read denial");
+            FileStateReads++;
+            return new(false, true, false);
+        }
         public bool IsPlaceholder(string path) => false;
         public bool IsHydrated(string path) => true;
         public bool HasLocalChanges(string path) => RejectSeparateDirtyProbe
@@ -376,6 +540,9 @@ public sealed class SyncReconciliationProgressTests
         public ConcurrentQueue<string> Queries { get; } = new();
         public TaskCompletionSource? FolderUploadStarted;
         public Task? ContinueFolderUpload;
+        public Task? ContinueListing;
+        public TaskCompletionSource? ListingStarted;
+        public volatile bool ListingCancelled;
         public CloudObject Seed(string name, string contents, DateTimeOffset? modified = null)
         {
             var bytes = Encoding.UTF8.GetBytes(contents);
@@ -387,6 +554,11 @@ public sealed class SyncReconciliationProgressTests
         public async IAsyncEnumerable<CloudObject> ListAsync(string bucket, string prefix, [EnumeratorCancellation] CancellationToken ct = default)
         {
             Queries.Enqueue(prefix);
+            if (prefix == "CloudInlet/" && ListingStarted?.TrySetResult() == true)
+            {
+                try { await ContinueListing!.WaitAsync(ct); }
+                catch (OperationCanceledException) { ListingCancelled = true; throw; }
+            }
             await Task.Yield();
             foreach (var item in _files.Values.Where(v => v.File.Key.StartsWith(prefix, StringComparison.Ordinal)).ToArray()) { ct.ThrowIfCancellationRequested(); yield return item.File; }
         }
@@ -408,7 +580,12 @@ public sealed class SyncReconciliationProgressTests
         public Task HideAsync(string bucket, string key, CancellationToken ct = default)
         { ct.ThrowIfCancellationRequested(); _files.TryRemove(key, out _); return Task.CompletedTask; }
         public Task DownloadAsync(CloudObject file, Stream destination, long offset = 0, long? length = null,
-            IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
+        {
+            var row = _files[file.Key];
+            if (row.File.FileId != file.FileId) throw new IOException("File changed during download.");
+            return destination.WriteAsync(row.Bytes, (int)offset, (int)(length ?? row.Bytes.Length - offset), cancellationToken);
+        }
         public Task<CloudAccount> ConnectAsync(B2Credentials credentials, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<CloudBucket>> ListBucketsAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<CloudObject>> VersionsAsync(string bucket, string key, CancellationToken ct = default) => throw new NotSupportedException();
