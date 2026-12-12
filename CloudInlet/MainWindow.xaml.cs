@@ -529,12 +529,18 @@ public sealed partial class MainWindow : Window
 
     private void InvokeNavigationSection(string? route)
     {
+        if (route == "web" && _currentPage == "web" && _workspaceView is { Depth: > 0 } view)
+        {
+            view.GoBackTo(0);
+            return;
+        }
         if (_closed || !_navigationTemplateReady || route is null || route == CurrentRoute) return;
         RequestNavigationRoute(route);
     }
 
     private void ShowPage(string page)
     {
+        if (page == "web" && _currentPage != "web") _webReturnRoute = CurrentRoute;
         if (page != "settings") OneDriveSettingsDetail.Content = null;
         _currentPage = page;
         FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage, WebPage];
@@ -594,7 +600,7 @@ public sealed partial class MainWindow : Window
             },
             _ => "Home"
         };
-        PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail ? Visibility.Collapsed : Visibility.Visible;
+        PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
         CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
         ReflowPageTitleRow();
         UpdateBreadcrumbNavigation();

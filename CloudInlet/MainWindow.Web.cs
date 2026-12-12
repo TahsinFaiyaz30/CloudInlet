@@ -9,6 +9,7 @@ namespace CloudInlet;
 public sealed partial class MainWindow
 {
     private WebWorkspaceView? _workspaceView;
+    private string _webReturnRoute = "overview";
     private string[]? _pendingWebShare;
 
     private void EnterWebPage()
@@ -21,6 +22,13 @@ public sealed partial class MainWindow
             DispatcherQueue.TryEnqueue(async () => { if (!_closed && CurrentRoute == "web") await ShowExplorerShareAsync(selection); });
         });
         WebHost.Content = _workspaceView;
+        _workspaceView.NavigationChanged += () =>
+        {
+            if (_closed || _currentPage != "web" || _workspaceView is null) return;
+            UpdatePageHeader();
+            WebPage.ChangeView(null, 0, null, true);
+            FluentIconMotion.PlayEntrance(RootGrid, _workspaceView.Surface);
+        };
     }
 
     internal async Task ShowExplorerShareAsync(string[] paths)

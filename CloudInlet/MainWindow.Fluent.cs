@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         "activity" => "",
         "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
         "files" => "Open your backed-up files, manage disk space, and recover earlier versions.",
-        "web" => "Manage your web workspace, connected storage and trusted browsers.",
+        "web" => _workspaceView is { Depth: > 0 } ? "" : "Manage your workspace, storage locations and browser access.",
         "services" => "Connect your storage accounts and manage their connectors.",
         "settings" => _settingsRoute switch
         {
@@ -189,12 +189,25 @@ public sealed partial class MainWindow
     }
 
     private string _breadcrumbRoute = "";
-    private bool CanNavigateToParent => _currentPage == "settings" && _settingsRoute != "home";
+    private bool CanNavigateToParent => _currentPage == "web" || (_currentPage == "settings" && _settingsRoute != "home");
 
     private void UpdateBreadcrumbNavigation()
     {
         if (PageBreadcrumb is null) return;
         AppTitleBar.IsBackButtonEnabled = CanNavigateToParent;
+        if (_currentPage == "web")
+        {
+            var view = _workspaceView;
+            PageBreadcrumb.Visibility = view is { Depth: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+            var labels = view?.Trail.ToArray() ?? [];
+            var key = "web/" + string.Join('\n', labels);
+            if (_breadcrumbRoute != key)
+            {
+                _breadcrumbRoute = key;
+                PageBreadcrumb.ItemsSource = labels.Select((name, i) => new PageCrumb(name, $"web:{i}", i + 1 < labels.Length ? 0.65 : 1)).ToArray();
+            }
+            return;
+        }
         PageBreadcrumb.Visibility = CanNavigateToParent ? Visibility.Visible : Visibility.Collapsed;
         if (_breadcrumbRoute == CurrentRoute) return;
         _breadcrumbRoute = CurrentRoute;
@@ -207,7 +220,9 @@ public sealed partial class MainWindow
     {
         if (args.Item is PageCrumb crumb && crumb.Route != CurrentRoute)
         {
-            if (crumb.Route == "settings") ReturnToSettingsHome();
+            if (_currentPage == "web" && crumb.Route.StartsWith("web:", StringComparison.Ordinal) && int.TryParse(crumb.Route.AsSpan(4), out var level))
+                _workspaceView?.GoBackTo(level);
+            else if (crumb.Route == "settings") ReturnToSettingsHome();
             else RequestNavigationRoute(crumb.Route);
         }
     }
@@ -215,6 +230,12 @@ public sealed partial class MainWindow
     private void NavigateToParent()
     {
         if (!CanNavigateToParent) return;
+        if (_currentPage == "web")
+        {
+            if (_workspaceView is { Depth: > 0 } view) view.GoBackTo(view.Depth - 1);
+            else RequestNavigationRoute(string.IsNullOrEmpty(_webReturnRoute) ? "overview" : _webReturnRoute);
+            return;
+        }
         if (_settingsRoute is "account" or "onedrive" || _settingsRoute.StartsWith("provider-", StringComparison.Ordinal)) RequestNavigationRoute("services");
         else ReturnToSettingsHome();
     }

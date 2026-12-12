@@ -17,7 +17,7 @@ The central directory lists the current version and SDK compatibility of each pr
 
 ### CloudInlet Web
 
-Open **Cloud services → Set up CloudInlet Web** and enter your deployment's HTTPS address. Pair your browser, then choose the cloud folder you want to open. You can authorize another device with a one-use link or switch the workspace to password sign-in. Share links can expire, require a separate password, or be limited to invited email addresses when the deployment has email delivery. The active owner's browser opens the original file or folder in My files.
+Open **CloudInlet Web** in the Windows sidebar, configure your website and connect a storage location. Choose **Pair a browser**. **Open in browser** copies the one-time code and opens your configured website. On another device, open the same website and choose **Scan QR code** or **Enter code**, then confirm. **Copy link** copies the public website address. Manage trusted browsers and optional password sign-in in the app. Share links can expire, require a separate password, or be limited to invited email addresses when the deployment has email delivery. The active owner's browser opens the original file or folder in My files.
 
 The Store install appears in the Windows Share sheet. With the EXE or MSI install, select **Show more options → Share with CloudInlet**, or use **Send to → CloudInlet** for several files and folders. All distributions also offer **Share files** and **Share a folder** under CloudInlet Web in the app. Choose a backup, set link permissions and select **Create link**. Items outside the chosen backup are copied to its **Shared files** folder. CloudInlet verifies the cloud copies before enabling **Copy link**.
 

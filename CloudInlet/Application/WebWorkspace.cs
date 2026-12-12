@@ -26,6 +26,10 @@ internal sealed record WebDestination(string? ConnectionId, string? Storage, str
     }
 }
 internal sealed record WebAccessMode(string Mode, string? Username);
+internal sealed record WebPairingCode(string Id, string Code, Uri Website, DateTimeOffset ExpiresAt, string DiscardProof)
+{
+    internal string QrPayload => "CLOUDINLET PAIR 1 " + Code;
+}
 internal sealed record WebDevice(string Id, string Name, JsonElement Created, [property: JsonPropertyName("last_used")] JsonElement LastUsed, JsonElement Revoked)
 {
     public bool IsRevoked => Revoked.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.False) &&
@@ -88,31 +92,48 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     }
     internal static string Proof(byte[] key) => Base64Url(Derive("CloudInlet owner v1\n"u8, key));
 
-    internal async Task<(Uri Link, string Code)> CreatePairingCodeAsync(CancellationToken token)
+    internal async Task<WebPairingCode> CreatePairingCodeAsync(CancellationToken token)
     {
         const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
         string code;
         do { code = RandomNumberGenerator.GetString(alphabet, 10); }
         while (!code.Any(char.IsDigit) || !code.Any(char.IsLetter));
-        var salt = Encoding.UTF8.GetBytes("CloudInlet pairing code v1\n" + ReadyProfile().WebOrigin);
-        var key = await Task.Run(() => Rfc2898DeriveBytes.Pbkdf2(code, salt, 600_000, HashAlgorithmName.SHA256, 32), token);
-        return (await IssuePairingAsync(key, token), code);
-    }
-
-    private async Task<Uri> IssuePairingAsync(byte[] key, CancellationToken token)
-    {
         var profile = ReadyProfile();
+        var salt = Encoding.UTF8.GetBytes("CloudInlet pairing code v1\n" + profile.WebOrigin);
+        var key = await Task.Run(() => Rfc2898DeriveBytes.Pbkdf2(code, salt, 600_000, HashAlgorithmName.SHA256, 32), token);
         var vaultKey = Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
         var plain = JsonSerializer.SerializeToUtf8Bytes(new { key = Base64Url(vaultKey) }, Json);
         try
         {
             using var request = Authorized(profile, HttpMethod.Post, "/api/pairings");
-            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof = Base64Url(Derive("CloudInlet pair v1\n"u8, key)), box = Seal(key, plain) });
-            var id = await SendForIdAsync(request, token);
-            return new Uri(profile.WebOrigin + "/?workspace=" + profile.WorkspaceId + "#pair=" + id + "." + Base64Url(key));
+            var proof = Base64Url(Derive("CloudInlet pair v1\n"u8, key));
+            request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof, box = Seal(key, plain) });
+            var issued = await SendForIdentityAsync(request, token);
+            return new(issued.Id, code, new Uri(profile.WebOrigin), issued.ExpiresAt ??
+                throw new InvalidDataException("The web service did not return a pairing expiry."), proof);
         }
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(plain); CryptographicOperations.ZeroMemory(vaultKey); }
     }
+
+    internal async Task CancelPairingAsync(WebPairingCode pairing, CancellationToken token)
+    {
+        var profile = ReadyProfile();
+        using var request = new HttpRequestMessage(HttpMethod.Delete, profile.ApiOrigin + "/api/pairings/" + pairing.Id + "?workspaceId=" + profile.WorkspaceId);
+        request.Headers.Authorization = new("Bearer", pairing.DiscardProof);
+        using var response = await http.SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+    }
+
+    internal async Task<string> PairingStatusAsync(WebPairingCode pairing, CancellationToken token)
+    {
+        var profile = ReadyProfile();
+        using var request = Authorized(profile, HttpMethod.Get, "/api/pairings/" + pairing.Id + "/status?workspaceId=" + profile.WorkspaceId);
+        using var response = await http.SendAsync(request, token);
+        response.EnsureSuccessStatusCode();
+        var status = await response.Content.ReadFromJsonAsync<PairingState>(cancellationToken: token);
+        return status is { State: "waiting" or "paired" or "inactive" } ? status.State : throw new InvalidDataException("Unrecognized pairing status.");
+    }
+    private sealed record PairingState(string State);
 
     internal Uri BrowserUri(string? connectionId, WebDestination? destination = null)
     {
@@ -427,7 +448,10 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         return $"parts.{record}.{pages}";
     }
 
-    private async Task<string> SendForIdAsync(HttpRequestMessage request, CancellationToken token)
+    private async Task<string> SendForIdAsync(HttpRequestMessage request, CancellationToken token) =>
+        (await SendForIdentityAsync(request, token)).Id;
+
+    private async Task<ApiId> SendForIdentityAsync(HttpRequestMessage request, CancellationToken token)
     {
         using var response = await http.SendAsync(request, token);
         if (!response.IsSuccessStatusCode)
@@ -438,8 +462,8 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
             catch (JsonException) { }
             throw new HttpRequestException(message ?? $"The workspace API returned HTTP {(int)response.StatusCode}. Check the configured address and try again.");
         }
-        var id = (await response.Content.ReadFromJsonAsync<ApiId>(cancellationToken: token))?.Id;
-        return id is not null && ValidId(id) ? id : throw new InvalidDataException("The workspace API returned an invalid identifier.");
+        var row = await response.Content.ReadFromJsonAsync<ApiId>(cancellationToken: token);
+        return row is not null && ValidId(row.Id) ? row : throw new InvalidDataException("The workspace API returned an invalid identifier.");
     }
-    private sealed record ApiId(string Id);
+    private sealed record ApiId(string Id, DateTimeOffset? ExpiresAt = null);
 }

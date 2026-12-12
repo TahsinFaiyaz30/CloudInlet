@@ -92,22 +92,27 @@ public sealed class WebWorkspaceTests
         using var fixture = new WorkspaceFixture();
         var profile = await fixture.Enroll();
         var vault = WebWorkspace.Derive("CloudInlet library v1\n"u8, profile.OwnerKey);
-        var (link, code) = await fixture.Store.CreatePairingCodeAsync(default);
+        var challenge = await fixture.Store.CreatePairingCodeAsync(default);
+        var code = challenge.Code;
         Assert.AreEqual(10, code.Length);
         Assert.IsTrue(code.Any(char.IsLetter) && code.Any(char.IsDigit));
-        Assert.AreEqual(WebOrigin + "/", link.GetLeftPart(UriPartial.Path));
-        var fragment = link.Fragment.Split('.');
-        Assert.AreEqual("#pair=" + PairId, fragment[0]);
-        var pairKey = Decode(fragment[1]);
-        Assert.AreEqual(32, pairKey.Length);
+        Assert.AreEqual(WebOrigin + "/", challenge.Website.AbsoluteUri);
+        Assert.AreEqual("CLOUDINLET PAIR 1 " + code, challenge.QrPayload);
+        Assert.IsTrue(challenge.ExpiresAt > DateTimeOffset.UtcNow);
+        var pairKey = Rfc2898DeriveBytes.Pbkdf2(code, Encoding.UTF8.GetBytes("CloudInlet pairing code v1\n" + WebOrigin), 600_000, HashAlgorithmName.SHA256, 32);
         var pair = fixture.Calls.Last();
         Assert.AreEqual("/api/pairings", pair.Path);
         Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), pair.Bearer);
         Assert.AreEqual(B64(WebWorkspace.Derive("CloudInlet pair v1\n"u8, pairKey)), Read(pair.Body, "proof"));
         Assert.AreEqual(B64(vault), Read(Open(pairKey, Read(pair.Body, "box")), "key"));
         Assert.IsFalse(pair.Body.Contains(B64(profile.OwnerKey), StringComparison.Ordinal));
-        Assert.IsFalse(pair.Body.Contains(fragment[1], StringComparison.Ordinal));
-        Assert.AreNotEqual(link.AbsoluteUri, (await fixture.Store.CreatePairingCodeAsync(default)).Link.AbsoluteUri);
+        Assert.IsFalse(pair.Body.Contains(B64(pairKey), StringComparison.Ordinal));
+        Assert.IsFalse(pair.Body.Contains(code, StringComparison.Ordinal));
+        Assert.AreEqual("waiting", await fixture.Store.PairingStatusAsync(challenge, default));
+        await fixture.Store.CancelPairingAsync(challenge, default);
+        Assert.AreEqual("DELETE", fixture.Calls.Last().Method);
+        Assert.AreEqual(Read(pair.Body, "proof"), fixture.Calls.Last().Bearer);
+        Assert.AreNotEqual(code, (await fixture.Store.CreatePairingCodeAsync(default)).Code);
 
         const string password = "12345678";
         await Assert.ThrowsExceptionAsync<ArgumentException>(() => fixture.Store.SetAccessModeAsync("reader_1", password[..7], default));
@@ -158,8 +163,7 @@ public sealed class WebWorkspaceTests
         Assert.AreEqual(passwordUrl.Query, reveal.Query);
         Assert.AreEqual("#reveal=A%20%2B%20%23.pdf", reveal.Fragment);
         Assert.AreEqual(requestCount, fixture.Calls.Count);
-        var pairingUrl = (await fixture.Store.CreatePairingCodeAsync(default)).Link;
-        StringAssert.StartsWith(pairingUrl.Fragment, "#pair=" + PairId + ".");
+        Assert.AreEqual(WebOrigin + "/", (await fixture.Store.CreatePairingCodeAsync(default)).Website.AbsoluteUri);
         Assert.ThrowsException<ArgumentException>(() => fixture.Store.BrowserUri("bad&location=other"));
     }
 
@@ -241,6 +245,8 @@ public sealed class WebWorkspaceTests
                 "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
+                "/api/pairings/" + PairId + "/status" => new { state = "waiting" },
+                "/api/pairings/" + PairId => new { discarded = true },
                 "/api/account" or "/api/access-mode" => new { mode = _mode, username = _mode == "password" ? "reader_1" : null },
                 "/api/connections" or "/api/connections/" + ConnectionId => new { id = ConnectionId },
                 _ => throw new InvalidOperationException("Unexpected test request.")
