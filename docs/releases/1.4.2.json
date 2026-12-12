@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.2",
+  "previousTag": "v1.4.1",
+  "summary": "CloudInlet Web brings your website, connected storage and browser controls into a new Windows dashboard. Pair a browser with a ten-character code or scan that code with the companion website.",
+  "categories": [
+    {
+      "title": "Workspace and navigation",
+      "items": [
+        {
+          "text": "Open your configured website or start pairing directly from the workspace card. Storage permissions, notifications, disconnection, trusted browsers and sign-in settings have their own pages. The layout stacks on narrow windows.",
+          "commits": ["5f0c570db2460554b8fc3e3ae8244fe142e33b73"]
+        },
+        {
+          "text": "Use the title-bar Back button, Alt+Left or the breadcrumbs to return to a parent page. Back at the workspace dashboard returns to the Windows section you came from.",
+          "commits": ["5f0c570db2460554b8fc3e3ae8244fe142e33b73"]
+        }
+      ]
+    },
+    {
+      "title": "Browser pairing",
+      "items": [
+        {
+          "text": "Open in browser copies the one-time code and launches your configured website. Copy code and Copy link are available separately. The QR carries the same code, and the browser asks for confirmation before receiving access.",
+          "commits": ["5f0c570db2460554b8fc3e3ae8244fe142e33b73"]
+        },
+        {
+          "text": "Windows displays the code expiry and checks for pairing confirmation while the page is open. You can cancel an unused code or generate a replacement.",
+          "commits": ["5f0c570db2460554b8fc3e3ae8244fe142e33b73"]
+        }
+      ]
+    },
+    {
+      "title": "Backblaze B2",
+      "items": [
+        {
+          "text": "The B2 connector accepts lifecycle-rule permissions on standard bucket-scoped web keys, identifies unsupported permissions by name, and explains when an existing web key can be reused.",
+          "commits": ["60456472e058f0f852a0049c325035c4b4be2b27"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "If you host CloudInlet Web yourself, deploy the companion website and API update for camera pairing. Open your website over HTTPS and choose Scan QR code or Enter code.",
+    "To get the B2 key compatibility update on an existing installation, open Cloud services and update the Backblaze B2 connector to 1.0.10."
+  ],
+  "validation": {
+    "items": [
+      "The Windows build and 1,379 non-live-provider tests passed. Isolated WinUI checks exercised the dashboard, pairing, storage details and Back navigation in light and dark themes.",
+      "Edge decoded the QR displayed by Windows using a simulated camera stream, confirmed the browser and reopened the same workspace after a reload. Browser tests also covered denied camera access, manual code entry and private file downloads."
+    ],
+    "links": [
+      {"label": "Companion web changes and browser tests", "url": "https://github.com/TahsinFaiyaz30/CloudInlet-Web/commit/2c8cd44738e5f343bf01f8c826ce9f169f3febe6"}
+    ]
+  }
+}
