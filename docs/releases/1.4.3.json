@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.3",
+  "previousTag": "v1.4.2",
+  "summary": "CloudInlet keeps other files moving while a file is busy or a change needs review. You can approve a specific browser on your PC and review past sign-ins in one place.",
+  "categories": [
+    {
+      "title": "Sync and recovery",
+      "items": [
+        {
+          "text": "Ordinary saves and verified cloud file replacements can use the affected paths directly. Local saves can interrupt an idle cloud listing, and large batches of sibling changes share a folder check. Changing appearance or bandwidth keeps the local inventory.",
+          "commits": ["3f849ffd8135043ab3b7697ba2e0ac6729155775", "2d8e586eebeeb6258c9e03c0460254d4e6057cd3"]
+        },
+        {
+          "text": "After a restart, CloudInlet replays Windows changes and keeps unfinished transfers and reviews alongside the saved inventory. An inaccessible file or a delayed Explorer folder status update can retry while other files sync. Reviews apply only to the versions you checked.",
+          "commits": ["3f849ffd8135043ab3b7697ba2e0ac6729155775"]
+        },
+        {
+          "text": "Sharing from Windows verifies the selected uploads and checks for conflicting versions without routinely scanning unrelated folders.",
+          "commits": ["3f849ffd8135043ab3b7697ba2e0ac6729155775"]
+        }
+      ]
+    },
+    {
+      "title": "Activity and decisions",
+      "items": [
+        {
+          "text": "See current sync progress in Activity. Retry or review an issue from its row in Activity or the tray. Updates to an unresolved issue move that row to the top, keeping earlier completed transfers in the timeline.",
+          "commits": ["3f849ffd8135043ab3b7697ba2e0ac6729155775", "8b6d2ad95dfda3de32f737587f8f11330a089b9d"]
+        },
+        {
+          "text": "Quit and Review changes open in compact windows without a title bar. You can make a decision from the tray while the main window stays hidden.",
+          "commits": ["8b6d2ad95dfda3de32f737587f8f11330a089b9d"]
+        }
+      ]
+    },
+    {
+      "title": "CloudInlet Web access",
+      "items": [
+        {
+          "text": "Scan the QR with a phone camera or enter the ten-character code. The Windows pairing page keeps the code, countdown and actions visible beneath separate browser requests. Expand a request to check device, browser, network and time details. Approving one declines the others. Leaving the page or reaching the deadline ends pending access.",
+          "commits": ["8b6d2ad95dfda3de32f737587f8f11330a089b9d", "7c3bf5a34d16e4e1d78caea58faf7ab18d857fcd"]
+        },
+        {
+          "text": "Search encrypted history by device, username, address or used code. Filter by result, device, method or date, sort by time and inspect each attempt. Password entries show the server's match result without recording the password. Revoke an active browser separately from deleting entries or clearing history.",
+          "commits": ["7c3bf5a34d16e4e1d78caea58faf7ab18d857fcd"]
+        },
+        {
+          "text": "Choose whether Windows alerts you when a browser requests access under Settings → Notifications → Browser pairing.",
+          "commits": ["7c3bf5a34d16e4e1d78caea58faf7ab18d857fcd"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update both the Windows app and the companion web service before pairing a new browser. Keep Pair a browser open on the PC until the website confirms the connection.",
+    "Self-hosted password sign-in requires a persistent CLOUDINLET_CONNECTOR_KEY. Keep the existing value if your deployment already has one.",
+    "The first inventory, lost Windows change history, a manual sync or changes to backup rules can still require a full check. Connectors without a reliable change feed use periodic cloud listings."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build passed with no warnings. All 1,392 non-live-provider tests and 153 release automation assertions passed. Sync coverage included a simulated burst of 9,000 paths, an independent edit, interrupted tracking and pending reviews across restarts.",
+      "Light and dark WinUI checks used isolated profiles and a local web service. Checks covered competing pairing requests, cancellation, expiration, password history, search, filtering, revocation and history deletion. The rounded QR decoded in both themes.",
+      "The companion production build passed along with 21 service tests, 12 access tests on an isolated PostgreSQL instance and six browser tests. Checks used test data and simulated storage. Live provider accounts and physical phone cameras were outside this validation."
+    ],
+    "links": [
+      {"label": "Sync regression tests", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/7c3bf5a34d16e4e1d78caea58faf7ab18d857fcd/CloudInlet.Tests/SyncReconciliationProgressTests.cs"},
+      {"label": "Desktop pairing checks", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/7c3bf5a34d16e4e1d78caea58faf7ab18d857fcd/CloudInlet/MainWindow.WebValidation.cs"}
+    ]
+  }
+}
