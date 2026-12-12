@@ -292,6 +292,7 @@ internal sealed partial class WebWorkspaceView
         private static TaskCompletionSource<string?> NewChoice() => new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Task<string?> Choice => _choice.Task;
         internal TextBlock Status => _display.Waiting;
+        internal void Detach() => _host.Children.Remove(_panel);
 
         internal PairingInbox(WebWorkspaceView view, WebPairingCode pairing, PairingDisplay display)
         {
@@ -521,15 +522,27 @@ internal sealed partial class WebWorkspaceView
                         case "declined":
                             Finish("Pairing declined.", "Declined");
                             return;
+                        case "waiting":
+                        case "withdrawn" when winner is null && !approved:
+                            // The last browser withdrew its request, not the PC's invitation.
+                            // Keep polling with the original QR, code and expiry.
+                            RecordGroup("Cancelled");
+                            if (inbox is not null)
+                            {
+                                inbox.Detach();
+                                inbox = null;
+                                NotifyRequest(false);
+                                NavigationChanged?.Invoke();
+                            }
+                            status.Text = "Waiting for a browser to request access…";
+                            break;
                         case "withdrawn":
+                            // Approval already consumed this code, even if the winner backed out.
                             display.Finish("The browser cancelled this request. Generate a new code to try again.");
                             return;
                         case "inactive":
                             Finish("This pairing is no longer active.", "Cancelled");
                             return;
-                        default:
-                            status.Text = "Waiting for a browser to request access…";
-                            break;
                     }
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)

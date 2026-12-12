@@ -154,22 +154,43 @@ public sealed partial class MainWindow
                 return (path, first.GetProperty("receipt").GetString()!, second.GetProperty("receipt").GetString()!);
             }
             var pending = await RequestBoth();
-            NavigateToParent();
-            await ButtonNamed("Pair a browser");
-            await FindAsync(() => store.PairingHistory().Count() == 2 && store.PairingHistory().All(h => h.Result == "Cancelled") ? dialog : null);
-            await Post(pending.Path + "/redeem", new { }, pending.First, 401);
-            Invoke(await ButtonNamed("Pair a browser"));
+            async Task Withdraw(string receipt)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/{pending.Path}/request");
+                request.Headers.Authorization = new("Bearer", receipt);
+                using var response = await fixtures.SendAsync(request);
+                response.EnsureSuccessStatusCode();
+            }
+            var withdrawing = await DeviceRow("Chrome on Pixel 8");
+            withdrawing.IsExpanded = true;
+            await PairingButton(withdrawing, "Confirm pairing");
+            await Withdraw(pending.First);
+            await FindAsync(() => FindDescendant<TextBlock>(dialog, t => t.Text == "1 device is waiting for your approval."));
+            if (FindDescendant<Expander>(dialog, row => ReferenceEquals(row, withdrawing)) is not null)
+                throw new InvalidOperationException("The cancelled QR request is still visible.");
+            var remaining = await DeviceRow("Chrome on Galaxy S24");
+            remaining.IsExpanded = true;
+            await PairingButton(remaining, "Confirm pairing");
+            await Withdraw(pending.Second);
+            await FindAsync(() => FindDescendant<TextBlock>(dialog, t => t.Text == "Waiting for a browser to request access…"));
+            if (FindDescendant<Expander>(dialog, _ => true) is not null)
+                throw new InvalidOperationException("A withdrawn browser still has an approval row.");
             await ButtonNamed("Copy code");
+            await FindAsync(() => store.PairingHistory().Count() == 2 && store.PairingHistory().All(h => h.Result == "Cancelled") ? dialog : null);
             var next = await RequestBoth();
+            if (pending.Path != next.Path) throw new InvalidOperationException("Browser withdrawal replaced the pairing code.");
             var secondDevice = await DeviceRow("Chrome on Galaxy S24");
             secondDevice.IsExpanded = true;
             Invoke(await PairingButton(secondDevice, "Confirm pairing"));
             await FindAsync(() => FindDescendant<TextBlock>(dialog, b => b.Text == "Browser approved"));
+            await Post(pending.Path + "/redeem", new { }, pending.First, 401);
+            await Post(pending.Path + "/redeem", new { }, pending.Second, 401);
             await Post(next.Path + "/redeem", new { }, next.First, 401);
             await Post(next.Path + "/redeem", new { }, next.Second);
             await FindAsync(() => FindDescendant<TextBlock>(dialog, b => b.Text.StartsWith("Browser paired.")));
             NavigateToParent();
-            if (store.PairingHistory().Count(h => h.Result == "Paired") != 1 || store.PairingHistory().Count(h => h.Result == "Declined") != 1)
+            if (store.PairingHistory().Count(h => h.Result == "Paired") != 1 || store.PairingHistory().Count(h => h.Result == "Declined") != 1 ||
+                store.PairingHistory().Count(h => h.Result == "Cancelled" && h.DeviceId is null) != 2)
                 throw new InvalidOperationException("Pairing outcomes were not recorded separately.");
 
             var challenge = await Post("sign-in/challenge", new { username = user });
@@ -241,7 +262,13 @@ public sealed partial class MainWindow
             if (store.PairingHistory().Any() || (await store.DevicesAsync(default)).Count(d => !d.IsRevoked) != 1)
                 throw new InvalidOperationException("Deleting history must leave the other trusted browser active.");
             NavigateToParent();
+            Invoke(await ButtonNamed("Pair a browser"));
+            await ButtonNamed("Copy code");
+            var closed = await RequestBoth();
+            NavigateToParent();
             await ButtonNamed("Pair a browser");
+            await FindAsync(() => store.PairingHistory().Count() == 2 && store.PairingHistory().All(h => h.Result == "Cancelled") ? dialog : null);
+            await Post(closed.Path + "/redeem", new { }, closed.First, 401);
             var location = await FindAsync(() => FindDescendant<CommunityToolkit.WinUI.Controls.SettingsCard>(dialog, c => Equals(c.Header, "Design files")));
             location.Command.Execute(null);
             await ButtonNamed("Open in browser");
