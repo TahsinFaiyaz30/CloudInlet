@@ -307,7 +307,7 @@ internal sealed partial class WebWorkspaceView
             _host.Children.Insert(0, _panel);
         }
 
-        internal void Update(WebPairingStatus[] pending)
+        internal void Update(WebPairingStatus[] pending, bool firstForCode)
         {
             var active = pending.Select(item => item.RequestId!).ToHashSet(StringComparer.Ordinal);
             foreach (var id in _rows.Keys.Where(id => !active.Contains(id)).ToArray())
@@ -321,6 +321,10 @@ internal sealed partial class WebWorkspaceView
                 _list.IsHitTestVisible = true;
                 foreach (var row in _rows.Values) row.IsEnabled = true;
             }
+            // Change the default only on arrival. Repeated polls must leave the
+            // user's choice of which browser to inspect alone.
+            if (_rows.Count == 1 && pending.Length > 1)
+                _rows.Values.Single().IsExpanded = false;
             foreach (var item in pending)
             {
                 var id = item.RequestId!;
@@ -328,6 +332,7 @@ internal sealed partial class WebWorkspaceView
                 var row = CreateRow(item);
                 _rows.Add(id, row);
                 _list.Children.Add(row);
+                if (firstForCode) row.IsExpanded = true;
             }
             _heading.Text = pending.Length == 1 ? "1 browser request" : $"{pending.Length} browser requests";
             if (!Choice.IsCompleted) Status.Text = pending.Length == 1 ? "1 device is waiting for your approval."
@@ -404,7 +409,7 @@ internal sealed partial class WebWorkspaceView
             new("requested", "laptop", Device: "Computer", System: "Windows 11", Browser: "Microsoft Edge 137",
                 Ip: "192.0.2.2", RequestedAt: DateTimeOffset.Now, DeviceName: "Microsoft Edge on Windows",
                 Language: "en-US", TimeZone: "Asia/Dhaka")
-        ]);
+        ], firstForCode: false);
         NavigationChanged?.Invoke();
         return await Task.WhenAny(inbox.Choice, display.Ended) == inbox.Choice ? await inbox.Choice : null;
     }
@@ -493,7 +498,7 @@ internal sealed partial class WebWorkspaceView
                             var first = inbox is null;
                             inbox ??= new(this, pairing, display);
                             var pending = state.Candidates.Where(item => item.State == "requested").ToArray();
-                            inbox.Update(pending);
+                            inbox.Update(pending, firstForCode: seen.Count == 1);
                             if (first) NavigationChanged?.Invoke();
                             status = inbox.Status;
                             if (!inbox.Choice.IsCompleted) break;

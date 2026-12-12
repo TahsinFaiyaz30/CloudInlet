@@ -137,7 +137,7 @@ public sealed partial class MainWindow
                 return await response.Content.ReadFromJsonAsync<JsonElement>();
             }
 
-            async Task<(string Path, string First, string Second)> RequestBoth()
+            async Task<(string Path, string First, string Second)> RequestBoth(bool firstForCode = true)
             {
                 var current = await FindAsync(() => FindDescendant<TextBlock>(dialog, b => b.IsTextSelectionEnabled &&
                     b.Text.Length == 11 && b.Text[5] == ' ' && b.ActualHeight > 0));
@@ -148,9 +148,14 @@ public sealed partial class MainWindow
                 var id = (await Post("pairings/lookup", new { }, proof)).GetProperty("id").GetString();
                 var path = $"pairings/{id}";
                 var first = await Post(path + "/request", new { model = "Pixel 8", method = "qr", language = "en-BD", timeZone = "Asia/Dhaka" }, proof);
+                var firstRow = await DeviceRow("Chrome on Pixel 8");
+                if (firstRow.IsExpanded != firstForCode)
+                    throw new InvalidOperationException("Only the first browser request for a code should open automatically.");
+                if (firstForCode) await PairingButton(firstRow, "Confirm pairing");
                 var second = await Post(path + "/request", new { model = "Galaxy S24", method = "code" }, proof);
-                await DeviceRow("Chrome on Pixel 8");
-                await DeviceRow("Chrome on Galaxy S24");
+                var secondRow = await DeviceRow("Chrome on Galaxy S24");
+                if (firstRow.IsExpanded || secondRow.IsExpanded)
+                    throw new InvalidOperationException("A second browser should collapse the request list.");
                 return (path, first.GetProperty("receipt").GetString()!, second.GetProperty("receipt").GetString()!);
             }
             var pending = await RequestBoth();
@@ -169,6 +174,7 @@ public sealed partial class MainWindow
             if (FindDescendant<Expander>(dialog, row => ReferenceEquals(row, withdrawing)) is not null)
                 throw new InvalidOperationException("The cancelled QR request is still visible.");
             var remaining = await DeviceRow("Chrome on Galaxy S24");
+            if (remaining.IsExpanded) throw new InvalidOperationException("Withdrawal must not expand another request.");
             remaining.IsExpanded = true;
             await PairingButton(remaining, "Confirm pairing");
             await Withdraw(pending.Second);
@@ -177,7 +183,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("A withdrawn browser still has an approval row.");
             await ButtonNamed("Copy code");
             await FindAsync(() => store.PairingHistory().Count() == 2 && store.PairingHistory().All(h => h.Result == "Cancelled") ? dialog : null);
-            var next = await RequestBoth();
+            var next = await RequestBoth(firstForCode: false);
             if (pending.Path != next.Path) throw new InvalidOperationException("Browser withdrawal replaced the pairing code.");
             var secondDevice = await DeviceRow("Chrome on Galaxy S24");
             secondDevice.IsExpanded = true;

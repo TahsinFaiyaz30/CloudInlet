@@ -1,6 +1,7 @@
 using CloudInlet.Application;
 using CloudInlet.Core;
 using CloudInlet.Core.Sync;
+using CloudInlet.Windows;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -13,6 +14,7 @@ public sealed partial class ApprovalWindow : Window
 {
     private static readonly Dictionary<string, ApprovalWindow> Open = new();
     private readonly TaskCompletionSource<bool> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly MicaWindowFrame _frame;
     private bool _accepted;
 
     private ApprovalWindow(string theme, string title, string explanation, string accept, string cancel,
@@ -31,16 +33,7 @@ public sealed partial class ApprovalWindow : Window
             Items.ItemsSource = details;
             Items.Visibility = Visibility.Visible;
         }
-        ExtendsContentIntoTitleBar = true;
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.IsMaximizable = false;
-            presenter.IsMinimizable = false;
-            presenter.IsResizable = false;
-            presenter.SetBorderAndTitleBar(false, false);
-        }
-        var rounded = 2;
-        DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), 33, ref rounded, sizeof(int));
+        _frame = new(this, Surface);
         FluentIconMotion.Attach(Surface);
         Closed += (_, _) => _answer.TrySetResult(_accepted);
         Surface.Loaded += (_, _) =>
@@ -63,15 +56,16 @@ public sealed partial class ApprovalWindow : Window
             Items.MaxHeight = 256 * (1 + extra);
             Surface.Measure(new global::Windows.Foundation.Size(width / scale, double.PositiveInfinity));
             var height = (int)Math.Ceiling(Surface.DesiredSize.Height * scale);
-            AppWindow.ResizeClient(new(width, Math.Min(height, area.Height - 48)));
+            // ResizeClient adds the standard frame even when XAML covers it.
+            // Allow only for frame pixels Windows actually reserved.
+            var frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
+            var frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
+            AppWindow.Resize(new(width + frameWidth, Math.Min(height + frameHeight, area.Height - 48)));
             AppWindow.Move(new(area.X + (area.Width - AppWindow.Size.Width) / 2, area.Y + (area.Height - AppWindow.Size.Height) / 2));
             Cancel.Focus(FocusState.Programmatic);
             FluentIconMotion.PlayEntrance(Surface);
         };
     }
-
-    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
     private void Accept_Click(object sender, RoutedEventArgs args) { _accepted = true; Close(); }
     private void Cancel_Click(object sender, RoutedEventArgs args) => Close();
@@ -114,6 +108,7 @@ public sealed partial class ApprovalWindow : Window
             };
             await Task.Delay(450);
             var window = Open[kind];
+            window._frame.Validate(output, "approval", kind);
             if (kind == "quit")
             {
                 var top = window.Footer.TransformToVisual(window.Surface).TransformPoint(new global::Windows.Foundation.Point()).Y;
@@ -125,7 +120,6 @@ public sealed partial class ApprovalWindow : Window
             else if (window.Items.ActualHeight < 40)
                 throw new InvalidOperationException("The decision details must have a visible viewport.");
             if (shell.AppWindow.IsVisible || !window.AppWindow.IsVisible || window.Cancel.ActualWidth <= 0 ||
-                window.AppWindow.Presenter is not OverlappedPresenter { HasTitleBar: false } ||
                 window.Accept.ActualWidth <= 0 || window.Cancel.FocusState == FocusState.Unfocused)
                 throw new InvalidOperationException("Detached decision was not safely focused with the shell hidden.");
             await UiSmokeCapture.SaveAsync(window.Surface, Path.Combine(output, $"{kind}-{theme}.png"));
