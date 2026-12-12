@@ -52,12 +52,13 @@ internal sealed class WindowsNotifications : IAsyncDisposable
                 var current = _preferences();
                 if (!current.Enabled || !(notice.Group switch
                 {
+                    NotificationPolicy.PairingGroup => current.BrowserPairing,
                     NotificationPolicy.ProblemsGroup => current.BackupProblems, NotificationPolicy.FoldersGroup => current.FolderChanges,
                     NotificationPolicy.SyncGroup => current.SyncCompleted, NotificationPolicy.UpdatesGroup => current.Updates, _ => false
                 })) continue;
                 var notification = new AppNotification(NotificationContent.CreateXml(notice, current.Sound))
                 {
-                    Group = notice.Group, Tag = notice.Tag, Expiration = DateTimeOffset.UtcNow.AddDays(1)
+                    Group = notice.Group, Tag = notice.Tag, Expiration = notice.Group == NotificationPolicy.PairingGroup ? DateTimeOffset.UtcNow.AddMinutes(5) : DateTimeOffset.UtcNow.AddDays(1)
                 };
                 _manager.Show(notification);
             }

@@ -16,6 +16,18 @@ public sealed class NotificationTests
         new(UpdateBuildFlavor.Release, UpdateInstallerKind.Exe, "x64", "setup.exe", 100, new string('a', 64))));
 
     [TestMethod]
+    public void PairingNoticeOnlyOpensTheAppWithoutSecretsOrApprovalActions()
+    {
+        var notice = NotificationPolicy.Pairing(true).Notices.Single();
+        Assert.AreEqual(0, notice.Buttons.Count);
+        Assert.AreEqual(NotificationAction.ViewPairing, notice.Command.Action);
+        Assert.IsTrue(NotificationCommandCodec.TryDecode(NotificationCommandCodec.Encode(notice.Command), out var decoded));
+        Assert.AreEqual(notice.Command, decoded);
+        Assert.IsFalse(NotificationCommandCodec.TryDecode("cbn1:pairing:approve", out _));
+        Assert.AreEqual(notice.Group, NotificationPolicy.Pairing(false).ClearGroups.Single());
+    }
+
+    [TestMethod]
     public void DefaultsAvoidTransferCompletionNoiseAndSound()
     {
         var value = new NotificationPreferences();

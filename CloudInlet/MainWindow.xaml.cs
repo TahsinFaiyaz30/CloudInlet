@@ -143,6 +143,7 @@ public sealed partial class MainWindow : Window
         {
             if (AllowClose) return;
             args.Cancel = true;
+            _workspaceView?.LeavePairingPage();
             AppWindow.Hide();
         };
         AppWindow.Changed += (_, change) =>

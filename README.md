@@ -17,7 +17,15 @@ The central directory lists the current version and SDK compatibility of each pr
 
 ### CloudInlet Web
 
-Open **CloudInlet Web** in the Windows sidebar, configure your website and connect a storage location. Choose **Pair a browser**. **Open in browser** copies the one-time code and opens your configured website. On another device, open the same website and choose **Scan QR code** or **Enter code**. The browser waits for your decision. In the Windows app, check the browser, device, IP address and time, then choose **Confirm pairing** or **Cancel**. Both the web service and Windows app must support desktop approval. **Copy link** copies the public website address. Manage trusted browsers and optional password sign-in in the app. Share links can expire, require a separate password, or be limited to invited email addresses when the deployment has email delivery. The active owner's browser opens the original file or folder in My files.
+Open **CloudInlet Web** in the Windows sidebar, configure your website and connect a storage location. Update both the Windows app and the web service before starting a new pairing.
+
+1. Choose **Pair a browser** and keep that page open. **Open in browser** copies the ten-character code and opens your website. **Copy link** copies only the public website address.
+2. On another device, scan the QR with your camera or choose **Scan QR code** or **Enter code** on the website. Treat the QR like the code. Each browser submits its own request.
+3. On the PC, expand the request and check the browser, device, IP address and time. Choose **Confirm pairing** only for the browser you recognize. All other requests for that code are declined. Cancelling, replacing the code, leaving the page or reaching the five-minute deadline ends pending requests.
+
+**Pairing history** shows code, QR and password attempts. Search by device, username or other details, filter by outcome, sign-in method, device and date, or sort by time. Windows encrypts history for the current user. Password history shows whether the server verified a sign-in, without recording the password. **Revoke access** signs out an active browser. Deleting history keeps access unchanged. Use **Manage devices** to review access independently. Pairing notifications can be turned off in **Settings → Notifications**.
+
+Manage optional password sign-in in the app. Share links can expire, require a separate password, or be limited to invited email addresses when the deployment has email delivery. The active owner's browser opens the original file or folder in My files.
 
 The Store install appears in the Windows Share sheet. With the EXE or MSI install, select **Show more options → Share with CloudInlet**, or use **Send to → CloudInlet** for several files and folders. All distributions also offer **Share files** and **Share a folder** under CloudInlet Web in the app. Choose a backup, set link permissions and select **Create link**. Items outside the chosen backup are copied to its **Shared files** folder. CloudInlet verifies the cloud copies before enabling **Copy link**.
 

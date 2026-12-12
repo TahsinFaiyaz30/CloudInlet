@@ -27,10 +27,60 @@ internal sealed record WebDestination(string? ConnectionId, string? Storage, str
 }
 internal sealed record WebAccessMode(string Mode, string? Username);
 internal sealed record WebPairingStatus(string State, string? RequestId = null,
-    string? Device = null, string? System = null, string? Browser = null, string? Ip = null, DateTimeOffset? RequestedAt = null);
-internal sealed record WebPairingCode(string Id, string Code, Uri Website, DateTimeOffset ExpiresAt, string DiscardProof)
+    string? Device = null, string? System = null, string? Browser = null, string? Ip = null, DateTimeOffset? RequestedAt = null,
+    string? DeviceName = null, string? Model = null, string? Language = null, string? TimeZone = null,
+    WebPairingStatus[]? Requests = null, string? WinnerId = null, string? Method = null, string? Username = null)
 {
-    internal string QrPayload => "CLOUDINLET PAIR 1 " + Code;
+    internal WebPairingStatus[] Candidates => Requests ?? (State is "requested" or "withdrawn" ? [this] : []);
+}
+internal sealed record WebPairingAttempt(string Site, string Code, DateTimeOffset ExpiresAt, WebPairingStatus Request,
+    string Outcome, DateTimeOffset UpdatedAt, string? DeviceId = null)
+{
+    internal string Result => Outcome is "Requested" or "Approved" && DateTimeOffset.UtcNow >= ExpiresAt ? "Interrupted" : Outcome;
+    internal string Method => Request.Username is not null ? "Password" : Request.Method == "qr" ? "QR code" : "One-time code";
+    internal string? PasswordResult => Request.Username is null ? null : Request.State == "failed" ? "Password did not match" : "Password matched";
+    internal string DisplayCode => Code.Length != 10 ? "" : DateTimeOffset.UtcNow >= ExpiresAt || Outcome is "Paired" or "Declined" or "Cancelled"
+        ? Code.Insert(5, " ") : "Hidden until expiry";
+}
+
+internal sealed record PairingHistoryEntry(WebPairingAttempt Attempt, string? Access)
+{
+    internal string Name => Attempt.Request.DeviceName ?? Attempt.Request.Browser ?? "Browser";
+    internal DateTimeOffset Requested => (Attempt.Request.RequestedAt ?? Attempt.UpdatedAt).ToLocalTime();
+    internal bool Accepted => Attempt.Outcome == "Paired" || Access is "Active" or "Revoked";
+    internal string Result => Accepted ? "Approved" : Attempt.Result;
+    internal bool CanRevoke => Access == "Active" && Attempt.DeviceId is not null;
+
+    // A device id is issued for the winner only. Labels, IPs and pairing codes
+    // can all be shared by more than one browser and must never identify a grant.
+    internal static PairingHistoryEntry Resolve(WebPairingAttempt item, IReadOnlyDictionary<string, WebDevice>? devices)
+    {
+        if (item.DeviceId is not { } id || item.Outcome is not ("Paired" or "Approved")) return new(item, null);
+        if (devices is null) return new(item, "Access unknown");
+        if (devices.TryGetValue(id, out var device)) return new(item, device.IsRevoked ? "Revoked" : "Active");
+        return new(item, item.Outcome == "Paired" ? "Access ended" : null);
+    }
+
+    internal bool Matches(string search, string result, string device, DateTimeOffset? from, DateTimeOffset? to, string method = "All methods")
+    {
+        if (result != "All results" && result != Result && result != Access ||
+            device != "All devices" && device != Attempt.Request.Device ||
+            method != "All methods" && method != Attempt.Method ||
+            from is { } start && Requested.Date < start.Date || to is { } end && Requested.Date > end.Date) return false;
+        if (string.IsNullOrWhiteSpace(search)) return true;
+        var r = Attempt.Request;
+        var fields = string.Join(' ', Name, r.Device, r.Model, r.System, r.Ip, r.Browser, r.Language, r.TimeZone, Attempt.Site,
+            Result, Access, Attempt.Method, r.Username, Attempt.PasswordResult, Attempt.DisplayCode, Attempt.DisplayCode.Replace(" ", ""),
+            $"{Requested:G} {Requested:yyyy-MM-dd} {Attempt.UpdatedAt.ToLocalTime():G} {Attempt.ExpiresAt.ToLocalTime():G}");
+        return search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .All(word => fields.Contains(word, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+internal sealed record WebPairingCode(string Id, string Code, Uri Website, DateTimeOffset ExpiresAt, string Invitation)
+{
+    internal string QrPayload => Website.AbsoluteUri + "#ci-pair=" + Invitation;
+    public override string ToString() => $"Pairing for {Website.Authority}, expires {ExpiresAt}";
 }
 internal sealed record WebDevice(string Id, string Name, JsonElement Created, [property: JsonPropertyName("last_used")] JsonElement LastUsed, JsonElement Revoked)
 {
@@ -94,6 +144,110 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     }
     internal static string Proof(byte[] key) => Base64Url(Derive("CloudInlet owner v1\n"u8, key));
 
+    // A local, per-workspace record of requests this PC received. Never serialize
+    // the pairing proof, encrypted library key, browser receipt or device token.
+    private string HistoryDirectory()
+    {
+        var profile = ReadyProfile();
+        var identity = SHA256.HashData(Encoding.UTF8.GetBytes(profile.ApiOrigin + "\n" + profile.WorkspaceId));
+        return Path.Combine(Path.GetDirectoryName(_path)!, "pairing-history", Convert.ToHexString(identity));
+    }
+
+    private static string HistoryPath(string folder, WebPairingStatus request)
+    {
+        if (request.RequestId is not { } id || !ValidId(id) || request.RequestedAt is null || request.Requests is not null)
+            throw new InvalidDataException("Invalid access history record.");
+        return Path.Combine(folder, $"{request.RequestedAt.Value.UtcTicks:D19}-{id}.dpapi");
+    }
+
+    internal void RecordPairing(WebPairingCode pairing, WebPairingStatus request, string outcome) =>
+        SaveAttempt(HistoryDirectory(), new(pairing.Website.Authority, pairing.Code, pairing.ExpiresAt, request,
+            outcome, DateTimeOffset.UtcNow, outcome is "Paired" or "Approved" ? pairing.Id : null));
+
+    private static void SaveAttempt(string folder, WebPairingAttempt attempt)
+    {
+        var path = HistoryPath(folder, attempt.Request);
+        Directory.CreateDirectory(folder);
+        var plain = JsonSerializer.SerializeToUtf8Bytes(attempt, Json);
+        try
+        {
+            var bytes = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+            File.WriteAllBytes(path + ".tmp", bytes);
+            File.Move(path + ".tmp", path, overwrite: true);
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
+    }
+
+    internal void DeleteHistoryEntries(IEnumerable<WebPairingAttempt> reviewed)
+    {
+        var folder = HistoryDirectory();
+        foreach (var item in reviewed) File.Delete(HistoryPath(folder, item.Request));
+    }
+
+    private sealed record SignInBatch(bool Available, WebPairingStatus[] Events);
+
+    internal async Task<bool> ImportSignInsAsync(CancellationToken token)
+    {
+        var profile = ReadyProfile();
+        var folder = HistoryDirectory();
+        var site = new Uri(profile.WebOrigin).Authority;
+        string? previous = null;
+        while (true)
+        {
+            using var request = Authorized(profile, HttpMethod.Get, "/api/sign-in-history?workspaceId=" + profile.WorkspaceId);
+            using var response = await http.SendAsync(request, token);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return false;
+            response.EnsureSuccessStatusCode();
+            var batch = await response.Content.ReadFromJsonAsync<SignInBatch>(cancellationToken: token);
+            if (batch is not { Events.Length: <= 100 }) throw new InvalidDataException("Invalid sign-in history.");
+            if (!batch.Available) return false;
+            if (batch.Events.Length == 0) return true;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            await Task.Run(() =>
+            {
+                foreach (var item in batch.Events)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (item is not { State: "failed" or "signedin" or "blocked", Username.Length: >= 3 and <= 64 } ||
+                        !item.Username.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') ||
+                        !ValidBrowser(item) || !ids.Add(item.RequestId!) || item.RequestId == previous)
+                        throw new InvalidDataException("Invalid sign-in event.");
+                    var outcome = item.State switch { "signedin" => "Paired", "blocked" => "Blocked", _ => "Failed" };
+                    SaveAttempt(folder, new(site, "", default, item, outcome, item.RequestedAt!.Value,
+                        item.State == "signedin" ? item.RequestId : null));
+                }
+            }, token);
+            // Confirmation only follows a successful local write. Replaying the same event
+            // after a lost response overwrites that event, never a different request.
+            using var ack = Authorized(profile, HttpMethod.Post, "/api/sign-in-history/received");
+            ack.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, ids });
+            using var received = await http.SendAsync(ack, token);
+            received.EnsureSuccessStatusCode();
+            if (batch.Events.Length < 100) return true;
+            previous = batch.Events[0].RequestId;
+        }
+    }
+
+    internal IEnumerable<WebPairingAttempt> PairingHistory()
+    {
+        var folder = HistoryDirectory();
+        if (!Directory.Exists(folder)) yield break;
+        foreach (var path in Directory.EnumerateFiles(folder, "*.dpapi").OrderDescending(StringComparer.Ordinal))
+        {
+            WebPairingAttempt? item;
+            try
+            {
+                var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
+                try { item = JsonSerializer.Deserialize<WebPairingAttempt>(plain, Json); }
+                finally { CryptographicOperations.ZeroMemory(plain); }
+            }
+            catch (Exception error) when (error is CryptographicException or JsonException or FileNotFoundException) { continue; }
+            if (item is { Code.Length: 10 or 0, Request.RequestId: not null, Request.RequestedAt: not null } &&
+                ValidId(item.Request.RequestId) && item.Request.Requests is null &&
+                string.Equals(path, HistoryPath(folder, item.Request), StringComparison.OrdinalIgnoreCase)) yield return item;
+        }
+    }
+
     internal async Task<WebPairingCode> CreatePairingCodeAsync(CancellationToken token)
     {
         const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -112,7 +266,7 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
             request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, proof, box = Seal(key, plain), desktopApproval = true });
             var issued = await SendForIdentityAsync(request, token);
             return new(issued.Id, code, new Uri(profile.WebOrigin), issued.ExpiresAt ??
-                throw new InvalidDataException("The web service did not return a pairing expiry."), proof);
+                throw new InvalidDataException("The web service did not return a pairing expiry."), Base64Url(key));
         }
         finally { CryptographicOperations.ZeroMemory(key); CryptographicOperations.ZeroMemory(plain); CryptographicOperations.ZeroMemory(vaultKey); }
     }
@@ -120,10 +274,24 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
     internal async Task CancelPairingAsync(WebPairingCode pairing, CancellationToken token)
     {
         var profile = ReadyProfile();
-        using var request = new HttpRequestMessage(HttpMethod.Delete, profile.ApiOrigin + "/api/pairings/" + pairing.Id + "?workspaceId=" + profile.WorkspaceId);
-        request.Headers.Authorization = new("Bearer", pairing.DiscardProof);
+        using var request = Authorized(profile, HttpMethod.Delete, "/api/pairings/" + pairing.Id + "?workspaceId=" + profile.WorkspaceId);
         using var response = await http.SendAsync(request, token);
         response.EnsureSuccessStatusCode();
+    }
+
+    internal async Task<WebPairingStatus> ClosePairingAsync(WebPairingCode pairing, CancellationToken token)
+    {
+        var profile = ReadyProfile();
+        using var request = Authorized(profile, HttpMethod.Post, "/api/pairings/" + pairing.Id + "/close");
+        request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId });
+        using var response = await http.SendAsync(request, token);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            await CancelPairingAsync(pairing, token);
+            return new("inactive");
+        }
+        response.EnsureSuccessStatusCode();
+        return await ReadPairingStatus(response, token);
     }
 
     internal async Task<WebPairingStatus> PairingStatusAsync(WebPairingCode pairing, CancellationToken token)
@@ -132,12 +300,30 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         using var request = Authorized(profile, HttpMethod.Get, "/api/pairings/" + pairing.Id + "/status?workspaceId=" + profile.WorkspaceId);
         using var response = await http.SendAsync(request, token);
         response.EnsureSuccessStatusCode();
+        return await ReadPairingStatus(response, token);
+    }
+
+    private static bool ValidBrowser(WebPairingStatus? item) =>
+        item is { RequestId: { } id, RequestedAt: not null, Requests: null, WinnerId: null } &&
+            ValidId(id) && new[] { item.Device, item.System, item.Browser, item.Ip }.All(
+                s => !string.IsNullOrWhiteSpace(s) && s.Length <= 64) &&
+            new[] { item.Device, item.System, item.Browser, item.Ip, item.DeviceName, item.Model, item.Language, item.TimeZone }.All(
+                s => s is null || s.Length <= 80 && !s.Any(c => char.IsControl(c) ||
+                    char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format));
+
+    private static async Task<WebPairingStatus> ReadPairingStatus(HttpResponseMessage response, CancellationToken token)
+    {
         var status = await response.Content.ReadFromJsonAsync<WebPairingStatus>(cancellationToken: token);
-        if (status is { State: "requested", RequestId: { } id, RequestedAt: not null } && ValidId(id) &&
-            new[] { status.Device, status.System, status.Browser, status.Ip }.All(
-                s => !string.IsNullOrWhiteSpace(s) && s.Length <= 64 && !s.Any(char.IsControl))) return status;
-        return status is { State: "waiting" or "paired" or "declined" or "approved" or "inactive" }
-            ? status : throw new InvalidDataException("Unrecognized pairing status. Check your CloudInlet Web version.");
+        static bool ValidRequest(WebPairingStatus? item) =>
+            item is { State: "requested" or "withdrawn", Method: null or "code" or "qr", Username: null } && ValidBrowser(item);
+        if (status is not { State: "requested" or "withdrawn" or "waiting" or "paired" or "declined" or "approved" or "inactive" })
+            throw new InvalidDataException("Unrecognized pairing status. Check your CloudInlet Web version.");
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (status.Candidates.Any(item => !ValidRequest(item) || !ids.Add(item.RequestId!)) ||
+            status.WinnerId is { } winner && (!ValidId(winner) || ids.Count > 0 && !ids.Contains(winner)) ||
+            status.State == "requested" && (status.WinnerId is not null || !status.Candidates.Any(item => item.State == "requested")))
+            throw new InvalidDataException("Invalid browser request. Start pairing again.");
+        return status;
     }
 
     internal async Task DecidePairingAsync(WebPairingCode pairing, string requestId, bool approve, CancellationToken token)
@@ -238,6 +424,8 @@ internal sealed partial class WebWorkspace(string directory, HttpClient http)
         }
         using var response = await http.SendAsync(request, token);
         if (response.StatusCode == System.Net.HttpStatusCode.Conflict) throw new InvalidOperationException("This username is already registered.");
+        if (password is not null && response.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
+            throw new InvalidOperationException("Password sign-in is unavailable. Check the web service and its CLOUDINLET_CONNECTOR_KEY setting.");
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Access mode update returned HTTP {(int)response.StatusCode}.");
         if (!profile.SetupComplete)
         {

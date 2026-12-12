@@ -82,22 +82,15 @@ public sealed partial class ApprovalWindow : Window
     }
 
     private static async Task<bool> AskAsync(string purpose, string theme, string title, string explanation,
-        string accept, string cancel, IReadOnlyList<string>? details = null, CancellationToken ct = default)
+        string accept, string cancel, IReadOnlyList<string>? details = null)
     {
         if (Open.TryGetValue(purpose, out var current)) { current.Activate(); return false; }
-        ct.ThrowIfCancellationRequested();
         var prompt = new ApprovalWindow(theme, title, explanation, accept, cancel, details);
         Open.Add(purpose, prompt);
         try
         {
-            using var registration = ct.Register(() => prompt.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!prompt._answer.Task.IsCompleted) prompt.Close();
-            }));
             prompt.Activate();
-            var confirmed = await prompt._answer.Task;
-            ct.ThrowIfCancellationRequested();
-            return confirmed;
+            return await prompt._answer.Task;
         }
         finally { Open.Remove(purpose); }
     }
@@ -110,13 +103,11 @@ public sealed partial class ApprovalWindow : Window
 
     internal static async Task ValidateAsync(Window shell, string output, string theme)
     {
-        foreach (var kind in new[] { "quit", "review", "pair" })
+        foreach (var kind in new[] { "quit", "review" })
         {
             var task = kind switch
             {
                 "quit" => QuitAsync(theme),
-                "pair" => PairAsync(theme, ["Browser · Chrome 136", "Device · Phone · Android",
-                    "IP address · 192.0.2.1", "Website · cloudinlet.example", "Requested · 6:43 PM"], default),
                 _ => AskAsync("review", theme, "Review sync changes",
                     "Check all the paths below. Applying these changes can replace or remove files. Other files can continue syncing while you decide.",
                     "Apply 2 changes", "Decide later", ["Documents", "Project/Report.pdf", "Project/Notes.txt"])
@@ -146,10 +137,6 @@ public sealed partial class ApprovalWindow : Window
 
     internal static Task<bool> QuitAsync(string theme) => AskAsync("quit", theme, "Quit CloudInlet?",
         "Backups and transfers will stop until you open CloudInlet again.", "Quit CloudInlet", "Keep running");
-
-    internal static Task<bool> PairAsync(string theme, IReadOnlyList<string> details, CancellationToken ct) =>
-        AskAsync("pair", theme, "Pair this browser?", "Did you just enter your code or scan the QR in the browser below? Pairing gives it access to your workspace.",
-            "Confirm pairing", "Cancel", details, ct);
 
     internal static async Task ReviewAsync(ClientController controller, Guid? action = null)
     {

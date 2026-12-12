@@ -87,6 +87,94 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task SignInHistoryImportsOnceAndSeparatesDeletionFromDeviceRevocation()
+    {
+        using var fixture = new WorkspaceFixture();
+        var profile = await fixture.Enroll();
+        var now = DateTimeOffset.Now;
+        var signedIn = new WebPairingStatus("signedin", PairId, "Phone", "Android 15", "Chrome 136",
+            "192.0.2.1", now, "Chrome on Pixel 8", "Pixel 8", "en-BD", "Asia/Dhaka", Username: "reader_name");
+        var failed = signedIn with { State = "failed", RequestId = ConnectionId, RequestedAt = now.AddDays(-1) };
+        var blocked = signedIn with { State = "blocked", RequestId = WorkspaceId, RequestedAt = now.AddDays(-2) };
+        fixture.SignIns = [signedIn, failed, blocked];
+        fixture.LosePathOnce = "/api/sign-in-history/received";
+        await Assert.ThrowsExceptionAsync<HttpRequestException>(() => fixture.Store.ImportSignInsAsync(default));
+        Assert.AreEqual(3, fixture.Store.PairingHistory().Count());
+        Assert.IsTrue(await fixture.Store.ImportSignInsAsync(default));
+        var ack = fixture.Calls.Last();
+        Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), ack.Bearer);
+        Assert.IsTrue(ack.Body.Contains(PairId) && !ack.Body.Contains("reader_name"));
+        var history = fixture.Store.PairingHistory().ToArray();
+        Assert.AreEqual(3, history.Length);
+        Assert.AreEqual("Password matched", history[0].PasswordResult);
+        Assert.AreEqual("Password did not match", history[1].PasswordResult);
+        Assert.AreEqual("Password matched", history[2].PasswordResult);
+        Assert.AreEqual("Blocked", history[2].Result);
+        Assert.IsTrue(history.All(h => h.DisplayCode == ""));
+        var trusted = new Dictionary<string, WebDevice> { [PairId] = new(PairId, "Browser", default, default, default) };
+        var access = PairingHistoryEntry.Resolve(history[0], trusted);
+        Assert.IsTrue(access.CanRevoke);
+        Assert.IsTrue(access.Matches("reader_NAME 192.0.2 Pixel Dhaka", "Approved", "Phone", now, now, "Password"));
+        Assert.IsFalse(access.Matches("", "Approved", "Phone", null, now.AddDays(-1)));
+        Assert.IsFalse(access.Matches("", "All results", "Computer", null, null));
+        Assert.IsFalse(access.Matches("", "All results", "Phone", null, null, "QR code"));
+        Assert.IsFalse(PairingHistoryEntry.Resolve(history[1], trusted).CanRevoke);
+        Assert.IsFalse(PairingHistoryEntry.Resolve(history[2], trusted).CanRevoke);
+        Assert.IsFalse(PairingHistoryEntry.Resolve(history[0], null).CanRevoke);
+        trusted[PairId] = trusted[PairId] with { Revoked = JsonSerializer.SerializeToElement(1) };
+        var revoked = PairingHistoryEntry.Resolve(history[0], trusted);
+        Assert.IsFalse(revoked.CanRevoke);
+        Assert.IsTrue(revoked.Matches("revoked", "Approved", "All devices", null, null));
+        Assert.IsTrue(revoked.Matches("", "Revoked", "All devices", null, null));
+        var disk = Directory.EnumerateFiles(fixture.DirectoryPath, "*.dpapi", SearchOption.AllDirectories);
+        foreach (var path in disk) Assert.IsFalse(Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains("reader_name"));
+        var calls = fixture.Calls.Count;
+        fixture.Store.DeleteHistoryEntries([history[0]]);
+        Assert.AreEqual(2, fixture.Store.PairingHistory().Count());
+        fixture.Store.DeleteHistoryEntries(history);
+        Assert.IsFalse(fixture.Store.PairingHistory().Any());
+        Assert.AreEqual(calls, fixture.Calls.Count);
+        Assert.ThrowsException<InvalidDataException>(() => fixture.Store.DeleteHistoryEntries(
+            [history[0] with { Request = signedIn with { RequestId = ".." } }]));
+        await fixture.Store.RevokeDeviceAsync(access.Attempt.DeviceId!, default);
+        Assert.AreEqual("/api/devices/" + PairId, fixture.Calls.Last().Path);
+        Assert.AreEqual("DELETE", fixture.Calls.Last().Method);
+        fixture.SignIns = [signedIn with { Username = "invalid\nuser" }];
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() => fixture.Store.ImportSignInsAsync(default));
+        Assert.AreEqual("/api/sign-in-history", fixture.Calls.Last().Path);
+    }
+
+    [TestMethod]
+    public async Task BrowserRequestsAreValidatedSeparatelyAndKeepIndependentHistoryForOneCode()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        var challenge = await fixture.Store.CreatePairingCodeAsync(default);
+        var first = new WebPairingStatus("requested", ConnectionId, "Phone", "Android", "Chrome", "192.0.2.1", DateTimeOffset.UtcNow);
+        var other = first with { RequestId = PairId, Device = "Tablet", Ip = "192.0.2.2" };
+        foreach (var invalid in new[] { first, other with { Device = null }, other with { Browser = "Invalid\nBrowser" },
+            other with { Requests = [first] }, other with { RequestId = ".." } })
+        {
+            fixture.PairingState = new { state = "requested", requests = new[] { first, invalid } };
+            await Assert.ThrowsExceptionAsync<InvalidDataException>(() => fixture.Store.PairingStatusAsync(challenge, default));
+        }
+        fixture.PairingState = new { state = "requested", requests = new[] { first, other } };
+        var pending = await fixture.Store.PairingStatusAsync(challenge, default);
+        CollectionAssert.AreEqual(new[] { first, other }, pending.Candidates);
+        foreach (var item in pending.Candidates) fixture.Store.RecordPairing(challenge, item, "Requested");
+        fixture.PairingState = new { state = "paired", winnerId = PairId, requests = new[] { first, other } };
+        var status = await fixture.Store.PairingStatusAsync(challenge, default);
+        foreach (var item in status.Candidates)
+            fixture.Store.RecordPairing(challenge, item, item.RequestId == status.WinnerId ? "Paired" : "Declined");
+        var history = fixture.Store.PairingHistory().ToDictionary(h => h.Request.RequestId!);
+        Assert.AreEqual(2, history.Count);
+        Assert.AreEqual("Paired", history[PairId].Result);
+        Assert.AreEqual("Declined", history[ConnectionId].Result);
+        Assert.AreEqual(history[ConnectionId].DisplayCode, history[PairId].DisplayCode);
+        Assert.IsTrue(history.Values.All(h => h.Request.Requests is null));
+    }
+
+    [TestMethod]
     public async Task PairingAndPasswordWrapOnlyTheLibraryKey()
     {
         using var fixture = new WorkspaceFixture();
@@ -97,9 +185,10 @@ public sealed class WebWorkspaceTests
         Assert.AreEqual(10, code.Length);
         Assert.IsTrue(code.Any(char.IsLetter) && code.Any(char.IsDigit));
         Assert.AreEqual(WebOrigin + "/", challenge.Website.AbsoluteUri);
-        Assert.AreEqual("CLOUDINLET PAIR 1 " + code, challenge.QrPayload);
+        Assert.IsFalse(challenge.QrPayload.Contains(code, StringComparison.Ordinal));
         Assert.IsTrue(challenge.ExpiresAt > DateTimeOffset.UtcNow);
         var pairKey = Rfc2898DeriveBytes.Pbkdf2(code, Encoding.UTF8.GetBytes("CloudInlet pairing code v1\n" + WebOrigin), 600_000, HashAlgorithmName.SHA256, 32);
+        Assert.AreEqual(WebOrigin + "/#ci-pair=" + B64(pairKey), challenge.QrPayload);
         var pair = fixture.Calls.Last();
         Assert.AreEqual("/api/pairings", pair.Path);
         Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), pair.Bearer);
@@ -113,11 +202,25 @@ public sealed class WebWorkspaceTests
         fixture.PairingState = new { state = "requested", requestId = ConnectionId };
         await Assert.ThrowsExceptionAsync<InvalidDataException>(() => fixture.Store.PairingStatusAsync(challenge, default));
         fixture.PairingState = new { state = "requested", requestId = ConnectionId, device = "Phone",
-            system = "Android", browser = "Chrome 136", ip = "192.0.2.1", requestedAt = DateTimeOffset.UtcNow };
+            system = "Android 15", browser = "Chrome 136", ip = "192.0.2.1", requestedAt = DateTimeOffset.UtcNow,
+            deviceName = "Chrome on Pixel 8", model = "Pixel 8", language = "en-BD", timeZone = "Asia/Dhaka" };
         var request = await fixture.Store.PairingStatusAsync(challenge, default);
         Assert.AreEqual("Phone", request.Device);
         Assert.AreEqual("Chrome 136", request.Browser);
         Assert.AreEqual("192.0.2.1", request.Ip);
+        Assert.AreEqual("Chrome on Pixel 8", request.DeviceName);
+        Assert.AreEqual("Pixel 8", request.Model);
+        Assert.AreEqual("Asia/Dhaka", request.TimeZone);
+        fixture.Store.RecordPairing(challenge, request, "Requested");
+        Assert.AreEqual("Hidden until expiry", fixture.Store.PairingHistory().Single().DisplayCode);
+        fixture.Store.RecordPairing(challenge, request, "Paired");
+        var history = new WebWorkspace(fixture.DirectoryPath, fixture.Client).PairingHistory().Single();
+        Assert.AreEqual("Paired", history.Result);
+        Assert.AreEqual(code.Insert(5, " "), history.DisplayCode);
+        Assert.AreEqual(request, history.Request);
+        var audit = Directory.GetFiles(fixture.DirectoryPath, "*.dpapi", SearchOption.AllDirectories).Single(p => p.Contains("pairing-history"));
+        var raw = Encoding.UTF8.GetString(File.ReadAllBytes(audit));
+        Assert.IsFalse(raw.Contains(code) || raw.Contains("Pixel 8"));
         await fixture.Store.DecidePairingAsync(challenge, request.RequestId!, true, default);
         var decision = fixture.Calls.Last();
         Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), decision.Bearer);
@@ -125,9 +228,15 @@ public sealed class WebWorkspaceTests
         Assert.IsFalse(decision.Body.Contains(code, StringComparison.Ordinal));
         await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => fixture.Store.DecidePairingAsync(
             challenge with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1) }, ConnectionId, true, default));
+        fixture.PairingState = request with { State = "withdrawn" };
+        var withdrawn = await fixture.Store.ClosePairingAsync(challenge, default);
+        Assert.AreEqual("withdrawn", withdrawn.State);
+        Assert.AreEqual("Pixel 8", withdrawn.Model);
+        Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), fixture.Calls.Last().Bearer);
+        Assert.IsFalse(fixture.Calls.Last().Body.Contains(code, StringComparison.Ordinal));
         await fixture.Store.CancelPairingAsync(challenge, default);
         Assert.AreEqual("DELETE", fixture.Calls.Last().Method);
-        Assert.AreEqual(Read(pair.Body, "proof"), fixture.Calls.Last().Bearer);
+        Assert.AreEqual(WebWorkspace.Proof(profile.OwnerKey), fixture.Calls.Last().Bearer);
         Assert.AreNotEqual(code, (await fixture.Store.CreatePairingCodeAsync(default)).Code);
 
         const string password = "12345678";
@@ -240,6 +349,7 @@ public sealed class WebWorkspaceTests
         public readonly HttpClient Client;
         public readonly WebWorkspace Store;
         public string? LosePathOnce;
+        public WebPairingStatus[] SignIns = [];
         public object PairingState = new { state = "waiting" };
         private string _mode = "pairing";
         public WorkspaceFixture()
@@ -259,10 +369,14 @@ public sealed class WebWorkspaceTests
             if (path == "/api/access-mode" && request.Method == HttpMethod.Put) _mode = "pairing";
             object response = path switch
             {
+                "/api/sign-in-history" => new { available = true, events = SignIns },
+                "/api/sign-in-history/received" => new { received = true },
+                "/api/devices/" + PairId => new { revoked = true },
                 "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
                 "/api/pairings/" + PairId + "/status" => PairingState,
+                "/api/pairings/" + PairId + "/close" => PairingState,
                 "/api/pairings/" + PairId + "/decision" => new { state = "approved" },
                 "/api/pairings/" + PairId => new { discarded = true },
                 "/api/account" or "/api/access-mode" => new { mode = _mode, username = _mode == "password" ? "reader_1" : null },

@@ -235,6 +235,7 @@ internal sealed partial class WebWorkspaceView : UserControl, IDisposable
 
         var access = Section("Browser access");
         Card("desktop", "Manage devices", "View and remove trusted browsers.", Devices, access);
+        Card("history", "Pairing history", "Search pairing requests and password sign-ins, or revoke browser access.", ShowPairingHistory, access);
         Card("shield", "Sign-in methods", _access.Mode switch { "both" => "Pairing and password", "password" => "Username and password", _ => "Browser pairing" }, () =>
         {
             PushPage("Sign-in methods");

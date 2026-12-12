@@ -1295,6 +1295,10 @@
                                                             <ToggleSwitch x:Name="NotificationUpdatesSwitch" Style="{StaticResource CloudInletToggleStyle}" AutomationProperties.Name="Notify about app updates" Toggled="NotificationPreference_Toggled" />
                                                         </settings:SettingsCard>
                                                     </Grid>
+                                                    <settings:SettingsCard Header="Browser pairing" Description="A browser asks to join your CloudInlet Web workspace.">
+                                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=desktop, Size=24}" Width="24" Height="24" Tag="desktop" /></settings:SettingsCard.HeaderIcon>
+                                                        <ToggleSwitch x:Name="NotificationPairingSwitch" Style="{StaticResource CloudInletToggleStyle}" AutomationProperties.Name="Notify about browser pairing requests" Toggled="NotificationPreference_Toggled" />
+                                                    </settings:SettingsCard>
                                                 </StackPanel>
                                                 <StackPanel Spacing="12">
                                                     <TextBlock Text="Sound" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />

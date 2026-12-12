@@ -18,6 +18,7 @@ public sealed class NotificationPreferenceTests
         Assert.IsTrue(settings.Notifications.BackupProblems);
         Assert.IsTrue(settings.Notifications.FolderChanges);
         Assert.IsTrue(settings.Notifications.Updates);
+        Assert.IsTrue(settings.Notifications.BrowserPairing);
         Assert.IsFalse(settings.Notifications.SyncCompleted);
         Assert.IsFalse(settings.Notifications.Sound);
     }
@@ -31,7 +32,7 @@ public sealed class NotificationPreferenceTests
             var storage = new ClientStorage(directory);
             var initial = new AppSettings { StartAtSignIn = false, Theme = "Dark", RootPath = Path.Combine(directory, "Root"), UploadConcurrency = 3 };
             storage.SaveSettings(initial);
-            var preferences = new NotificationPreferences { Enabled = false, Updates = false, Sound = true };
+            var preferences = new NotificationPreferences { Enabled = false, Updates = false, Sound = true, BrowserPairing = false };
             await using var controller = new ClientController(storage, manageStartup: false);
             await controller.UpdatePreferencesAsync(new() { Notifications = preferences });
             var actual = storage.LoadSettings();

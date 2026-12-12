@@ -2,7 +2,7 @@ using CloudInlet.Core.Updates;
 
 namespace CloudInlet.Core.Notifications;
 
-public enum NotificationAction { ViewActivity, ManageBackup, OpenFolder, RetrySync, ViewUpdates, DownloadUpdate, InstallUpdate }
+public enum NotificationAction { ViewActivity, ManageBackup, OpenFolder, RetrySync, ViewUpdates, DownloadUpdate, InstallUpdate, ViewPairing }
 public sealed record NotificationCommand(NotificationAction Action, string? Version = null);
 
 /// <summary>Notification arguments carry a fixed command and, for update actions, a stable version. Never a path or URI.</summary>
@@ -13,6 +13,7 @@ public static class NotificationCommandCodec
     {
         var action = command.Action switch
         {
+            NotificationAction.ViewPairing => "pairing",
             NotificationAction.ViewActivity => "activity", NotificationAction.ManageBackup => "backup",
             NotificationAction.OpenFolder => "folder", NotificationAction.RetrySync => "retry",
             NotificationAction.ViewUpdates => "updates", NotificationAction.DownloadUpdate => "download",
@@ -31,6 +32,7 @@ public static class NotificationCommandCodec
         var parts = argument[5..].Split(':');
         var action = parts[0] switch
         {
+            "pairing" => NotificationAction.ViewPairing,
             "activity" => NotificationAction.ViewActivity, "backup" => NotificationAction.ManageBackup,
             "folder" => NotificationAction.OpenFolder, "retry" => NotificationAction.RetrySync,
             "updates" => NotificationAction.ViewUpdates, "download" => NotificationAction.DownloadUpdate,

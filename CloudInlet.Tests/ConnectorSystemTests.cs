@@ -74,7 +74,9 @@ public sealed class ConnectorSystemTests
                 var plan=first.ConnectorRoots.Single();
                 registration=CloudInlet.Windows.CloudFiles.WindowsPlaceholderService.GetRegistrationId("connector-sync-v1|"+plan.Id,true);
                 await first.SyncNowAsync();
-                Assert.AreEqual(ClientState.UpToDate,first.Snapshot.State,first.Snapshot.Message);
+                Assert.AreEqual(ClientState.UpToDate, first.Snapshot.State, first.Snapshot.Message +
+                    Environment.NewLine + string.Join(Environment.NewLine, first.Activity.Select(evt =>
+                        $"{evt.Kind} {evt.Path} {evt.Message}")));
             }
             await File.WriteAllTextAsync(name,"edited while closed",timeout.Token);
             await using(var reopened=new ClientController(state,manageStartup:false,connectors:manager))

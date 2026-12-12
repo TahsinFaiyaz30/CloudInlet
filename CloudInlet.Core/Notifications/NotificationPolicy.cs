@@ -5,6 +5,11 @@ namespace CloudInlet.Core.Notifications;
 /// <summary>Coalesces new events into private summaries and suppresses polling/history replay.</summary>
 public sealed class NotificationPolicy
 {
+    public const string PairingGroup = "web-pairing";
+    public static NotificationBatch Pairing(bool requested) => requested
+        ? new([new(PairingGroup, "request", "Browser pairing requested",
+            "Review the request in CloudInlet on this PC.", new(NotificationAction.ViewPairing), [])], [])
+        : new([], [PairingGroup]);
     public const string ProblemsGroup = "backup-problems";
     public const string FoldersGroup = "folder-changes";
     public const string SyncGroup = "sync-complete";

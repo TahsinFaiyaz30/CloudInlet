@@ -40,6 +40,7 @@ public sealed partial class MainWindow
         NotificationFoldersSwitch.IsOn = value.FolderChanges;
         NotificationSyncSwitch.IsOn = value.SyncCompleted;
         NotificationUpdatesSwitch.IsOn = value.Updates;
+        NotificationPairingSwitch.IsOn = value.BrowserPairing;
         NotificationSoundSwitch.IsOn = value.Sound;
         NotificationChoices.IsEnabled = value.Enabled;
     }
@@ -55,6 +56,7 @@ public sealed partial class MainWindow
             ToggleSwitch toggle when ReferenceEquals(toggle, NotificationFoldersSwitch) => previous with { FolderChanges = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, NotificationSyncSwitch) => previous with { SyncCompleted = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, NotificationUpdatesSwitch) => previous with { Updates = toggle.IsOn },
+            ToggleSwitch toggle when ReferenceEquals(toggle, NotificationPairingSwitch) => previous with { BrowserPairing = toggle.IsOn },
             ToggleSwitch toggle when ReferenceEquals(toggle, NotificationSoundSwitch) => previous with { Sound = toggle.IsOn },
             _ => previous
         };

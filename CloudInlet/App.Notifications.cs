@@ -24,6 +24,12 @@ public partial class App
     private DateTimeOffset _lastNotificationCommandUtc;
     private readonly object _notificationActivationGate = new();
 
+    internal void PairingNotification(bool requested)
+    {
+        if (!_isUiSmoke && !_isUiLive && !_exiting && _notifications is { } notifications)
+            _ = notifications.PublishAsync(NotificationPolicy.Pairing(requested));
+    }
+
     private void RegisterNotifications()
     {
         try
@@ -72,6 +78,7 @@ public partial class App
         {
             switch (command.Action)
             {
+                case NotificationAction.ViewPairing: MainWindow.ShowWindow(); break;
                 case NotificationAction.ViewActivity: MainWindow.ShowActivity(); MainWindow.ShowWindow(); break;
                 case NotificationAction.ManageBackup: MainWindow.ShowBackupSettings(); break;
                 case NotificationAction.OpenFolder:
