@@ -31,6 +31,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     private int _folderRemovedDuringScan;
     private Task? _background;
+    private bool _refreshTrash = true;
     private AppSettings _settings;
     private volatile bool _paused;
     private DateTimeOffset _nextStagingCleanup;
@@ -419,6 +420,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     ReleaseCloudBatch();
                 }
                 if (completed is not null) SetStatus(completed);
+                // Refresh once per batch. Ordinary file edits do not enumerate Trash.
+                if (_refreshTrash || !incremental || batch is not null)
+                    await RefreshTrashAsync(settings, cycle.Token);
                 if (!incremental)
                     _quietPolls = !reconcile ? Math.Min(5, _quietPolls + 1) : 0;
                 if (_feedHealthy) _nextRemoteCheck = _lastAudit.AddHours(6);
@@ -1131,12 +1135,37 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private static bool IsUnavailableScanError(Exception error) => error is IOException or UnauthorizedAccessException or
         System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
 
-    private Task DeleteReviewedAsync(AppSettings settings, CloudObject file, CancellationToken ct) =>
-        settings.PermanentlyDeleteCloudHistory ? _cloud.DeleteHistoryReviewedAsync(settings.BucketId, file, ct) :
-            _cloud.HideReviewedAsync(settings.BucketId, file, ct);
+    private async Task DeleteReviewedAsync(AppSettings settings, CloudObject file, CancellationToken ct)
+    {
+        if (settings.PermanentlyDeleteCloudHistory)
+            await _cloud.DeleteHistoryReviewedAsync(settings.BucketId, file, ct);
+        else
+        {
+            await _cloud.HideReviewedAsync(settings.BucketId, file, ct);
+            _refreshTrash = true;
+        }
+    }
+
+    private async Task RefreshTrashAsync(AppSettings settings, CancellationToken ct)
+    {
+        _refreshTrash = false;
+        if (_placeholders is not ICloudTrashView view) return;
+        try
+        {
+            var items = _cloud.ListTrashAsync(settings.BucketId, settings.Prefix, ct);
+            if (items is not null) await view.RefreshTrashAsync(items, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { _refreshTrash = true; throw; }
+        catch (Exception error)
+        {
+            // A failed projection cannot invalidate the live sync checkpoint.
+            _refreshTrash = true;
+            System.Diagnostics.Trace.TraceWarning("Cloud Trash refresh will retry (0x{0:X8}).", error.HResult);
+        }
+    }
 
     private static string DeletionDetail(AppSettings settings) => settings.PermanentlyDeleteCloudHistory ?
-        "Permanently deleted the reviewed cloud versions." : "Removed from cloud files. Previous versions are available in storage history.";
+        "Permanently deleted the reviewed cloud versions." : "Removed from cloud files. Check cloud Trash or version history to recover this item.";
 
     private Task<CloudObject?> FindCurrentAsync(string bucketId, string key, CancellationToken ct) =>
         _cloud.GetCurrentObjectAsync(bucketId, key, ct);

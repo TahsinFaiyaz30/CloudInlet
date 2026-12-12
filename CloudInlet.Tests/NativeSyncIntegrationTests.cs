@@ -14,6 +14,36 @@ namespace CloudInlet.Tests;
 public sealed class NativeSyncIntegrationTests
 {
     [TestMethod]
+    [Timeout(60000)]
+    public async Task NativeTrashListsWithoutHydrationAndDoesNotRemoveUnrelatedFiles()
+    {
+        await using var h = await Harness.CreateAsync();
+        var file = h.Cloud.Seed(".cloudinlet/trash/v1/receipt", "deleted document");
+        async IAsyncEnumerable<(string, CloudObject)> Items(bool include, bool fail = false)
+        {
+            await Task.Yield();
+            if (include) yield return ("Documents/note.txt", file);
+            if (fail) throw new IOException("partial listing");
+        }
+        var root = h.Path(".cloudinlet");
+        var path = Path.Combine(root, "Documents", "note.txt");
+        await h.Placeholders.RefreshTrashAsync(Items(true), default);
+        Assert.IsTrue(File.ReadAllText(Path.Combine(root, "desktop.ini")).Contains("IconResource="));
+        Assert.IsTrue(h.Placeholders.IsPlaceholder(path));
+        Assert.IsFalse(h.Placeholders.IsHydrated(path));
+        await h.Placeholders.RefreshTrashAsync(Items(true), default);
+        Assert.IsFalse(h.Placeholders.IsHydrated(path));
+        await Assert.ThrowsExceptionAsync<IOException>(() => h.Placeholders.RefreshTrashAsync(Items(false, true), default));
+        Assert.IsTrue(File.Exists(path));
+        Assert.AreEqual("deleted document", await File.ReadAllTextAsync(path));
+        var extra = Path.Combine(root, "personal.txt");
+        await File.WriteAllTextAsync(extra, "keep");
+        await h.Placeholders.RefreshTrashAsync(Items(false), default);
+        Assert.IsFalse(File.Exists(path));
+        Assert.AreEqual("keep", await File.ReadAllTextAsync(extra));
+    }
+
+    [TestMethod]
     [Timeout(120_000)]
     public async Task SameMetadataSaveAfterUploadCannotBeMarkedCleanOrEvicted()
     {
@@ -171,6 +201,8 @@ public sealed class NativeSyncIntegrationTests
             await Placeholders.DisposeAsync();
             if (!Unregistered && Placeholders.RegistrationId is { } registration) StorageProviderSyncRootManager.Unregister(registration);
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            var trash = Path(".cloudinlet");
+            if (Directory.Exists(trash)) File.SetAttributes(trash, File.GetAttributes(trash) & ~FileAttributes.ReadOnly);
             Directory.Delete(_directory, true);
         }
     }

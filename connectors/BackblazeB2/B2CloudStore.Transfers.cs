@@ -150,7 +150,7 @@ public sealed partial class B2CloudStore
             return;
         }
         // Removing only the head upload would make the preceding upload visible again.
-        await HideReviewedAsync(bucketId, expected, token).ConfigureAwait(false);
+        await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
         await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
     }
 

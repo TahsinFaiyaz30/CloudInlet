@@ -197,6 +197,7 @@ public sealed partial class B2CloudStore : ICloudStore
                 var file = ParseObject(item);
                 if (file.FileId.Length == 0 || file.Key.Length == 0 || !file.Key.StartsWith(prefix, StringComparison.Ordinal))
                     throw new InvalidDataException("Backblaze returned a file outside the requested prefix or without its identity.");
+                if (_syncTrash is { } sync && file.Key.StartsWith(sync.Trash, StringComparison.Ordinal)) continue;
                 if (!names.Add(file.Key))
                     throw new InvalidDataException("Backblaze returned a duplicate name in the current-file listing.");
                 page.Add(file);
@@ -461,6 +462,16 @@ public sealed partial class B2CloudStore : ICloudStore
 
     public async Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
     {
+        if (_syncTrash is { } sync)
+        {
+            await MoveToTrashAsync(sync, bucketId, expected, token).ConfigureAwait(false);
+            return;
+        }
+        await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
+    }
+
+    private async Task HideCurrentAsync(string bucketId, CloudObject expected, CancellationToken token, bool verifyPrevious = false)
+    {
         var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
         if (current is null) return;
         if (current.FileId != expected.FileId) throw new IOException("The B2 version changed before deletion. Review it again.");
@@ -485,6 +496,24 @@ public sealed partial class B2CloudStore : ICloudStore
                 RequiredString(reply.RootElement, "action") != "hide" || RequiredString(reply.RootElement, "bucketId") != bucketId ||
                 string.IsNullOrEmpty(RequiredString(reply.RootElement, "fileId")))
                 throw new InvalidDataException("Backblaze did not confirm hiding the reviewed name.");
+            if (verifyPrevious)
+            {
+                var marker = RequiredString(reply.RootElement, "fileId");
+                using var versions = await ApiAsync("b2_list_file_versions", new
+                {
+                    bucketId, prefix = expected.Key, startFileName = expected.Key, startFileId = marker, maxFileCount = 2
+                }, token).ConfigureAwait(false);
+                var files = versions.RootElement.GetProperty("files");
+                if (files.GetArrayLength() != 2 || RequiredString(files[0], "fileId") != marker ||
+                    RequiredString(files[1], "fileId") != expected.FileId || RequiredString(files[1], "fileName") != expected.Key)
+                {
+                    // A concurrent writer can win between the last check and b2_hide_file.
+                    // Undo only this request's marker. Never delete the intervening upload.
+                    if (Current.Account.Capabilities.Contains("deleteFiles"))
+                        await DeleteExactVersionAsync(expected with { FileId = marker }, token).ConfigureAwait(false);
+                    throw new IOException("The cloud version changed while moving this file. Review its history before retrying.");
+                }
+            }
         }
         if (await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false) is not null)
             throw new IOException("The file is still visible in B2. Deletion could not be confirmed.");

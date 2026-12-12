@@ -1150,7 +1150,7 @@
                                             <ToggleSwitch x:Name="ReviewRemoteBox" Style="{StaticResource CloudInletToggleStyle}"
                                                           AutomationProperties.Name="Review changes from cloud storage" Toggled="Preference_Toggled" />
                                         </settings:SettingsCard>
-                                        <settings:SettingsCard Header="Permanently delete cloud versions" Description="When a local deletion syncs, erase every reviewed version of that file in supported storage. Leave off to keep recoverable history.">
+                                        <settings:SettingsCard Header="Permanently delete cloud versions" Description="Leave off to keep deleted files in cloud Trash or version history, depending on the connector. Turn on to bypass Trash and erase reviewed cloud versions when you delete a file on this PC.">
                                             <ToggleSwitch x:Name="PurgeOnDeleteBox" Style="{StaticResource CloudInletToggleStyle}"
                                                           AutomationProperties.Name="Permanently delete cloud versions" Toggled="Preference_Toggled" />
                                         </settings:SettingsCard>

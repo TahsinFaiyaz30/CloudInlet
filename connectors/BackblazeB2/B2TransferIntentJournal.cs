@@ -43,7 +43,9 @@ internal sealed class B2TransferIntentJournal
             string.IsNullOrWhiteSpace(entry.AccountId) || string.IsNullOrWhiteSpace(entry.BucketId) ||
             string.IsNullOrWhiteSpace(entry.Key) || string.IsNullOrWhiteSpace(entry.SourceId) ||
             entry.OperationId is not { Length: 64 } || !entry.OperationId.All(Uri.IsHexDigit) ||
-            entry.Length is < 0 or > 10_000_000_000_000 || entry.Sha1 is not { Length: 40 } || !entry.Sha1.All(Uri.IsHexDigit) ||
+            entry.Length is < 0 or > 10_000_000_000_000 ||
+            (!(entry.Kind == "copy" && entry.Sha1 == "" && entry.Key.EndsWith(".cloudinlet/trash/v1/" + entry.OperationId, StringComparison.Ordinal)) &&
+             (entry.Sha1 is not { Length: 40 } || !entry.Sha1.All(Uri.IsHexDigit))) ||
             entry.PartSize != 0 && entry.PartSize is < 5_000_000 or > 5_000_000_000 ||
             entry.ModifiedMillis < -62_135_596_800_000 || entry.ModifiedMillis > 253_402_300_799_999 ||
             entry.FileId is { Length: 0 } ||

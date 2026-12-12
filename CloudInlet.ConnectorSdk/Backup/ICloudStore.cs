@@ -10,6 +10,11 @@ public interface ICloudStore : IDisposable
     /// <summary>Enumerates a complete snapshot of current objects. Failed or cancelled enumeration must not be used to infer deletions.</summary>
     IAsyncEnumerable<CloudObject> ListCurrentAsync(string bucketId, string prefix, CancellationToken cancellationToken = default) =>
         ListAsync(bucketId, prefix, cancellationToken);
+    /// <summary>Optional read-only cloud Trash. Paths are relative to this sync root.
+    /// Entries retain their immutable provider identities for on-demand reads. A null
+    /// enumeration means this root has no Trash view. A failed page is never an empty view.</summary>
+    IAsyncEnumerable<(string Path, CloudObject File)>? ListTrashAsync(string bucketId, string prefix,
+        CancellationToken cancellationToken = default) => null;
     /// <summary>Resolve one exact name. Providers with an indexed lookup should override this method.</summary>
     async Task<CloudObject?> GetCurrentObjectAsync(string bucketId, string key, CancellationToken token)
     {

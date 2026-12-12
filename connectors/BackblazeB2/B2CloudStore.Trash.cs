@@ -1,0 +1,135 @@
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace CloudInlet.Core.B2;
+
+public sealed partial class B2CloudStore
+{
+    // Shared with the hosted B2 adapter. The existing .cloudinlet namespace
+    // is excluded from Windows sync, even for clients predating cloud Trash.
+    private const string TrashDirectory = ".cloudinlet/trash/v1/";
+    private (string Bucket, string Prefix, string Trash)? _syncTrash;
+
+    private void BindSyncTrash(string bucket, string prefix)
+    {
+        if (prefix.Split('/').Contains(".cloudinlet", StringComparer.OrdinalIgnoreCase))
+            throw new IOException("Choose a backup location outside CloudInlet's private storage.");
+        // Never ask for a wider key. Folder-restricted keys can only reach
+        // the root of their authorized location.
+        var root = string.IsNullOrEmpty(Current.Account.AllowedNamePrefix) ? "" : prefix;
+        _syncTrash = (bucket, prefix, root + TrashDirectory);
+    }
+
+    private static string TrashId(string key, string version) => Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + key + "\n" + version))).ToLowerInvariant();
+
+    private static string EncodeTrashPath(string key) => Convert.ToBase64String(Encoding.UTF8.GetBytes(key))
+        .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    public IAsyncEnumerable<(string Path, CloudObject File)>? ListTrashAsync(string bucketId, string prefix,
+        CancellationToken cancellationToken = default) =>
+        _syncTrash is { } sync && bucketId == sync.Bucket && prefix == sync.Prefix
+            ? ListTrashObjectsAsync(sync, cancellationToken) : null;
+
+    private async IAsyncEnumerable<(string, CloudObject)> ListTrashObjectsAsync(
+        (string Bucket, string Prefix, string Trash) sync, [EnumeratorCancellation] CancellationToken token)
+    {
+        ValidateAccess(sync.Bucket, sync.Trash, "listFiles");
+        string? cursor = null;
+        do
+        {
+            using var response = await ApiAsync("b2_list_file_names", new
+                { bucketId = sync.Bucket, prefix = sync.Trash, startFileName = cursor, maxFileCount = 500 }, token).ConfigureAwait(false);
+            var page = response.RootElement;
+            var files = page.GetProperty("files");
+            var next = page.GetProperty("nextFileName").GetString();
+            if (files.GetArrayLength() > 500 || next is not null && (files.GetArrayLength() == 0 ||
+                !next.StartsWith(sync.Trash, StringComparison.Ordinal) || string.CompareOrdinal(next, cursor) <= 0))
+                throw new InvalidDataException("Backblaze returned an invalid Trash listing.");
+            foreach (var item in files.EnumerateArray())
+            {
+                token.ThrowIfCancellationRequested();
+                if (!item.TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
+                    OptionalString(info, "cloudinlet_trash_path") is not { Length: > 0 and <= 1366 } encoded ||
+                    OptionalString(info, "cloudbay_source_id") is not { Length: > 0 } sourceId) continue;
+                string name;
+                try
+                {
+                    var text = encoded.Replace('-', '+').Replace('_', '/');
+                    name = Encoding.UTF8.GetString(Convert.FromBase64String(text.PadRight((text.Length + 3) / 4 * 4, '=')));
+                }
+                catch (FormatException) { continue; }
+                if (!name.StartsWith(sync.Prefix, StringComparison.Ordinal) || name.Length == sync.Prefix.Length ||
+                    EncodeTrashPath(name) != encoded || RequiredString(item, "fileName") != sync.Trash + TrashId(name, sourceId))
+                    continue;
+                var relative = name[sync.Prefix.Length..];
+                var directory = relative.EndsWith('/');
+                var path = directory ? relative[..^1] : relative;
+                try { Sync.ConnectorPaths.ValidateRelative(path); }
+                catch (InvalidDataException) { continue; }
+                if (Sync.ConnectorPaths.IsExcluded(path, Array.Empty<string>())) continue;
+                var file = ParseObject(item);
+                if (file.Action == "upload" && !string.IsNullOrEmpty(file.FileId) && (!directory || file.Size == 0))
+                    yield return (relative, file);
+            }
+            cursor = next;
+        } while (cursor is not null);
+    }
+
+    private async Task MoveToTrashAsync((string Bucket, string Prefix, string Trash) sync,
+        string bucketId, CloudObject expected, CancellationToken token)
+    {
+        if (bucketId != sync.Bucket || !expected.Key.StartsWith(sync.Prefix, StringComparison.Ordinal) ||
+            expected.Key.Split('/').Contains(".cloudinlet", StringComparer.OrdinalIgnoreCase) ||
+            expected.Action != "upload" || string.IsNullOrEmpty(expected.FileId))
+            throw new IOException("The reviewed file is outside this backup.");
+        var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
+        if (current is null) return;
+        if (current.FileId != expected.FileId) throw new IOException("The file changed before it could be moved to Trash.");
+
+        // One deterministic object per immutable version. A new file deleted
+        // later at the same path must not replace the earlier recovery copy.
+        var operation = TrashId(expected.Key, expected.FileId);
+        var key = sync.Trash + operation;
+        var encoded = EncodeTrashPath(expected.Key);
+        CloudObject copy;
+        await _uploads.EnterAsync(token).ConfigureAwait(false);
+        try
+        {
+            copy = await CopyToCoreAsync(bucketId, key, current, operation, token, encoded).ConfigureAwait(false);
+        }
+        finally { _uploads.Exit(); }
+
+        // Confirm the visible receipt, including its recovery path, before
+        // removing anything. CopyToCore also verifies the immutable source,
+        // resumes B2 copy_part uploads and reconciles lost acknowledgments.
+        using var receipt = await ApiAsync("b2_list_file_names", new
+            { bucketId, prefix = key, startFileName = key, maxFileCount = 1 }, token).ConfigureAwait(false);
+        var files = receipt.RootElement.GetProperty("files");
+        if (files.GetArrayLength() != 1 || RequiredString(files[0], "fileId") != copy.FileId ||
+            RequiredString(files[0], "fileName") != key || RequiredString(files[0], "action") != "upload" ||
+            !files[0].TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
+            OptionalString(info, "cloudinlet_trash_path") != encoded ||
+            OptionalString(info, "cloudbay_source_id") != expected.FileId)
+            throw new IOException("Backblaze could not confirm the Trash copy. The original was kept.");
+
+        using var versions = await ApiAsync("b2_list_file_versions", new
+            { bucketId, prefix = expected.Key, startFileName = expected.Key, maxFileCount = 2 }, token).ConfigureAwait(false);
+        var page = versions.RootElement;
+        var chain = page.GetProperty("files");
+        if (chain.GetArrayLength() == 0 || RequiredString(chain[0], "fileName") != expected.Key ||
+            RequiredString(chain[0], "fileId") != expected.FileId || RequiredString(chain[0], "action") != "upload")
+            throw new IOException("A newer version arrived during the move. The Trash copy was kept.");
+        // Deleting a B2 head can expose an older upload. Preserve the entire
+        // prior history under a hide marker in that case, or for a write-only
+        // backup grant that cannot remove individual versions.
+        if (!Current.Account.Capabilities.Contains("deleteFiles") ||
+            !page.TryGetProperty("nextFileName", out var next) || next.GetString() == expected.Key ||
+            chain.GetArrayLength() > 1 && RequiredString(chain[1], "fileName") == expected.Key)
+            await HideCurrentAsync(bucketId, expected, token, verifyPrevious: true).ConfigureAwait(false);
+        else
+            await DeleteExactVersionAsync(current, token).ConfigureAwait(false);
+    }
+}

@@ -14,6 +14,46 @@ public static class FolderAppearance
     public sealed record IconResource(string Path, int Index);
     private const string RootIconDirectory = @".cloudbay\Explorer";
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StockIcon
+    {
+        public uint Size;
+        public IntPtr Icon;
+        public int SystemIndex, Index;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Path;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHGetStockIconInfo(uint id, uint flags, ref StockIcon info);
+
+    // .cloudinlet is excluded by every sync client. Never repurpose an
+    // existing user directory or read an online-only desktop.ini for artwork.
+    internal static bool EnsureTrashFolder(string path, bool hasItems)
+    {
+        const string marker = "[.ShellClassInfo]\r\nLocalizedResourceName=Trash\r\nInfoTip=CloudInlet cloud Trash\r\n";
+        var ini = Path.Combine(path, "desktop.ini");
+        if (Directory.Exists(path))
+        {
+            ValidateDirectory(path);
+            if (!File.Exists(ini)) return false;
+            using var file = new FileStream(OpenResidentFile(ini), FileAccess.Read);
+            if (file.Length > 2048) return false;
+            using var reader = new StreamReader(file);
+            return reader.ReadToEnd().StartsWith(marker, StringComparison.Ordinal);
+        }
+        if (!hasItems || File.Exists(path)) return false;
+        var icon = new StockIcon { Size = (uint)Marshal.SizeOf<StockIcon>(), Path = "" };
+        if (SHGetStockIconInfo(32, 0, ref icon) != 0) return false; // SIID_RECYCLERFULL
+        Directory.CreateDirectory(path);
+        ValidateDirectory(path);
+        using (var file = new FileStream(ini, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+        using (var writer = new StreamWriter(file, Encoding.Unicode))
+            writer.Write(marker + $"IconResource={icon.Path},{icon.Index.ToString(CultureInfo.InvariantCulture)}\r\n");
+        ApplyAttributes(ini, FileAttributes.Hidden | FileAttributes.System);
+        ApplyAttributes(path, FileAttributes.ReadOnly | FileAttributes.NotContentIndexed);
+        Notify(path);
+        return true;
+    }
+
     // The root INI uses a portable relative path. The generated images live with CloudInlet's excluded local metadata.
     internal static async Task SetRootIconAsync(string path, string? cachedIcon, CancellationToken ct)
     {

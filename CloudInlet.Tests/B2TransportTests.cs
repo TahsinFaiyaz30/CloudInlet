@@ -652,6 +652,122 @@ public sealed class B2TransportTests
     }
 
     [DataTestMethod]
+    [DataRow("ordinary")]
+    [DataRow("restricted")]
+    [DataRow("missing-checksum")]
+    [DataRow("new-version")]
+    [DataRow("invalid-receipt")]
+    [DataRow("older-versions")]
+    [DataRow("interrupted")]
+    [DataRow("concurrent-upload")]
+    [DataRow("permanent")]
+    public async Task SyncedDeletionUsesAnImmutableB2TrashCopyWithoutTransferringBytes(string scenario)
+    {
+        var scope = scenario == "restricted" ? "CloudInlet/" : "";
+        var trash = scope + ".cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + File.Key + "\n" + File.FileId))).ToLowerInvariant();
+        var copied = false;
+        var interrupted = false;
+        var hidden = false;
+        var deleted = false;
+        var metadata = new Dictionary<string,string>();
+        object Version(bool receipt = false, string? id = null) => new {
+            fileName = receipt ? trash : File.Key, fileId = id ?? (receipt ? "trash-copy" : File.FileId), bucketId = "bucket",
+            contentLength = Data.Length, action = "upload", uploadTimestamp = Modified.ToUnixTimeMilliseconds(),
+            contentSha1 = scenario == "missing-checksum" ? "none" : DataSha,
+            fileInfo = receipt ? metadata : new Dictionary<string,string>()
+        };
+        HttpResponseMessage Page(params object[] files) => Json(new { files, nextFileName = (string?)null, nextFileId = (string?)null });
+        using var store = new B2CloudStore(new FakeHandler(async (request, ct) =>
+        {
+            var method = Operation(request);
+            if (method == "b2_authorize_account") return Authorization(["readFiles", "listFiles", "writeFiles", "deleteFiles"],
+                [new { id = "bucket", name = "my-bucket" }], prefix: scope);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));
+            var q = body.RootElement;
+            switch (method)
+            {
+                case "b2_list_file_names":
+                    if (q.GetProperty("prefix").GetString() == scope + ".cloudinlet/trash/v1/")
+                    {
+                        Assert.IsTrue(copied);
+                        return Page(Version(true));
+                    }
+                    if (q.GetProperty("prefix").GetString() == trash)
+                    {
+                        Assert.IsTrue(copied);
+                        if (scenario == "invalid-receipt") metadata.Remove("cloudinlet_trash_path");
+                        return Page(Version(true));
+                    }
+                    return hidden || deleted ? Page() : Page(Version());
+                case "b2_list_file_versions":
+                    if (q.GetProperty("prefix").GetString() == trash) return copied ? Page(Version(true)) : Page();
+                    if (scenario is "older-versions" or "concurrent-upload")
+                        return hidden ? Page(Version(id: "marker"), Version(id: scenario == "older-versions" ? File.FileId : "other"))
+                            : Page(Version(), Version(id: "older"));
+                    return Page(Version(id: scenario == "new-version" ? "newer" : null));
+                case "b2_get_file_info": return Json(Version(q.GetProperty("fileId").GetString() == "trash-copy"));
+                case "b2_copy_file":
+                    Assert.IsFalse(copied);
+                    Assert.AreEqual(File.FileId, q.GetProperty("sourceFileId").GetString());
+                    Assert.AreEqual(trash, q.GetProperty("fileName").GetString());
+                    metadata = q.GetProperty("fileInfo").Deserialize<Dictionary<string,string>>()!;
+                    Assert.AreEqual("Q2xvdWRJbmxldC9kYXRhLnR4dA", metadata["cloudinlet_trash_path"]);
+                    copied = true;
+                    return Json(Version(true));
+                case "b2_delete_file_version":
+                    if (scenario == "concurrent-upload")
+                    {
+                        Assert.AreEqual("marker", q.GetProperty("fileId").GetString());
+                        hidden = false;
+                        return Json(q);
+                    }
+                    if (scenario == "interrupted" && !interrupted)
+                    {
+                        interrupted = true;
+                        throw new HttpRequestException("Offline before the final removal request.");
+                    }
+                    Assert.AreEqual(File.FileId, q.GetProperty("fileId").GetString());
+                    Assert.AreEqual(File.Key, q.GetProperty("fileName").GetString());
+                    Assert.AreEqual(scenario != "permanent", copied);
+                    deleted = true;
+                    return Json(q);
+                case "b2_hide_file":
+                    Assert.IsTrue(copied);
+                    hidden = true;
+                    return Json(new { fileName = File.Key, bucketId = "bucket", action = "hide", fileId = "marker" });
+                default: throw new AssertFailedException("A cloud Trash move must not transfer content through Windows. " + method);
+            }
+        }));
+        await store.ConnectBackupAsync(new("id", "key"), "my-bucket", "CloudInlet/", default);
+        if (scenario == "permanent") await store.DeleteHistoryReviewedAsync("bucket", File, default);
+        else if (scenario is "new-version" or "invalid-receipt" or "concurrent-upload")
+            await Assert.ThrowsExceptionAsync<IOException>(() => store.HideReviewedAsync("bucket", File, default));
+        else
+        {
+            if (scenario == "interrupted")
+                await Assert.ThrowsExceptionAsync<HttpRequestException>(() => store.HideReviewedAsync("bucket", File, default));
+            await store.HideReviewedAsync("bucket", File, default);
+        }
+        Assert.AreEqual(scenario != "permanent", copied);
+        Assert.AreEqual(scenario == "older-versions", hidden);
+        Assert.AreEqual(scenario is "ordinary" or "restricted" or "missing-checksum" or "permanent" or "interrupted", deleted);
+        Assert.IsTrue(ConnectorPaths.IsExcluded(trash, Array.Empty<string>()));
+        if (copied)
+        {
+            var found = new List<(string Path, CloudObject File)>();
+            await foreach (var row in ((ICloudStore)store).ListTrashAsync("bucket", "CloudInlet/")!) found.Add(row);
+            Assert.AreEqual(scenario == "invalid-receipt" ? 0 : 1, found.Count);
+            if (found.Count != 0)
+            {
+                Assert.AreEqual("data.txt", found[0].Path);
+                Assert.AreEqual("trash-copy", found[0].File.FileId);
+            }
+            Assert.IsNull(store.ListTrashAsync("other", "CloudInlet/"));
+        }
+    }
+
+    [DataTestMethod]
     [DataRow("lost-ack", true)]
     [DataRow("visible-after-hide", false)]
     [DataRow("incomplete-current-listing", false)]

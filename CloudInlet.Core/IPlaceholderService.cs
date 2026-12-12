@@ -2,6 +2,12 @@ namespace CloudInlet.Core;
 
 public readonly record struct PlaceholderFileState(bool IsPlaceholder, bool IsHydrated, bool HasLocalChanges);
 
+/// <summary>A projection of provider Trash. These items never enter the live file manifest.</summary>
+public interface ICloudTrashView
+{
+    Task RefreshTrashAsync(IAsyncEnumerable<(string Path, CloudObject File)> items, CancellationToken token);
+}
+
 public interface IPlaceholderService : IAsyncDisposable
 {
     Task ConnectAsync(string rootPath, string accountIdentity, HydrationHandler hydrate, CancellationToken cancellationToken = default);

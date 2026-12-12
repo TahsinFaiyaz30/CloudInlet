@@ -17,7 +17,7 @@ using static CloudInlet.Windows.CloudFiles.CloudFilesNative;
 namespace CloudInlet.Windows.CloudFiles;
 
 /// <summary>Native Cloud Files provider. The OS owns cache residency, pinning, and Storage Sense eviction.</summary>
-public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChangeJournal
+public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILocalChangeJournal, ICloudTrashView
 {
     // Provider identity survives the product rename; changing it would orphan existing Windows placeholders.
     public static readonly Guid ProviderId = new("cb8ba37b-49da-4693-a2be-bf88b98c6225");
@@ -196,12 +196,15 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
             ValidateParentLinks(path);
             if (!File.Exists(path) && !Directory.Exists(path))
             {
+                var metadata = GetMetadata(file);
+                if (file.IsTrashPlaceholder)
+                    metadata.BasicInfo.FileAttributes |= (uint)(FileAttributes.ReadOnly | FileAttributes.NotContentIndexed);
                 var pinned = GCHandle.Alloc(identity, GCHandleType.Pinned);
                 try
                 {
                     var items = new[] { new CreateInfo
                     {
-                        RelativeFileName = Path.GetFileName(path), FsMetadata = GetMetadata(file),
+                        RelativeFileName = Path.GetFileName(path), FsMetadata = metadata,
                         FileIdentity = pinned.AddrOfPinnedObject(), FileIdentityLength = (uint)identity.Length,
                         Flags = inSync ? 2u : 0u,
                     } };
@@ -212,6 +215,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
                 finally { pinned.Free(); }
                 return;
             }
+            if (file.IsTrashPlaceholder) return; // Never update an existing item through a data oplock.
             if (!IsPlaceholder(path)) throw new IOException($"Local data already exists at '{path}'. It must be uploaded or resolved before adding a cloud version.");
             using var handle = Open(path, exclusive: true);
             var current = ReadPlaceholder(handle);
@@ -653,6 +657,9 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
 
     /// <summary>Deletes the exact clean online-only identity without recalling its payload.</summary>
     public Task<bool> TryRemoveVerifiedOnlinePlaceholderAsync(string fullPath, CloudObject expected, CancellationToken cancellationToken = default)
+        => RemoveVerifiedPlaceholderAsync(fullPath, expected, false, cancellationToken);
+
+    private Task<bool> RemoveVerifiedPlaceholderAsync(string fullPath, CloudObject expected, bool trash, CancellationToken cancellationToken)
     {
         var path = ValidateFilePath(fullPath);
         return Task.Run(async () =>
@@ -672,7 +679,8 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
                 {
                     Check(GetRemovalPlaceholderInfo(handle, 1, buffer, capacity, out var returned));
                     var info = Marshal.PtrToStructure<StandardInfo>(buffer);
-                    if (info.InSyncState != 1 || info.ModifiedDataSize != 0 || info.OnDiskDataSize != 0 || info.ValidatedDataSize != 0 ||
+                    if (info.InSyncState != 1 || info.ModifiedDataSize != 0 ||
+                        (!(trash && expected.IsTrashPlaceholder) && (info.OnDiskDataSize != 0 || info.ValidatedDataSize != 0)) ||
                         info.FileIdentityLength is 0 or > 4096 || returned < 60 + info.FileIdentityLength) return false;
                     var identity = new byte[info.FileIdentityLength];
                     Marshal.Copy(IntPtr.Add(buffer, 60), identity, 0, identity.Length);
@@ -765,6 +773,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
             var bytes = new byte[callbackInfo.FileIdentityLength];
             Marshal.Copy(callbackInfo.FileIdentity, bytes, 0, bytes.Length);
             var file = JsonSerializer.Deserialize<CloudObject>(bytes) ?? throw new IOException("Cloud object identity is missing.");
+            if (file.IsTrashPlaceholder) file = file with { IsTrashPlaceholder = false };
             var generation = _checksumGenerations.GetOrAdd(nativeFileId, 0);
             var locallyModified = validateOnly && HasModifiedNativeRanges(operation, nativeFileId, fileSize);
             if ((!locallyModified && file.Size != fileSize) || offset >= fileSize)
@@ -1349,7 +1358,10 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
                     var state = State(entry);
                     if (state == uint.MaxValue || (state & Placeholder) == 0 || new DirectoryInfo(entry).LinkTarget is not null || new FileInfo(entry).LinkTarget is not null) continue;
                 }
-                if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    if (!IsTrashFolder(entry)) pending.Push(entry);
+                }
                 else yield return entry;
             }
         }
@@ -1363,6 +1375,7 @@ public sealed class WindowsPlaceholderService : IPlaceholderService, ILocalChang
         {
             foreach (var path in Directory.EnumerateDirectories(pending.Pop()))
             {
+                if (IsTrashFolder(path)) continue;
                 if (new DirectoryInfo(path).LinkTarget is not null) continue;
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 {

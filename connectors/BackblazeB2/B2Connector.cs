@@ -85,6 +85,7 @@ public sealed partial class B2CloudStore : IBackupSession, IConnectorFolderScope
             ?? throw new IOException("The application key cannot access that bucket. Check its bucket restriction and List All Bucket Names permission.");
         if (account.AllowedNamePrefix is { Length: > 0 } allowed && !prefix.StartsWith(allowed, StringComparison.Ordinal))
             throw new IOException("The selected cloud folder is outside the application key's permitted file prefix.");
+        BindSyncTrash(bucket.Id, prefix);
         return (account, bucket);
     }
     public async Task<IReadOnlyList<TransferLocation>> GetRootsAsync(string accountId, CancellationToken token)
@@ -116,6 +117,7 @@ public sealed partial class B2CloudStore : IBackupSession, IConnectorFolderScope
         var prefix = CloudInlet.Core.Sync.ConnectorPaths.NormalizePrefix(scope.Path);
         foreach (var capability in new[] { "listFiles", "readFiles", "writeFiles" })
             ValidateAccess(location.ContainerId, prefix, capability);
+        BindSyncTrash(location.ContainerId, prefix);
         return new(WindowsSyncBinding.IdentityFor(location.Provider,TransferAccountId,location.ContainerId), location.ContainerId, prefix, this);
     }
     public ITransferEndpoint OpenEndpoint(TransferLocation location) => new B2TransferEndpoint(this, location);

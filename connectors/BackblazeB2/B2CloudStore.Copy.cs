@@ -35,7 +35,7 @@ public sealed partial class B2CloudStore
     }
 
     private async Task<CloudObject> CopyToCoreAsync(string destinationBucketId, string destinationKey, CloudObject source,
-        string operationId, CancellationToken cancellationToken)
+        string operationId, CancellationToken cancellationToken, string? trashPath = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ValidateKey(destinationKey); ValidateAccess(destinationBucketId, destinationKey, "writeFiles");
@@ -43,7 +43,7 @@ public sealed partial class B2CloudStore
         ValidateKey(source.Key); ValidatePrefix(source.Key);
         if (operationId is not { Length: 64 } || !operationId.All(Uri.IsHexDigit))
             throw new ArgumentException("A stable SHA256 import operation ID is required.", nameof(operationId));
-        if (source.Action != "upload" || string.IsNullOrWhiteSpace(source.FileId) || !IsSha1(source.Sha1))
+        if (source.Action != "upload" || string.IsNullOrWhiteSpace(source.FileId) || (trashPath is null && !IsSha1(source.Sha1)))
             throw new ArgumentException("Copy requires an immutable content version with its whole-file SHA1.", nameof(source));
         if (source.Size is < 0 or > MaxLargeFileSize) throw new ArgumentOutOfRangeException(nameof(source));
         operationId = operationId.ToLowerInvariant();
@@ -53,8 +53,11 @@ public sealed partial class B2CloudStore
         var journal = _transferIntents;
         var path = journal?.PathFor(accountId, operationId);
         await using var held = journal is null ? null : await journal.LockAsync(path!, cancellationToken).ConfigureAwait(false);
+        // B2 multipart uploads from other clients may have no whole-file SHA1.
+        // Only a provider-internal move may rely on immutable IDs and part hashes.
+        var checksum = source.Sha1?.ToLowerInvariant() ?? "";
         var expected = new B2TransferIntentJournal.Entry(1, "copy", accountId, destinationBucketId, destinationKey,
-            operationId, source.FileId, source.Size, source.Sha1!.ToLowerInvariant(), source.ModifiedUtc.ToUnixTimeMilliseconds());
+            operationId, source.FileId, source.Size, checksum, source.ModifiedUtc.ToUnixTimeMilliseconds());
         var entry = journal?.Read(path!) ?? (_volatileIntents.TryGetValue(memoryId, out var memory) ? memory : null);
         if (entry is not null && !SameIntent(entry, expected))
             throw new InvalidDataException("This import operation ID belongs to a different source or destination. The earlier intent was retained.");
@@ -66,7 +69,9 @@ public sealed partial class B2CloudStore
         var actualSource = ParseObject(sourceInfo.RootElement);
         var sourceBucket = RequiredString(sourceInfo.RootElement, "bucketId");
         ValidateAccess(sourceBucket, actualSource.Key, "readFiles");
-        ValidateAcknowledgment(sourceInfo.RootElement, sourceBucket, source.Key, source.Size, source.Sha1!, source.FileId);
+        ValidateAcknowledgment(sourceInfo.RootElement, sourceBucket, source.Key, source.Size, checksum, source.FileId);
+        if (trashPath is not null && sourceBucket != destinationBucketId)
+            throw new InvalidDataException("Trash must stay in the source bucket.");
         if (actualSource.ModifiedUtc.ToUnixTimeMilliseconds() != source.ModifiedUtc.ToUnixTimeMilliseconds())
             throw new InvalidDataException("The source timestamp does not match the immutable version selected for import.");
         if (OptionalString(sourceInfo.RootElement, "accountId") is { } sourceAccount && sourceAccount != accountId)
@@ -74,6 +79,7 @@ public sealed partial class B2CloudStore
         if (sourceBucket == destinationBucketId && source.Key == destinationKey)
             throw new ArgumentException("An import destination cannot be the source cloud path.", nameof(destinationKey));
         var metadata = CopyMetadata(sourceInfo.RootElement, entry);
+        if (trashPath is not null) metadata["cloudinlet_trash_path"] = trashPath;
         void Persist(B2TransferIntentJournal.Entry value)
         { entry = value; _volatileIntents[memoryId] = value; if (journal is not null) journal.Write(path!, value); }
         void Forget() { _volatileIntents.TryRemove(memoryId, out _); journal?.Remove(path!); }
@@ -104,7 +110,7 @@ public sealed partial class B2CloudStore
                 finally { _uploadRequests.Exit(); }
                 creatingAcknowledged = true;
                 using var ownedCopyResponse = copied;
-                ValidateAcknowledgment(copied.RootElement, destinationBucketId, destinationKey, source.Size, source.Sha1!);
+                ValidateAcknowledgment(copied.RootElement, destinationBucketId, destinationKey, source.Size, checksum);
                 var result = ParseObject(copied.RootElement);
                 await VerifyOperationReceiptAsync(entry, result, cancellationToken).ConfigureAwait(false);
                 Forget(); return result;
@@ -172,7 +178,7 @@ public sealed partial class B2CloudStore
             }).ConfigureAwait(false);
         var finished = await FinishAsync(entry.FileId!, hashes.Select(h => h!).ToArray(), cancellationToken).ConfigureAwait(false);
         if (finished.FileId != entry.FileId || finished.Key != destinationKey || finished.Size != source.Size ||
-            !source.Sha1!.Equals(finished.Sha1, StringComparison.OrdinalIgnoreCase))
+            checksum.Length > 0 && !checksum.Equals(finished.Sha1, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The finished cloud copy does not match its immutable source.");
         await VerifyOperationReceiptAsync(entry, finished, cancellationToken).ConfigureAwait(false);
         Forget(); return finished;
@@ -192,14 +198,15 @@ public sealed partial class B2CloudStore
         result["cloudbay_import_id"] = entry.OperationId;
         result["cloudbay_source_id"] = entry.SourceId;
         result["src_last_modified_millis"] = entry.ModifiedMillis.ToString(CultureInfo.InvariantCulture);
-        result["large_file_sha1"] = entry.Sha1;
+        if (entry.Sha1.Length > 0) result["large_file_sha1"] = entry.Sha1;
+        else result.Remove("large_file_sha1");
         return result;
     }
 
     private static void ValidateAcknowledgment(JsonElement json, string bucket, string key, long length, string sha1, string? expectedId = null)
     {
         var file = ParseObject(json);
-        if (file.Action != "upload" || file.Key != key || file.Size != length || !sha1.Equals(file.Sha1, StringComparison.OrdinalIgnoreCase) ||
+        if (file.Action != "upload" || file.Key != key || file.Size != length || sha1.Length > 0 && !sha1.Equals(file.Sha1, StringComparison.OrdinalIgnoreCase) ||
             RequiredString(json, "bucketId") != bucket || expectedId is not null && file.FileId != expectedId)
             throw new InvalidDataException("Backblaze returned a version, path, length, or checksum that does not match the reviewed transfer.");
     }
@@ -281,7 +288,7 @@ public sealed partial class B2CloudStore
                 if (OptionalString(file, "fileName") != entry.Key || !MatchesReceipt(file, entry)) continue;
                 if (RequiredString(file, "bucketId") != entry.BucketId) throw new InvalidDataException("The unfinished copy bucket does not match its intent.");
                 var metadata = file.GetProperty("fileInfo");
-                if (OptionalString(metadata, "large_file_sha1") != entry.Sha1 ||
+                if ((OptionalString(metadata, "large_file_sha1") ?? "") != entry.Sha1 ||
                     OptionalString(metadata, "src_last_modified_millis") != entry.ModifiedMillis.ToString(CultureInfo.InvariantCulture))
                     throw new InvalidDataException("The unfinished copy metadata does not match its durable source intent.");
                 var id = RequiredString(file, "fileId");
