@@ -194,8 +194,17 @@ public sealed partial class MainWindow
             var scroller = FindDescendant<ScrollViewer>(ActivityList) ?? throw new InvalidOperationException("The activity feed needs a scroll viewport.");
             var last = _viewModel.ActivityRows[^1];
             if (scroller.ScrollableHeight <= 0 || last is not ActivityItem) throw new InvalidOperationException("Mixed activity must form one scrollable feed.");
-            scroller.ChangeView(null, scroller.ScrollableHeight, null, true);
-            await Task.Delay(160); RootGrid.UpdateLayout();
+            // Virtualized transfer cards and history rows have different heights.
+            // Layout can revise the estimated bottom as it realizes the last rows.
+            for (var pass = 0; pass < 6; pass++)
+            {
+                var bottom = scroller.ScrollableHeight;
+                scroller.ChangeView(null, bottom, null, true);
+                await Task.Delay(160); RootGrid.UpdateLayout();
+                await File.AppendAllTextAsync(Path.Combine(output, "responsive-layout.txt"),
+                    $"Activity {size.Width}px, target {bottom}, measured {scroller.VerticalOffset}/{scroller.ScrollableHeight}.{Environment.NewLine}");
+                if (Math.Abs(scroller.VerticalOffset - scroller.ScrollableHeight) < 1 && IsActivityRowVisible(last)) break;
+            }
             AssertVisibleActivityRow(last);
             scroller.ChangeView(null, 0, null, true);
             await Task.Delay(380); RootGrid.UpdateLayout();
