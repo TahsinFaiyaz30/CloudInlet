@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private const double PageColumnWidth = 1240;
     private string _statusStyleKey = "";
     private readonly StatusIconMotion _statusMotion, _activityMotion;
+    private readonly SelectionPillMotion _tabMotion, _sidebarMotion;
     private readonly ClientViewModel _viewModel;
     private readonly Dictionary<string, ToggleSwitch> _backupSwitches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextBlock> _backupPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -103,6 +104,8 @@ public sealed partial class MainWindow : Window
         // events. Its SettingsItem is created when the native template loads.
         _pendingInitialRoute = ReadInitialNavigationRoute();
         InitializeComponent();
+        _tabMotion = new(FileSelectionPill);
+        _sidebarMotion = new(SidebarPill);
         _statusMotion = new(OverviewStatusIcon, OverviewPreviousStatusIcon);
         _activityMotion = new(ActivityStatusIcon, ActivityPreviousStatusIcon);
         Views.FluentIconMotion.Attach(RootGrid);
@@ -155,6 +158,9 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            _uiSettings.AnimationsEnabledChanged -= SelectionAnimationsChanged;
+            _tabMotion.Stop();
+            _sidebarMotion.Stop();
             _workspaceView?.Dispose();
             _statusMotion.Dispose();
             _activityMotion.Dispose();
@@ -178,7 +184,7 @@ public sealed partial class MainWindow : Window
         Navigation.Loaded += Navigation_Loaded;
         Navigation.RegisterPropertyChangedCallback(NavigationView.SelectedItemProperty, (_, _) =>
         {
-            PositionSidebarPill();
+            PositionSidebarPill(selectionChanged: true);
             if (!_initialNavigationReady.Task.IsCompletedSuccessfully) return;
             // A native reset can clear the dependency property after SelectionChanged returns.
             // Restore only if no newer user selection has taken its place.
@@ -210,6 +216,7 @@ public sealed partial class MainWindow : Window
         Navigation.PaneOpened += (_, _) => UpdateNavigationLayout();
         Navigation.PaneClosed += (_, _) => UpdateNavigationLayout();
         _uiSettings.TextScaleFactorChanged += TextScaleFactor_Changed;
+        _uiSettings.AnimationsEnabledChanged += SelectionAnimationsChanged;
         RootGrid.Loaded += (_, _) => { MeasureNavigationPane(); RefreshFolderIconSources(); };
 
         void UpdateNavigationLayout()
@@ -614,6 +621,7 @@ public sealed partial class MainWindow : Window
         };
         PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
         CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
+        if (_currentPage != "files") _tabMotion.Stop();
         FileSections.Visibility = _currentPage == "files" ? Visibility.Visible : Visibility.Collapsed;
         MountDriveButton.Visibility = _currentPage == "files" && VirtualDrivesTab.IsChecked == true
             ? Visibility.Visible : Visibility.Collapsed;
@@ -1136,6 +1144,12 @@ public sealed partial class MainWindow : Window
     {
         if (FilesPage is null || DrivesSection is null || BackedUpFilesSection is null ||
             sender is not RadioButton tab) return;
+        var previous = Grid.GetColumn(FileSelectionPill) == 0 ? BackedUpFilesTab : VirtualDrivesTab;
+        if (_currentPage == "files" && tab.IsLoaded && previous.ActualWidth > 0 && tab.ActualWidth > 0)
+        {
+            var center = previous.TransformToVisual(tab).TransformPoint(new(previous.ActualWidth / 2, 0));
+            _tabMotion.MoveFrom(center.X - tab.ActualWidth / 2, _uiSettings.AnimationsEnabled);
+        }
         Grid.SetColumn(FileSelection, Grid.GetColumn(tab));
         Grid.SetColumn(FileSelectionPill, Grid.GetColumn(tab));
         var section = tab == VirtualDrivesTab ? DrivesSection : BackedUpFilesSection;

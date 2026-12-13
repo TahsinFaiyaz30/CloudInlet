@@ -119,6 +119,14 @@ public sealed partial class MainWindow
         if (!selectedItem.IsSelected) selectedItem.IsSelected = true;
     }
 
+    private void SelectionAnimationsChanged(global::Windows.UI.ViewManagement.UISettings sender, object args) =>
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed || _uiSettings.AnimationsEnabled) return;
+            _tabMotion.Stop();
+            _sidebarMotion.Stop();
+        });
+
     private void SidebarItem_ViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
         if (ReferenceEquals(sender, Navigation.SelectedItem)) PositionSidebarPill(args.EffectiveViewport);
@@ -126,17 +134,24 @@ public sealed partial class MainWindow
 
     // A single pill can cross intervening rows. Per-item indicators are clipped
     // at each container's edges. Follow the selected row through scroll and reflow.
-    private void PositionSidebarPill(global::Windows.Foundation.Rect? viewport = null)
+    private void PositionSidebarPill(global::Windows.Foundation.Rect? viewport = null, bool selectionChanged = false)
     {
         if (Navigation.SelectedItem is not NavigationViewItem { IsLoaded: true, ActualHeight: > 0 } item ||
             (Navigation.DisplayMode == NavigationViewDisplayMode.Minimal && !Navigation.IsPaneOpen) ||
             (viewport is { } clip && (clip.Width <= 0 || clip.Top > item.ActualHeight / 2 || clip.Bottom < item.ActualHeight / 2)))
         {
+            _sidebarMotion.Stop();
             SidebarPill.Visibility = Visibility.Collapsed;
             return;
         }
         var origin = item.TransformToVisual(Navigation).TransformPoint(new(0, item.ActualHeight / 2));
-        SidebarPill.Margin = new Thickness(origin.X + 4, origin.Y - SidebarPill.Height / 2, 0, 0);
+        var top = origin.Y - SidebarPill.Height / 2;
+        if (selectionChanged)
+            _sidebarMotion.MoveFrom(SidebarPill.Margin.Top - top,
+                SidebarPill.Visibility == Visibility.Visible && _uiSettings.AnimationsEnabled);
+        else if (Math.Abs(SidebarPill.Margin.Top - top) > 0.5)
+            _sidebarMotion.Stop();
+        SidebarPill.Margin = new Thickness(origin.X + 4, top, 0, 0);
         SidebarPill.Visibility = Visibility.Visible;
     }
 

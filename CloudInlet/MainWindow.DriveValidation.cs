@@ -1,6 +1,7 @@
 using CloudInlet.ViewModels;
 using CloudInlet.Views;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 
 namespace CloudInlet;
@@ -18,7 +19,10 @@ public sealed partial class MainWindow
         LoadSettings(reloadAccount: true, reloadPreferences: true);
         ApplyTheme(theme);
         Refresh();
+        RequestNavigationRoute("activity");
+        await Task.Delay(420);
         RequestNavigationRoute("files");
+        await CheckPillMotionAsync(SidebarPill, horizontal: false);
         if (PageTitle.Text != "Storage" || Navigation.SelectedItem is not NavigationViewItem { Content: "Storage" } ||
             !FileSections.Children.OfType<RadioButton>().SequenceEqual([BackedUpFilesTab, VirtualDrivesTab]))
             throw new InvalidOperationException("Storage should contain only Backed-up files and Virtual drives.");
@@ -46,7 +50,7 @@ public sealed partial class MainWindow
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"file-actions-{width}-{theme}.png"));
             VirtualDrivesTab.IsChecked = true;
             RenderMountedDrives([]);
-            await Task.Delay(400);
+            await CheckPillMotionAsync(FileSelectionPill, horizontal: true);
             CheckTabIndicator(VirtualDrivesTab);
             if (DrivesEmpty.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
                 BackedUpFilesSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
@@ -85,10 +89,29 @@ public sealed partial class MainWindow
             await Task.Delay(350);
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drive-retry-{width}-{theme}.png"));
             BackedUpFilesTab.IsChecked = true;
-            await Task.Delay(400);
+            await CheckPillMotionAsync(FileSelectionPill, horizontal: true);
             CheckTabIndicator(BackedUpFilesTab);
             if (FilePathBox.Text != @"Documents\Report.docx")
                 throw new InvalidOperationException("Switching to other views must keep the selected file.");
+        }
+
+        async Task CheckPillMotionAsync(Border pill, bool horizontal)
+        {
+            var transform = (CompositeTransform)pill.RenderTransform;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var peak = 1d;
+            while (clock.ElapsedMilliseconds < 440)
+            {
+                peak = Math.Max(peak, horizontal ? transform.ScaleX : transform.ScaleY);
+                if ((horizontal ? transform.ScaleY : transform.ScaleX) != 1)
+                    throw new InvalidOperationException("Selection motion must preserve the indicator's thickness.");
+                await Task.Delay(16);
+            }
+            await File.AppendAllTextAsync(Path.Combine(output, "selection-motion.txt"),
+                $"{theme} {pill.Name} peak={peak:F2}, animations={_uiSettings.AnimationsEnabled}{Environment.NewLine}");
+            if ((peak > 1.1) != _uiSettings.AnimationsEnabled || transform.ScaleX != 1 || transform.ScaleY != 1 ||
+                transform.TranslateX != 0 || transform.TranslateY != 0)
+                throw new InvalidOperationException($"{pill.Name} must stretch only with motion enabled and settle at its natural size.");
         }
 
         void CheckTabIndicator(RadioButton selected)

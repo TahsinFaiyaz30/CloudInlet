@@ -330,11 +330,7 @@
                                 <!-- One indicator follows both tabs, including keyboard and search selection. -->
                                 <Border x:Name="FileSelectionPill" Width="16" Height="3" CornerRadius="2"
                                         HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"
-                                        Background="{ThemeResource AccentFillColorDefaultBrush}">
-                                    <Border.Transitions>
-                                        <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
-                                    </Border.Transitions>
-                                </Border>
+                                        Background="{ThemeResource AccentFillColorDefaultBrush}" />
                             </Grid>
                             <Button x:Name="CloudTransferAction" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
                                     Click="CloudTransfer_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="36">
@@ -1569,10 +1565,6 @@
         </NavigationView>
         <Border x:Name="SidebarPill" Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top"
                 Width="3" Height="16" CornerRadius="2" IsHitTestVisible="False" Visibility="Collapsed"
-                Background="{ThemeResource NavigationViewSelectionIndicatorForeground}">
-            <Border.Transitions>
-                <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
-            </Border.Transitions>
-        </Border>
+                Background="{ThemeResource NavigationViewSelectionIndicatorForeground}" />
     </Grid>
 </Window>
