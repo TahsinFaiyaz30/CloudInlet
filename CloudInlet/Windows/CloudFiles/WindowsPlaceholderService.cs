@@ -312,12 +312,28 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         return Task.CompletedTask;
     }
 
-    public Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default)
+    private static async ValueTask<ProtectedHandle> OpenExclusiveAsync(string path, CancellationToken ct)
+    {
+        // A scanner or another Cloud Files callback can still own a short-lived
+        // oplock. Only retry acquiring the handle, before verifying or changing data.
+        const int cannotBreakOplock = unchecked((int)0x80070322);
+        for (var retry = 0; ; retry++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { return Open(path, exclusive: true); }
+            catch (Exception error) when (error.HResult == cannotBreakOplock && retry < 4)
+            {
+                await Task.Delay(40 << retry, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public async Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default)
     {
         var path = ValidateFilePath(fullPath);
-        return Task.Run(() =>
+        await Task.Run(async () =>
         {
-            TransferResources.Hashing.Wait(cancellationToken);
+            await TransferResources.Hashing.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
             cancellationToken.ThrowIfCancellationRequested();
@@ -325,7 +341,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
             // Conversion and in-sync metadata accept caller WRITE_DAC authorization.
             // Requesting FILE_WRITE_DATA needlessly rejects readable READONLY files;
             // the exclusive read oplock still protects the final hash and native marking.
-            using var handle = Open(path, exclusive: true);
+            using var handle = await OpenExclusiveAsync(path, cancellationToken).ConfigureAwait(false);
             if (IsPlaceholder(path))
             {
                 var beforeUpload = ReadPlaceholder(handle).Info;
@@ -352,14 +368,14 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
                 else
                     Check(CfConvertToPlaceholder(handle, identity, (uint)identity.Length, 1, IntPtr.Zero, IntPtr.Zero));
                 Check(CfSetInSyncState(handle, 1, 0, IntPtr.Zero));
-                // Windows' in-sync transition need not produce a directory attribute event on
-                // every build. Retry deferred Shell unpin intent after a verified upload too.
-                QueuePinChange(path);
             }
             finally { CfReleaseProtectedHandle(handle); }
             }
             finally { TransferResources.Hashing.Release(); }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
+        // The pin worker may need its own exclusive handle. Hand off only after
+        // the verified upload's protected handle has been fully released.
+        QueuePinChange(path);
     }
 
     private static string HashProtectedFile(IntPtr handle, long length, CancellationToken cancellationToken)
@@ -1121,7 +1137,10 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         var previous = _knownPinStates.GetValueOrDefault(information.FileId);
         if (information.PinState != 2) _pendingDehydration.TryRemove(information.FileId, out _);
         if (information.PinState == 2 && (information.InSyncState != 1 || information.ModifiedDataSize != 0))
+        {
             _pendingDehydration[information.FileId] = 0;
+            return; // MarkInSyncAsync will requeue after verifying this edit.
+        }
         if (startup && information.PinState == 2 && previous == 0 && !_pendingDehydration.ContainsKey(information.FileId))
         {
             _knownPinStates[information.FileId] = 2;
@@ -1133,7 +1152,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         {
             // The exclusive oplock plus a second dirty check protects edits racing a
             // Shell unpin notification. Never dehydrate an unuploaded or anonymous file.
-            using var handle = Open(item, exclusive: true);
+            using var handle = await OpenExclusiveAsync(item, ct).ConfigureAwait(false);
             var current = ReadPlaceholder(handle);
             if (current.Info.FileId != information.FileId || current.Info.PinState != 2 || current.Info.InSyncState != 1 ||
                 current.Info.ModifiedDataSize != 0 || current.File is null) return;
