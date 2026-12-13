@@ -24,6 +24,7 @@ public sealed partial class MainWindow
     private string? _scheduledBackupRevision;
     private async void AddScheduledBackup_Click(object sender, RoutedEventArgs args)
     {
+        AddFolderFlyout.Hide();
         if (_busy || _viewModel.Preview is not null) return;
         try
         {
@@ -34,6 +35,7 @@ public sealed partial class MainWindow
             if (choice?.Destination is not { } destination) return;
             await _controller.StartCloudTransferAsync(source, destination, TransferOperation.Copy, TransferConflictPolicy.Replace,
                 choice.Exclusions, ConnectorToken, folderBackup: true);
+            if (!_closed && _currentPage == "backup") BackupJobsTab.IsChecked = true;
             ShowInfo("Folder backup started.");
         }
         catch (OperationCanceledException) { }
@@ -42,6 +44,7 @@ public sealed partial class MainWindow
 
     private async void AddConnectorSync_Click(object sender, RoutedEventArgs args)
     {
+        AddFolderFlyout.Hide();
         if (_busy || _viewModel.Preview is not null) return;
         try
         {
@@ -59,6 +62,7 @@ public sealed partial class MainWindow
             dialog.Content = panel;
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking || picker.Location is not { } selected) return;
             await _controller.AddConnectorRootAsync(path, selected, ConnectorToken);
+            if (!_closed && _currentPage == "backup") BackupJobsTab.IsChecked = true;
             ShowInfo("Windows sync started.");
         }
         catch (OperationCanceledException) { }
@@ -68,15 +72,31 @@ public sealed partial class MainWindow
     private void RenderScheduledBackups(IReadOnlyList<TransferJobSnapshot> jobs)
     {
         var backups = jobs.Where(j => j.Plan.IsFolderBackup).ToArray();
-        var revision = string.Join("|", backups.Select(j => j.Plan.Id + ":" + j.State)) + ":" + _controller.AccountsVersion + ":" + string.Join("|", _controller.ConnectorRoots.Select(p => p.Id + p.Stopping));
+        var roots = _controller.ConnectorRoots.Select(p => (Root: p, Status: _controller.ConnectorRootStatus(p.Path))).ToArray();
+        var revision = string.Join("|", backups.Select(j => $"{j.Plan.Id}:{j.State}:{j.Error}")) + ":" + _controller.AccountsVersion +
+            ":" + string.Join("|", roots.Select(p => $"{p.Root.Id}:{p.Root.Stopping}:{p.Status?.State}:{(p.Status?.State == ClientState.Attention ? p.Status.Message : "")}"));
         if (revision == _scheduledBackupRevision) return;
         _scheduledBackupRevision = revision;
         ScheduledBackups.Children.Clear();
-        foreach (var root in _controller.ConnectorRoots)
+        var empty = backups.Length + roots.Length == 0;
+        NoBackupJobs.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        BackupJobHeading.Visibility = ScheduledBackups.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        var count = backups.Length + roots.Length;
+        BackupJobHeading.Text = count == 1 ? "1 job across all accounts" : $"{count} jobs across all accounts";
+        foreach (var (root, snapshot) in roots)
         {
-            var panel = new StackPanel { Spacing = 6 };
-            panel.Children.Add(SourceImportDialog.Heading(root.Location.DisplayName));
-            panel.Children.Add(SourceImportDialog.Text(root.Path + " ↔ " + root.Location.Path));
+            var status = root.Stopping ? "Stop requested" : snapshot?.State switch
+            {
+                ClientState.UpToDate => "Up to date",
+                ClientState.Attention => snapshot.Message,
+                ClientState.Syncing => "Syncing",
+                ClientState.Paused => "Paused",
+                ClientState.Offline => "Offline",
+                ClientState.NotConnected => "Disconnected",
+                _ => "Connecting"
+            };
+            var actions = AddBackupJobRow(root.Path, root.Location, true, status,
+                snapshot?.State == ClientState.Attention || root.Stopping);
             var stop = SourceImportDialog.ActionButton(root.Stopping ? "Retry stop" : "Stop Windows sync");
             stop.Click += async (_, _) =>
             {
@@ -87,23 +107,26 @@ public sealed partial class MainWindow
                 }
                 catch (Exception e) { if (!_closed) ShowError(e); }
             };
-            panel.Children.Add(stop); ScheduledBackups.Children.Add(panel);
+            actions.Children.Add(stop);
         }
         foreach (var job in backups)
         {
             var id = job.Plan.Id;
             var target = job.Plan.Destination;
-            var row = new StackPanel { Spacing = 6 };
-            row.Children.Add(SourceImportDialog.Heading(job.Plan.Source.DisplayName));
-            var account = Manager.Snapshot.Installed.GetValueOrDefault(target.Provider)?.Current.Manifest;
-            var name = account is null ? target.DisplayName : _controller.ServiceAccounts(account).FirstOrDefault(a => a.Id == target.AccountId).Name ?? target.DisplayName;
-            row.Children.Add(SourceImportDialog.Text($"{job.Plan.Source.Path} → {name} · {target.DisplayName} /{target.Path.Trim('/')}"));
-            row.Children.Add(SourceImportDialog.Text(job.State == TransferJobState.Completed ? "Watching for changes" : job.Error ?? job.State.ToString(), true));
+            var status = job.State switch
+            {
+                TransferJobState.Completed => "Watching for changes",
+                TransferJobState.Running => "Backing up",
+                TransferJobState.Discovering => "Checking for changes",
+                TransferJobState.Attention => job.Error ?? "Needs attention",
+                _ => job.Error ?? job.State.ToString()
+            };
+            var actions = AddBackupJobRow(job.Plan.Source.Path, target, false, status, job.State == TransferJobState.Attention);
             if (job.State is TransferJobState.Paused or TransferJobState.Attention)
             {
                 var resume = SourceImportDialog.ActionButton("Resume backup");
                 resume.Click += async (_, _) => await ControlCloudJobAsync(() => _controller.ResumeCloudTransferAsync(id, ConnectorToken));
-                row.Children.Add(resume);
+                actions.Children.Add(resume);
             }
             var stop = SourceImportDialog.ActionButton("Stop backup");
             stop.Click += async (_, _) => await ControlCloudJobAsync(async () =>
@@ -111,15 +134,44 @@ public sealed partial class MainWindow
                 if (await ConfirmConnectorAsync("Stop this folder backup?", SourceImportDialog.Text("Files already copied stay in your cloud account and on this PC."), "Stop backup"))
                     await _controller.CancelCloudTransferAsync(id);
             });
-            row.Children.Add(stop); ScheduledBackups.Children.Add(SourceImportDialog.Surface(row));
+            actions.Children.Add(stop);
         }
+        UpdateFolderCardLayouts();
+    }
+
+    private StackPanel AddBackupJobRow(string path, TransferLocation target, bool twoWay, string status, bool warning)
+    {
+        var provider = Manager.Snapshot.Installed.GetValueOrDefault(target.Provider)?.Current.Manifest;
+        var account = provider is null ? null : _controller.ServiceAccounts(provider).FirstOrDefault(a => a.Id == target.AccountId).Name;
+        var cloud = string.IsNullOrEmpty(account) || account == target.DisplayName ? target.DisplayName : $"{account} · {target.DisplayName}";
+        if (target.Path.Trim('/').Length > 0) cloud += "/" + target.Path.Trim('/');
+        var title = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        var details = new StackPanel { Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
+        var state = SourceImportDialog.Text($"{(twoWay ? "Two-way sync" : "One-way backup")} · {status}", true);
+        if (warning)
+        {
+            state.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["CloudInletAttentionTextStyle"];
+            state.FontSize = 14;
+        }
+        details.Children.Add(state);
+        var route = CreateFolderLocation($"{path}  {(twoWay ? "↔" : "→")}  {cloud}");
+        route.TextWrapping = TextWrapping.Wrap;
+        details.Children.Add(route);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var card = new CommunityToolkit.WinUI.Controls.SettingsCard
+        {
+            Header = CreateFolderTitle(title.Length == 0 ? path : title),
+            HeaderIcon = FluentIcons.Create(twoWay ? "sync" : "upload", 28),
+            Description = details, Content = actions, Padding = new Thickness(16, 12, 16, 12)
+        };
+        ScheduledBackups.Children.Add(card);
+        return actions;
     }
 
     private long _renderedAccountsVersion = -1;
     private void RefreshAccountChoices()
     {
         if (_viewModel.Preview is not null || _closed) return;
-        FileAccountPicker.IsEnabled = BackupAccountPicker.IsEnabled = !_busy && !_importInProgress && _backupJobs.Count == 0;
         var version = _controller.AccountsVersion;
         if (version == _renderedAccountsVersion) return;
         var manifest = Manager.Snapshot.Installed.GetValueOrDefault("b2")?.Current.Manifest;
@@ -130,22 +182,23 @@ public sealed partial class MainWindow
         var stamp = System.Text.Json.JsonSerializer.Serialize(new
         {
             accounts = accounts.Select(a => new { a.Id, a.Name }),
-            profiles = profiles.Select(p => p.Profile.BackupAccountId),
+            profiles = profiles.Select(p => new { p.Profile.BackupAccountId, p.Label }),
             preferred = _controller.DefaultAccount("b2")
         });
         if (_accountsRevision == stamp) return;
         _accountsRevision = stamp;
+        _backupPresentationRevision = "";
         _bindingAccounts = true;
         try
         {
             if (_selectedBackup is not null && !profiles.Any(p => p.Profile == _selectedBackup)) _selectedBackup = null;
             if (profiles.Length > 0 && !profiles.Any(p => p.Profile == BackupController)) _selectedBackup = profiles[0].Profile;
+            FileAccountPicker.DisplayMemberPath = nameof(BackupChoice.Label);
             foreach (var picker in new[] { BackupAccountPicker, FileAccountPicker })
             {
-                picker.DisplayMemberPath = nameof(BackupChoice.Label);
                 picker.ItemsSource = profiles;
                 picker.SelectedItem = profiles.FirstOrDefault(p => p.Profile == BackupController);
-                picker.Visibility = profiles.Length > 1 || profiles.Length > 0 && picker == BackupAccountPicker ? Visibility.Visible : Visibility.Collapsed;
+                picker.Visibility = profiles.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
             }
             B2AccountsPanel.Visibility = accounts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             B2AccountsList.Children.Clear();

@@ -388,6 +388,7 @@ public partial class App : Microsoft.UI.Xaml.Application
                     await ApprovalWindow.ValidateAsync(MainWindow, output, smokeTheme ?? "Dark");
                 }
                 else if (commandLine.Contains("--ui-smoke-drives")) await MainWindow.RunDriveUiValidationAsync(output);
+                else if (commandLine.Contains("--ui-smoke-backup")) await MainWindow.RunBackupUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-web")) await MainWindow.RunWebWorkspaceUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-connectors")) await MainWindow.RunConnectorUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-updates")) await MainWindow.RunUpdateOnlyUiValidationAsync(output);
@@ -518,6 +519,7 @@ public partial class App : Microsoft.UI.Xaml.Application
                 if (trayOnly) launch.ArgumentList.Add("--ui-smoke-tray");
                 if (Environment.GetCommandLineArgs().Contains("--ui-smoke-updates")) launch.ArgumentList.Add("--ui-smoke-updates");
                 if (Environment.GetCommandLineArgs().Contains("--ui-smoke-layout")) launch.ArgumentList.Add("--ui-smoke-layout");
+                if (Environment.GetCommandLineArgs().Contains("--ui-smoke-backup")) launch.ArgumentList.Add("--ui-smoke-backup");
                 if (Environment.GetCommandLineArgs().Contains("--ui-smoke-connectors")) launch.ArgumentList.Add("--ui-smoke-connectors");
                 var initialPage = Environment.GetCommandLineArgs().FirstOrDefault(arg => arg.StartsWith("--page=", StringComparison.Ordinal));
                 if (initialPage is not null) launch.ArgumentList.Add(initialPage);

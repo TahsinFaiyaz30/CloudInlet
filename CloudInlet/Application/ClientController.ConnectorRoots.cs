@@ -21,6 +21,7 @@ public sealed partial class ClientController
     private volatile ConnectorRootPlan[] _connectorRootPlans = [];
     private string ConnectorRootFile => Path.Combine(_storage.DirectoryPath, "connector-sync-roots.json");
     internal IReadOnlyList<ConnectorRootPlan> ConnectorRoots => _connectorRootPlans;
+    internal SyncSnapshot? ConnectorRootStatus(string path) => _connectorSnapshots.GetValueOrDefault(path);
     internal ConnectorRootPlan? ConnectorRootFor(ActivityLocation location) => _connectorRootPlans.FirstOrDefault(r =>
         string.Equals(r.Path, location.RootPath, StringComparison.OrdinalIgnoreCase) && r.Container == location.BucketId && r.Prefix == location.Prefix);
     private void CheckConnectorRootOverlap(string path, string storageIdentity, string prefix)

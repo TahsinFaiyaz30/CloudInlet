@@ -54,7 +54,9 @@ public sealed partial class MainWindow
     [
         new("Home", "overview", "overview status sync pause recent"),
         new("Activity", "activity", "transfer queue progress history speed copy move files resume cancel"),
-        new("Folder backup", "backup", "desktop documents pictures downloads folders custom import cleanup purge"),
+        new("Folder backup", "backup", "desktop documents pictures downloads windows folders personal custom back up in place"),
+        new("Backup jobs", "backup/jobs", "folder backup one-way two-way sync cloud recurring connector"),
+        new("Backup tools", "backup/tools", "folder backup import transfer cleanup purge cloud files exclusions"),
         new("Storage", "files", "backed-up files explorer versions restore download pin free space"),
         new("Virtual drives", "files/drives", "storage files explorer mount eject disk letter accounts"),
         new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices share sharing"),
@@ -124,6 +126,7 @@ public sealed partial class MainWindow
         {
             if (_closed || _uiSettings.AnimationsEnabled) return;
             _tabMotion.Stop();
+            _backupMotion.Stop();
             _sidebarMotion.Stop();
         });
 
@@ -159,7 +162,7 @@ public sealed partial class MainWindow
     {
         "overview" => "Your files, folders, and cloud activity at a glance.",
         "activity" => "",
-        "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
+        "backup" => "",
         "files" => "",
         "web" => _workspaceView is { Depth: > 0 } ? "" : "Manage your workspace, storage locations and browser access.",
         "services" => "Connect your storage accounts and manage their connectors.",
@@ -210,7 +213,8 @@ public sealed partial class MainWindow
     private void ReflowPageTitleRow()
     {
         if (PageTitleRow.ActualWidth <= 0) return;
-        var action = MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
+        var backup = BackupSections.Visibility == Visibility.Visible;
+        var action = backup ? AddBackupAction : MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
         var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
         PageTitle.Measure(unconstrained);
         var width = PageTitleRow.ActualWidth;
@@ -222,20 +226,21 @@ public sealed partial class MainWindow
             actionWidth = action.DesiredSize.Width + PageTitleRow.ColumnSpacing;
         }
         var stack = width < titleWidth + actionWidth && actionWidth > 0;
-        var files = FileSections.Visibility == Visibility.Visible;
-        if (files)
+        var sections = backup ? BackupSections : FileSections;
+        var hasSections = sections.Visibility == Visibility.Visible;
+        if (hasSections)
         {
             // Reserve the drive action on all views so switching never shifts the tabs.
             var scale = Math.Max(1, _uiSettings.TextScaleFactor);
-            FileSections.Width = Math.Min(width, Math.Ceiling(292 * scale));
-            var below = width < titleWidth + FileSections.Width + 2 * PageTitleRow.ColumnSpacing +
+            sections.Width = Math.Min(width, Math.Ceiling((backup ? 344 : 292) * scale));
+            var below = width < titleWidth + sections.Width + 2 * PageTitleRow.ColumnSpacing +
                 Math.Max(130 * scale, action.DesiredSize.Width);
-            Grid.SetRow(FileSections, below ? stack ? 2 : 1 : 0);
-            Grid.SetColumn(FileSections, below ? 0 : 1);
-            Grid.SetColumnSpan(FileSections, below ? 3 : 1);
-            FileSections.Margin = new Thickness(0, below ? 10 : 0, 0, 0);
+            Grid.SetRow(sections, below ? stack ? 2 : 1 : 0);
+            Grid.SetColumn(sections, below ? 0 : 1);
+            Grid.SetColumnSpan(sections, below ? 3 : 1);
+            sections.Margin = new Thickness(0, below ? 10 : 0, 0, 0);
         }
-        Grid.SetColumnSpan(PageTitle, files && Grid.GetRow(FileSections) == 0 ? 1 : 2);
+        Grid.SetColumnSpan(PageTitle, hasSections && Grid.GetRow(sections) == 0 ? 1 : 2);
         PageTitleRow.RowSpacing = stack ? 6 : 0;
         Grid.SetColumn(action, stack ? 0 : 2);
         Grid.SetColumnSpan(action, stack ? 3 : 1);

@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private bool _savingNotifications;
 
     public void ShowUpdates() { RequestNavigationRoute("settings/about"); ShowWindow(); }
-    public void ShowBackupSettings() { RequestNavigationRoute("backup"); ShowWindow(); }
+    public void ShowBackupSettings() { BackupFoldersTab.IsChecked = true; RequestNavigationRoute("backup"); ShowWindow(); }
 
     public async Task RunNotificationUpdateAsync(bool install, string version)
     {

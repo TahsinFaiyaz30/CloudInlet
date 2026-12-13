@@ -108,7 +108,12 @@ public sealed partial class MainWindow
             ReopenNavigationSearch();
             return;
         }
-        if (route == "files/drives")
+        if (route is "backup" or "backup/jobs" or "backup/tools")
+        {
+            (route == "backup/jobs" ? BackupJobsTab : route == "backup/tools" ? BackupToolsTab : BackupFoldersTab).IsChecked = true;
+            route = "backup";
+        }
+        else if (route == "files/drives")
         {
             VirtualDrivesTab.IsChecked = true;
             route = "files";
@@ -132,6 +137,7 @@ public sealed partial class MainWindow
     private static string NavigationSearchGlyph(string route) => route switch
     {
         "overview" => "\uE80F", "activity" => "\uE81C", "backup" => "\uE8B7", "files" or "files/drives" => "\uEDA2",
+        "backup/jobs" => "\uE895", "backup/tools" => "\uE90F",
         "web" => "\uE774",
         "services" or "settings/account" or "settings/onedrive" => "\uE753",
         _ => "\uE713"
