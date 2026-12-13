@@ -17,7 +17,7 @@
                 <Setter Property="FocusVisualMargin" Value="-1" />
                 <Setter Property="MinWidth" Value="0" />
                 <Setter Property="MinHeight" Value="36" />
-                <Setter Property="Padding" Value="8,6" />
+                <Setter Property="Padding" Value="8,5,8,7" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="RadioButton">
@@ -232,6 +232,8 @@
             ItemInvoked="Navigation_ItemInvoked"
             Background="Transparent">
             <NavigationView.Resources>
+                <!-- The travelling indicator below is shared by the menu and Settings. -->
+                <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="Transparent" />
                 <!-- Native Windows layering: a quiet commanding layer over
                      Mica Alt, followed by one continuous content surface. -->
                 <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
@@ -309,9 +311,7 @@
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="FileSelection" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
-                                        IsHitTestVisible="False">
-                                    <Border.Transitions><TransitionCollection><RepositionThemeTransition /></TransitionCollection></Border.Transitions>
-                                </Border>
+                                        IsHitTestVisible="False" />
                                 <RadioButton x:Name="BackedUpFilesTab" Style="{StaticResource FilesViewButton}" GroupName="FilesView"
                                              IsChecked="True" Checked="FileSection_Checked" AutomationProperties.Name="Backed-up files">
                                     <Grid ColumnSpacing="8">
@@ -336,6 +336,14 @@
                                         <TextBlock Grid.Column="1" Text="Tools" TextWrapping="Wrap" VerticalAlignment="Center" />
                                     </Grid>
                                 </RadioButton>
+                                <!-- A single indicator moves between the three columns, including keyboard and search selection. -->
+                                <Border x:Name="FileSelectionPill" Width="16" Height="3" CornerRadius="2"
+                                        HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"
+                                        Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                    <Border.Transitions>
+                                        <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
+                                    </Border.Transitions>
+                                </Border>
                             </Grid>
                             <Button x:Name="CloudTransferAction" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
                                     Click="CloudTransfer_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="36">
@@ -1605,5 +1613,12 @@
                 </Grid>
             </Grid>
         </NavigationView>
+        <Border x:Name="SidebarPill" Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Top"
+                Width="3" Height="16" CornerRadius="2" IsHitTestVisible="False" Visibility="Collapsed"
+                Background="{ThemeResource NavigationViewSelectionIndicatorForeground}">
+            <Border.Transitions>
+                <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
+            </Border.Transitions>
+        </Border>
     </Grid>
 </Window>

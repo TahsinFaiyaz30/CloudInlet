@@ -106,14 +106,38 @@ public sealed partial class MainWindow
     private void SelectNavigationSection(object? selected)
     {
         if (selected is not NavigationViewItem selectedItem) return;
-        // A subpage may retain the same SelectedItem while native containers
-        // have been retemplated. Keep every visible container in agreement.
+        // Keep a single selection change, including navigation from the tray.
+        if (!ReferenceEquals(Navigation.SelectedItem, selectedItem))
+            Navigation.SelectedItem = selectedItem;
+
+        // Retemplating can leave a stale container even on the same subpage.
+        // Repair only those flags that WinUI didn't already update.
         foreach (var item in Navigation.MenuItems.Concat(Navigation.FooterMenuItems).OfType<NavigationViewItem>())
-            if (!ReferenceEquals(item, selectedItem)) item.IsSelected = false;
-        if (Navigation.SettingsItem is NavigationViewItem settings && !ReferenceEquals(settings, selectedItem))
+            if (item.IsSelected && !ReferenceEquals(item, selectedItem)) item.IsSelected = false;
+        if (Navigation.SettingsItem is NavigationViewItem { IsSelected: true } settings && !ReferenceEquals(settings, selectedItem))
             settings.IsSelected = false;
-        Navigation.SelectedItem = selectedItem;
-        selectedItem.IsSelected = true;
+        if (!selectedItem.IsSelected) selectedItem.IsSelected = true;
+    }
+
+    private void SidebarItem_ViewportChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+    {
+        if (ReferenceEquals(sender, Navigation.SelectedItem)) PositionSidebarPill(args.EffectiveViewport);
+    }
+
+    // A single pill can cross intervening rows. Per-item indicators are clipped
+    // at each container's edges. Follow the selected row through scroll and reflow.
+    private void PositionSidebarPill(global::Windows.Foundation.Rect? viewport = null)
+    {
+        if (Navigation.SelectedItem is not NavigationViewItem { IsLoaded: true, ActualHeight: > 0 } item ||
+            (Navigation.DisplayMode == NavigationViewDisplayMode.Minimal && !Navigation.IsPaneOpen) ||
+            (viewport is { } clip && (clip.Width <= 0 || clip.Top > item.ActualHeight / 2 || clip.Bottom < item.ActualHeight / 2)))
+        {
+            SidebarPill.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var origin = item.TransformToVisual(Navigation).TransformPoint(new(0, item.ActualHeight / 2));
+        SidebarPill.Margin = new Thickness(origin.X + 4, origin.Y - SidebarPill.Height / 2, 0, 0);
+        SidebarPill.Visibility = Visibility.Visible;
     }
 
     private string PageDescriptionForRoute() => _currentPage switch
@@ -186,7 +210,7 @@ public sealed partial class MainWindow
         var files = FileSections.Visibility == Visibility.Visible;
         if (files)
         {
-            // Reserve the drive action on both views so switching never shifts the tabs.
+            // Reserve the drive action on all views so switching never shifts the tabs.
             var scale = Math.Max(1, _uiSettings.TextScaleFactor);
             FileSections.Width = Math.Min(width, Math.Ceiling(388 * scale));
             var below = width < titleWidth + FileSections.Width + 2 * PageTitleRow.ColumnSpacing +

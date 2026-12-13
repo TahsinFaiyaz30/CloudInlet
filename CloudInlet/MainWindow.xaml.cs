@@ -178,6 +178,7 @@ public sealed partial class MainWindow : Window
         Navigation.Loaded += Navigation_Loaded;
         Navigation.RegisterPropertyChangedCallback(NavigationView.SelectedItemProperty, (_, _) =>
         {
+            PositionSidebarPill();
             if (!_initialNavigationReady.Task.IsCompletedSuccessfully) return;
             // A native reset can clear the dependency property after SelectionChanged returns.
             // Restore only if no newer user selection has taken its place.
@@ -205,11 +206,17 @@ public sealed partial class MainWindow : Window
         FilesPage.SizeChanged += (_, _) => UpdateResponsiveLayout();
         SettingsPage.SizeChanged += (_, _) => UpdateResponsiveLayout();
         ActivityPage.SizeChanged += (_, _) => UpdateResponsiveLayout();
-        Navigation.DisplayModeChanged += (_, _) => UpdateResponsiveLayout();
-        Navigation.PaneOpened += (_, _) => UpdateResponsiveLayout();
-        Navigation.PaneClosed += (_, _) => UpdateResponsiveLayout();
+        Navigation.DisplayModeChanged += (_, _) => UpdateNavigationLayout();
+        Navigation.PaneOpened += (_, _) => UpdateNavigationLayout();
+        Navigation.PaneClosed += (_, _) => UpdateNavigationLayout();
         _uiSettings.TextScaleFactorChanged += TextScaleFactor_Changed;
         RootGrid.Loaded += (_, _) => { MeasureNavigationPane(); RefreshFolderIconSources(); };
+
+        void UpdateNavigationLayout()
+        {
+            UpdateResponsiveLayout();
+            PositionSidebarPill();
+        }
     }
 
     public void ShowWindow()
@@ -298,6 +305,15 @@ public sealed partial class MainWindow : Window
             {
                 settingsItem.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["CloudInletNavigationItemStyle"];
                 settingsItem.Icon = FluentIcons.Create("settings");
+            }
+            foreach (var item in Navigation.MenuItems.Concat(Navigation.FooterMenuItems)
+                         .Append(Navigation.SettingsItem).OfType<NavigationViewItem>().Distinct())
+            {
+                item.EffectiveViewportChanged += SidebarItem_ViewportChanged;
+                item.Unloaded += (_, _) =>
+                {
+                    if (ReferenceEquals(item, Navigation.SelectedItem)) SidebarPill.Visibility = Visibility.Collapsed;
+                };
             }
             _navigationTemplateReady = true;
             ApplyNavigationRoute(_pendingInitialRoute);
@@ -1122,6 +1138,7 @@ public sealed partial class MainWindow : Window
         if (FilesPage is null || DrivesSection is null || BackedUpFilesSection is null || FileToolsSection is null ||
             sender is not RadioButton tab) return;
         Grid.SetColumn(FileSelection, Grid.GetColumn(tab));
+        Grid.SetColumn(FileSelectionPill, Grid.GetColumn(tab));
         var section = tab == VirtualDrivesTab ? DrivesSection : tab == FileToolsTab ? FileToolsSection : BackedUpFilesSection;
         DrivesSection.Visibility = section == DrivesSection ? Visibility.Visible : Visibility.Collapsed;
         FileToolsSection.Visibility = section == FileToolsSection ? Visibility.Visible : Visibility.Collapsed;

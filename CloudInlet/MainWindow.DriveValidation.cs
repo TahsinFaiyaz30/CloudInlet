@@ -25,6 +25,7 @@ public sealed partial class MainWindow
             BackedUpFilesTab.IsChecked = true;
             FilePathBox.Text = "";
             await Task.Delay(300);
+            CheckTabIndicator(BackedUpFilesTab);
             if (FileActions.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
                 BackedUpFilesSection.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
                 DrivesSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed)
@@ -39,6 +40,7 @@ public sealed partial class MainWindow
             VirtualDrivesTab.IsChecked = true;
             RenderMountedDrives([]);
             await Task.Delay(400);
+            CheckTabIndicator(VirtualDrivesTab);
             if (DrivesEmpty.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
                 BackedUpFilesSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
                 MountDriveButton.Visibility != Microsoft.UI.Xaml.Visibility.Visible)
@@ -77,6 +79,7 @@ public sealed partial class MainWindow
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drive-retry-{width}-{theme}.png"));
             FileToolsTab.IsChecked = true;
             await Task.Delay(400);
+            CheckTabIndicator(FileToolsTab);
             if (!FindDestinations("Tools").Any(d => d.Title == "Tools" && d.Route == "files/tools"))
                 throw new InvalidOperationException("Tools must be reachable through the application search.");
             if (DrivesSection.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
@@ -93,6 +96,14 @@ public sealed partial class MainWindow
             BackedUpFilesTab.IsChecked = true;
             if (FilePathBox.Text != @"Documents\Report.docx")
                 throw new InvalidOperationException("Switching to other views must keep the selected file.");
+        }
+
+        void CheckTabIndicator(RadioButton selected)
+        {
+            var pill = FileSelectionPill.TransformToVisual(selected).TransformPoint(new(FileSelectionPill.ActualWidth / 2, FileSelectionPill.ActualHeight));
+            if (selected.IsChecked != true || FileSelectionPill.ActualWidth <= 0 ||
+                Math.Abs(pill.X - selected.ActualWidth / 2) > 1 || Math.Abs(pill.Y - selected.ActualHeight) > 1)
+                throw new InvalidOperationException("The Files indicator must sit under the center of the selected tab.");
         }
     }
 }

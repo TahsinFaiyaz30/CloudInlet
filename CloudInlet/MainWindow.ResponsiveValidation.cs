@@ -118,6 +118,13 @@ public sealed partial class MainWindow
                 UpdateResponsiveLayout(); RootGrid.UpdateLayout();
                 foreach (var scroll in new[] { OverviewPage, BackupPage, SettingsPage, FilesPage }) scroll.ChangeView(null, 0, null, true);
                 await Task.Delay(100);
+                if (Navigation.DisplayMode != NavigationViewDisplayMode.Minimal && Navigation.SelectedItem is NavigationViewItem item)
+                {
+                    var center = item.TransformToVisual(Navigation).TransformPoint(new Point(0, item.ActualHeight / 2));
+                    Require(SidebarPill.Visibility == Visibility.Visible &&
+                        Math.Abs(SidebarPill.Margin.Top + SidebarPill.Height / 2 - center.Y) <= 1,
+                        $"Sidebar indicator must follow {route}.");
+                }
                 await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"responsive-{name}-{width}{suffix}.png"));
             }
             void Require(bool condition, string message)
