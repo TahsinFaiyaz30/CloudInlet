@@ -6,8 +6,8 @@ The Settings catalog presents the product's planned direction without enabling u
 | --- | --- | --- |
 | Native backup | Available for Backblaze B2 | Windows personal-folder defaults, custom folder backup, Explorer status, background sync, and Files On-Demand |
 | Direct transfers | Available for OneDrive and Backblaze B2 | Reviewed Copy/Move between accounts or explicit local folders, RAM-only cloud relay and durable restart progress |
-| Virtual drive | Coming soon | Browse cloud storage through a mounted drive |
-| Read-only access | Coming soon | Browse and download without modifying remote content |
+| Virtual drive | Available for compatible connector accounts | Mount multiple locations with separate letters, access modes and startup reconnect |
+| Read-only access | Available for virtual drives | Browse and download without modifying remote content |
 
 Planned native providers include Amazon S3, Azure Blob Storage, Google Cloud Storage, Google Drive, OneDrive, SharePoint, Dropbox, Box, Nextcloud, ownCloud, OpenCloud, pCloud, Seafile, and Infomaniak kDrive.
 

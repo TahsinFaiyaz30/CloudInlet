@@ -36,7 +36,7 @@ The Windows app can publish version-specific, temporary file permissions from a 
 - Notification area icon and activity flyout with live per-file uploads/downloads, waiting counts, recent history, pause/resume, quick settings, and full settings. Activity includes All activity, In progress, Queued, and History filters.
 - Native Windows notifications with action buttons for reviewing problems, retrying sync, opening folders, and downloading or installing the matching update. Notification categories, completion summaries, and sound are configurable under Settings → Notifications.
 - Files On-Demand, native Explorer status, download progress, always-available files, and freeing local space.
-- Optional read-only virtual drives for connected accounts. Choose a different drive letter for each storage location.
+- Virtual drives in File Explorer. Choose a letter and access mode for each connected location.
 - Windows Storage Sense integration for eligible clean, unpinned cloud content. Windows owns cache retention; configure it through **Settings → Files and storage → Windows Storage Sense**.
 - Backup for Desktop, Documents, Pictures, Music, Videos, Downloads, Favorites, Contacts, Saved Games, Links, Searches, and 3D Objects where Windows makes them available. Choose the current Windows folder, its matching folder in another cloud account, or a browsed folder. Copy, verified move, and turning on without importing are explicit choices before changing the real Windows default location.
 - Custom personal folder backup in its existing location, with its own native sync root. No symlinks or mounted drives.
@@ -69,13 +69,19 @@ For a per-user installation, run **`Install.ps1` from the extracted release fold
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 ```
 
-## Browse a cloud location as a drive
+## Use a cloud location as a drive
 
-[WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos
+Starting in 1.5.0, CloudInlet uses the built-in Windows network drive support. If you used a read-only drive in 1.4.4, mount it once in this version and choose the access you want. CloudInlet no longer requires WinFsp.
 
-Install the [WinFsp runtime](https://winfsp.dev/rel/) on Windows. In **Cloud services**, connect an account that supports browsing and reading files. Open **Files → Mount drive**, choose an available letter, select the account and its root or a folder, then choose **Mount drive**. Repeat for other locations. **Open** launches File Explorer. Use **Eject** before disconnecting an account.
+1. Connect an account in **Cloud services**. Go to **Files → Virtual drives → Mount drive** and choose a free letter, an account and a folder or storage root.
+2. Leave **Allow changes in File Explorer** checked to edit cloud files. Turn it off to limit this drive to browsing, opening and copying files out. Available operations depend on the connector and account permissions.
+3. Choose **Mount drive**, then **Open**. Repeat with another letter for additional folders or accounts.
 
-Drives last until you eject them or quit CloudInlet. You can open files and copy them out. Save edits to another location. CloudInlet requests data as applications read it, so an internet connection is required. File previews, indexing and antivirus scans may also request data and incur provider charges. Windows and applications can cache what they read. Drive mounts operate independently of folder backup and CloudInlet Web.
+File Explorer shows a network drive while CloudInlet runs, including in the system tray. Close open files before quitting. CloudInlet disconnects drives on quit and reconnects them when it starts. If a letter is occupied, free it and choose **Retry**, or **Remove** the saved entry and choose another letter. **Eject** disconnects the drive and forgets its startup setting. Cloud files stay in place.
+
+Drives operate independently of folder backup and CloudInlet Web. Changes go to cloud storage, including deletions. The connector determines whether deleted files can be recovered. B2 uses the cloud Trash preference for a drive with a Trash binding. A move can involve several storage operations. If interrupted, check both locations before retrying.
+
+Drives require an internet connection and the built-in [Windows WebClient redirector](https://learn.microsoft.com/en-us/iis/publish/using-webdav/using-the-webdav-redirector). Microsoft has [deprecated WebClient](https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features), so it may be unavailable on some systems. Windows limits file transfers to 50,000,000 bytes by default and limits the size of directory listings. Use **Files → Tools → Copy or move files** for larger items. CloudInlet leaves these system settings alone. Windows may cache files, and previews or indexing can incur provider charges. CloudInlet uses a temporary file during an Explorer upload and deletes it when the write closes.
 
 ## Connect B2
 
@@ -113,9 +119,9 @@ Open **Settings → Transfers and power → Transfer performance** to choose Int
 
 Private unfinished download parts older than seven days are removed during periodic maintenance when unlocked. Managed unfinished uploads are cancelled when their source disappears or their checkpoint has been inactive for seven days. These scratch checkpoints are separate from Windows' downloaded-file cache and from retained Recovery copies.
 
-Deleting a synced file hides the current B2 name while retaining older versions. The bucket owner's B2 lifecycle policies determine how long those versions remain. Changes made on multiple computers are reconciled periodically; conflicting edits are preserved as separate files. CloudInlet is a personal-folder backup/sync client, not a Windows disk image or a consistent snapshot of locked application/registry state.
+With the B2 connector updated to 1.0.11, deleting a synced file on your PC normally moves its cloud copy to Cloud Trash. **Settings → Files and storage → Permanently delete cloud versions** bypasses Trash and deletes reviewed versions. Bucket lifecycle rules still apply. CloudInlet reconciles changes made on multiple computers and preserves conflicting edits as separate files. Folder backup does not create a Windows disk image or a consistent snapshot of locked applications and the registry.
 
-Microsoft's **Windows Backup** app remains tied to Microsoft accounts and OneDrive. CloudInlet uses the documented Windows folder defaults and Cloud Files integration. Files On-Demand supports eligible NTFS folders. The optional read-only drive feature uses WinFsp separately.
+Microsoft's **Windows Backup** app remains tied to Microsoft accounts and OneDrive. CloudInlet uses the documented Windows folder defaults and Cloud Files integration. Files On-Demand supports eligible NTFS folders. Virtual drives use the Windows network redirector independently.
 
 ## Build and verify
 

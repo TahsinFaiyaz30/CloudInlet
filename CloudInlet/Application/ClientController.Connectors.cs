@@ -61,6 +61,8 @@ public sealed partial class ClientController
 
     public string? ConnectorInUse(string id)
     {
+        if (_driveSelections.Values.Any(d => d.Location.Provider == id && d.Issue is null))
+            return "Eject its virtual drives before changing this connector.";
         if (ConnectorRoots.Any(r=>r.Location.Provider==id)) return "Stop its Windows sync folders before removing this connector.";
         if (id == "b2" && (_operations.CurrentCount == 0 || _cloudTransferProviderGate.CurrentCount == 0))
             return "Wait for the current connection or folder operation to finish.";

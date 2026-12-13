@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CloudInlet.Application;
 using CloudInlet.Views;
+using CloudInlet.Windows.Drives;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -11,35 +12,24 @@ namespace CloudInlet;
 public sealed partial class MainWindow
 {
     private CancellationTokenSource? _mountOperation;
-
-    private static TextBlock DriveCredit()
-    {
-        var credit = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
-        var link = new Microsoft.UI.Xaml.Documents.Hyperlink { NavigateUri = new Uri("https://github.com/winfsp/winfsp") };
-        link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "WinFsp - Windows File System Proxy" });
-        credit.Inlines.Add(link);
-        credit.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = ", Copyright (C) Bill Zissimopoulos" });
-        return credit;
-    }
+    private ClientController.DriveSelection[]? _lastDriveSnapshot;
 
     private async void MountDrive_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _viewModel.Preview is not null || _mountOperation is not null) return;
         try
         {
-            if (!ClientController.HasDriveRuntime)
+            if (!_controller.Connectors.AvailableProviders(ClientController.DriveCapabilities)
+                .Any(provider => _controller.ServiceAccounts(provider).Count > 0))
             {
-                var details = new StackPanel { Spacing = 12 };
-                details.Children.Add(SourceImportDialog.Text("CloudInlet uses the WinFsp filesystem driver to show cloud storage as a Windows drive. Install the WinFsp runtime, then choose Mount drive again. Your existing backups work without it."));
-                details.Children.Add(DriveCredit());
-                var setup = new ContentDialog
+                var connect = new ContentDialog
                 {
                     XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme,
-                    Title = "Set up virtual drives", PrimaryButtonText = "Get WinFsp", CloseButtonText = "Close",
-                    Content = details
+                    Title = "Connect a cloud account",
+                    Content = "To mount a drive, connect an account that supports browsing and opening files. Then return to Files to choose a drive letter.",
+                    PrimaryButtonText = "Open cloud services", CloseButtonText = "Cancel"
                 };
-                if (await ShowModalAsync(setup) == ContentDialogResult.Primary)
-                    Process.Start(new ProcessStartInfo("https://winfsp.dev/rel/") { UseShellExecute = true });
+                if (await ShowModalAsync(connect) == ContentDialogResult.Primary) RequestNavigationRoute("services");
                 return;
             }
             var letters = _controller.FreeDriveLetters().Select(letter => letter + ":").ToArray();
@@ -52,26 +42,47 @@ public sealed partial class MainWindow
             var dialog = new ContentDialog
             {
                 XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme,
-                Title = "Mount a read-only drive", PrimaryButtonText = "Mount drive", CloseButtonText = "Cancel",
+                Title = "Mount a drive", PrimaryButtonText = "Mount drive", CloseButtonText = "Cancel",
                 IsPrimaryButtonEnabled = false
             };
+            var changes = new CheckBox { Content = "Allow changes in File Explorer", IsChecked = true };
+            var access = SourceImportDialog.Text("", true);
+            var permissions = new StackPanel { Spacing = 2 };
+            permissions.Children.Add(changes);
+            permissions.Children.Add(access);
+            var options = SourceImportDialog.PairedContent(letterBox, permissions, 240);
+            options.Visibility = Visibility.Collapsed;
             CloudLocationPicker? selection = null;
+            void UpdateAccess()
+            {
+                dialog.IsPrimaryButtonEnabled = selection is { IsWorking: false, Location: not null };
+                options.Visibility = dialog.IsPrimaryButtonEnabled ? Visibility.Visible : Visibility.Collapsed;
+                if (selection?.Location is not { } location) return;
+                var supported = _controller.Connectors.AvailableProviders(ConnectorDrive.WriteCapabilities)
+                    .Any(service => service.Id == location.Provider);
+                changes.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+                access.Text = supported && changes.IsChecked == true
+                    ? "Edits and deletions affect cloud storage."
+                    : "Read-only. Open files and copy them to your PC.";
+            }
+            changes.Click += (_, _) => UpdateAccess();
             using var picker = new CloudLocationPicker(_controller, PickerOwner, "Cloud location", ConnectorToken,
-                () => dialog.IsPrimaryButtonEnabled = selection is { IsWorking: false, Location: not null },
+                UpdateAccess,
                 ShowError, null, () => ClientController.DriveCapabilities, cloudOnly: true);
             selection = picker;
-            var panel = new StackPanel { Spacing = 12 };
-            panel.Children.Add(SourceImportDialog.Text("Choose an account and a folder. File Explorer reads files on demand. Connect more accounts in Cloud services."));
-            panel.Children.Add(letterBox);
+            var panel = new StackPanel { Spacing = 16 };
             panel.Children.Add(picker.Surface);
-            panel.Children.Add(DriveCredit());
-            dialog.Content = panel;
+            panel.Children.Add(options);
+            panel.Children.Add(SourceImportDialog.Text("Windows limits drive transfers to 50 MB by default. For larger files, choose Copy or move files in Tools.", true));
+            SourceImportDialog.ConfigureLayout(dialog, 640);
+            dialog.Content = SourceImportDialog.ScrollContent(panel, preferredWidth: 568);
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking ||
                 picker.Location is not { } selected || letterBox.SelectedItem is not string letter) return;
             using var operation = CancellationTokenSource.CreateLinkedTokenSource(ConnectorToken);
             _mountOperation = operation;
             SetDriveProgress($"Connecting {letter}…", true);
-            await _controller.MountDriveAsync(letter[0], selected, operation.Token);
+            await _controller.MountDriveAsync(letter[0], selected, operation.Token,
+                allowChanges: changes.Visibility == Visibility.Visible && changes.IsChecked == true);
             if (!_closed) ShowInfo($"{letter} is ready in File Explorer.");
         }
         catch (OperationCanceledException) { }
@@ -91,7 +102,7 @@ public sealed partial class MainWindow
         DriveSpinner.IsActive = message is not null;
         DriveProgressText.Text = message ?? "";
         CancelDriveButton.Visibility = canCancel ? Visibility.Visible : Visibility.Collapsed;
-        MountDriveButton.IsEnabled = message is null;
+        MountDriveButton.IsEnabled = !_busy && message is null && _controller.DriveSettingsError is null;
         MountedDrivesPanel.IsHitTestVisible = message is null;
         if (message is null) RenderMountedDrives();
     }
@@ -100,22 +111,53 @@ public sealed partial class MainWindow
 
     private void RenderMountedDrives(ClientController.DriveSelection[]? sample = null)
     {
+        var drives = sample ?? _controller.VirtualDrives;
+        if (sample is null && _lastDriveSnapshot?.SequenceEqual(drives) == true) return;
+        _lastDriveSnapshot = sample is null ? drives : null;
         MountedDrivesPanel.Children.Clear();
-        foreach (var drive in sample ?? _controller.VirtualDrives)
+        DrivesEmpty.Visibility = drives.Length == 0 && _controller.DriveSettingsError is null ? Visibility.Visible : Visibility.Collapsed;
+        DriveLifetimeHint.Visibility = drives.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MountedDrivesPanel.Visibility = DrivesEmpty.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (sample is null && _controller.DriveSettingsError is { } message)
+        {
+            MountDriveButton.IsEnabled = false;
+            MountedDrivesPanel.Children.Add(new InfoBar
+            {
+                Severity = InfoBarSeverity.Warning, Message = message, IsOpen = true, IsClosable = false
+            });
+        }
+        foreach (var drive in drives)
         {
             var location = drive.Location;
             var path = drive.Letter + @":\";
             var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var open = new Button { Content = "Open" };
-            AutomationProperties.SetName(open, "Open drive " + drive.Letter);
-            open.Click += (_, _) =>
+            var retry = drive.Issue is not null;
+            var open = new Button { Content = retry ? "Retry" : "Open" };
+            AutomationProperties.SetName(open, $"{open.Content} drive {drive.Letter}");
+            open.Click += async (_, _) =>
             {
-                if (sample is not null) return;
-                try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-                catch (Exception error) { ShowError(error); }
+                if (sample is not null || !MountDriveButton.IsEnabled) return;
+                try
+                {
+                    if (retry)
+                    {
+                        SetDriveProgress($"Connecting {drive.Letter}:…");
+                        await _controller.RetryDriveAsync(drive.Letter, ConnectorToken);
+                    }
+                    else
+                    {
+                        if (!await _controller.IsDriveConnectedAsync(drive.Letter, ConnectorToken))
+                            throw new IOException("This drive has been disconnected. Eject it and mount it again.");
+                        if (_closed) return;
+                        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                    }
+                }
+                catch (Exception error) { if (!_closed) ShowError(error); }
+                finally { if (retry && !_closed) SetDriveProgress(null); }
             };
-            var eject = new Button { Content = "Eject" };
-            AutomationProperties.SetName(eject, "Eject drive " + drive.Letter);
+            var eject = new Button { Content = retry ? "Remove" : "Eject" };
+            AutomationProperties.SetName(eject, $"{eject.Content} drive {drive.Letter}");
+            ToolTipService.SetToolTip(eject, "Remove this drive from startup. Cloud files stay in place.");
             eject.Click += async (_, _) =>
             {
                 if (sample is not null || !MountDriveButton.IsEnabled) return;
@@ -124,12 +166,18 @@ public sealed partial class MainWindow
                 catch (Exception error) { if (!_closed) ShowError(error); }
                 finally { if (!_closed) SetDriveProgress(null); }
             };
-            controls.Children.Add(open);
-            controls.Children.Add(eject);
+            if (drive.Connecting) controls.Children.Add(new ProgressRing { IsActive = true, Width = 18, Height = 18 });
+            else
+            {
+                controls.Children.Add(open);
+                controls.Children.Add(eject);
+            }
+            var detail = drive.Issue ?? (drive.Connecting ? "Connecting…" :
+                $"{drive.Account}  ·  {(drive.Writable ? "Read and write" : "Read-only")}  ·  {(location.Path.Length == 0 ? "Root folder" : location.Path)}");
             MountedDrivesPanel.Children.Add(new SettingsCard
             {
-                HeaderIcon = FluentIcons.Create("lock"), Header = $"{drive.Letter}:  ·  {location.DisplayName}",
-                Description = drive.Account + (location.Path.Length == 0 ? "  ·  Root folder" : "  ·  " + location.Path),
+                HeaderIcon = FluentIcons.Create(retry ? "warning" : drive.Connecting || drive.Writable ? "storage" : "lock"),
+                Header = $"{location.DisplayName} ({drive.Letter}:)", Description = detail,
                 Content = controls
             });
         }

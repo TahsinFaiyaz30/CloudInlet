@@ -56,11 +56,12 @@ public sealed partial class MainWindow
             await Page("settings/network", "network");
             AssertGridLayout(NetworkBandwidthGrid, "Bandwidth fields");
             await Page("files", "files");
-            FileToolsExpander.IsExpanded = true;
+            BackedUpFilesTab.IsChecked = true;
+            FilePathBox.Text = @"Documents\Report.docx";
             await Task.Delay(180); RootGrid.UpdateLayout();
             AssertActionLayoutWhenFits(FileActions);
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"responsive-files-expanded-{width}{suffix}.png"));
-            FileToolsExpander.IsExpanded = false;
+            FilePathBox.Text = "";
             Present(ClientPreview.TransferQueue());
             SelectActivityFilter(ActivityFilter.Uploading);
             await Page("activity", "transfers");

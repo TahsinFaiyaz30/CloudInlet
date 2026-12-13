@@ -104,7 +104,7 @@ public sealed partial class ClientController : IAsyncDisposable
             Snapshot = new(ClientState.Attention, "Settings need recovery: " + error.Message);
             _storage.Log(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", Snapshot.Message));
         }
-        if (accountOwner is null) { InitializeCloudTransfers(); LoadBackupProfiles(); LoadConnectorRoots(); }
+        if (accountOwner is null) { InitializeCloudTransfers(); LoadBackupProfiles(); LoadConnectorRoots(); LoadDrivePlans(); }
         else if (_settingsRecoveryError is null)
         {
             try { InitializeBackupOwnership(); }
@@ -116,6 +116,7 @@ public sealed partial class ClientController : IAsyncDisposable
 
     public async Task StartAsync()
     {
+        if (_settingsRecoveryError is null && _pendingDisconnectMode is null) StartDriveRecovery();
         await RecoverConnectorRootsAsync(_lifetime.Token);
         foreach (var profile in _backupProfiles.Values.Where(p => p.Settings.IsConfigured))
             await profile.StartAsync();

@@ -96,17 +96,18 @@ public sealed partial class ClientController
         lock (owner._connectorVaultGate) return owner.ReadAccounts(location.Provider).Any(a => a.Id == location.AccountId && a.PhysicalAccountId == Settings.AccountId);
     }
 
-    private async Task<(IConnectorSession? Session, IDisposable? Owner)> OpenTransferSessionAsync(string id, string account, CancellationToken ct)
+    private async Task<(IConnectorSession? Session, IDisposable? Owner)> OpenTransferSessionAsync(string id, string account, CancellationToken ct,
+        bool isolated = false)
     {
-        if (_accountOwner is not null) return await _accountOwner.OpenTransferSessionAsync(id, account, ct);
+        if (_accountOwner is not null) return await _accountOwner.OpenTransferSessionAsync(id, account, ct, isolated);
         if (id == "local") return (null, null);
         if (Connectors.Issue(id) is { } issue) throw new ConnectorUnavailableException(issue);
         // Keep the original account vaults and pooled native sessions usable by existing jobs.
         if (id == "onedrive") return (GetOneDriveClient(account), null);
         if (id == "b2" && _backupProfiles.TryGetValue(account, out var backup) && backup.Settings.IsConfigured)
-            return (await backup.GetBackupTransferSessionAsync(ct), null);
+            return await backup.OpenBackupTransferSessionAsync(ct, isolated);
         if (id == "b2" && Settings.IsConfigured && account == Settings.AccountId)
-            return (await GetBackupTransferSessionAsync(ct), null);
+            return await OpenBackupTransferSessionAsync(ct, isolated);
         var session = await OpenConnectorAccountAsync(id, account, ct);
         return (session, session as IDisposable);
     }
@@ -141,13 +142,19 @@ public sealed partial class ClientController
         }
     }
 
-    private async Task<IBackupSession> GetBackupTransferSessionAsync(CancellationToken ct)
+    private async Task<(IConnectorSession?, IDisposable?)> OpenBackupTransferSessionAsync(CancellationToken ct, bool isolated)
+    {
+        var store = await GetBackupTransferSessionAsync(ct, isolated);
+        return (store, isolated ? store : null);
+    }
+
+    private async Task<IBackupSession> GetBackupTransferSessionAsync(CancellationToken ct, bool isolated = false)
     {
         if (_disconnecting || _pendingDisconnectMode is not null) throw new IOException("Finish disconnecting this B2 account before starting another transfer.");
         await _cloudTransferProviderGate.WaitAsync(ct);
         try
         {
-            if (_cloudTransferB2 is not null) return _cloudTransferB2;
+            if (!isolated && _cloudTransferB2 is not null) return _cloudTransferB2;
             if (_backupProfileId is not null && Connectors.Snapshot.Installed.TryGetValue("b2", out var installed) &&
                 ConnectorFormat.VersionOf(installed.Current.Manifest.Version) < new Version(1, 0, 4))
                 throw new IOException("Update the Backblaze B2 connector to 1.0.4 or later and restart CloudInlet to use additional backup accounts for transfers.");
@@ -158,7 +165,8 @@ public sealed partial class ClientController
                 ConfigureTransport(store, Settings);
                 var account = await store.ConnectAsync(credentials, ct);
                 if (account.AccountId != Settings.AccountId) throw new IOException("The B2 credential account no longer matches this saved transfer.");
-                return _cloudTransferB2 = store;
+                if (!isolated) _cloudTransferB2 = store;
+                return store;
             }
             catch { store.Dispose(); throw; }
         }

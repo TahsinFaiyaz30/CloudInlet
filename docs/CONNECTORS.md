@@ -18,15 +18,17 @@ For live web access, implement `IWebLiveConnector` and return an independently r
 
 SDK 1.4.1 adds optional `IWebLiveConnector.SetupAdvice` for the CloudInlet Web page. A connector can explain credential provisioning, mark credential fields optional, and request explicit consent for a provider key that also covers parent folders. The desktop passes the selected value through the connector's named field. Hosted connectors must independently validate key scope and enforce the selected location and access mode on each operation.
 
-## Read-only virtual drives
+## Virtual drives
 
-[WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos
-
-**Files → Mount drive** uses accounts from installed connectors with both `Browse` and `Read`. The host owns the Windows drive letter, access checks and lifetime. Each mount opens one endpoint for the selected `TransferLocation` and calls only listing and source read methods. The optional [WinFsp runtime](https://winfsp.dev/rel/) is a Windows host dependency. Connector authors do not need to package a driver.
+**Files → Virtual drives → Mount drive** uses accounts from installed connectors with both `Browse` and `Read`. The app maps a temporary Windows network drive through a private loopback WebDAV endpoint. It owns the letter, local access checks and connection lifetime. Each mount uses an existing connector account and a selected `TransferLocation`. No connector-specific drive code, backup registration or Web deployment is required.
 
 Implement `ITransferEndpoint.ListDirectoryAsync(parent, cursor, token)` to return the immediate files and folders of one directory, using the selected location as the root when `parent` is null. Keep every `RelativePath` relative to that location, including ancestor names. Return stable folder IDs, unique file IDs, immutable versions, file sizes and a fresh cursor until the final page. Older endpoints fall back to filtered paged discovery. B2 uses a delimiter and OneDrive uses Graph child listings. Each file read opens the requested byte range via `OpenSource`. Validate versions on every read and honor cancellation during eject.
 
-The drive omits reserved CloudInlet metadata, unsafe Windows names, desktop.ini and autorun.inf. Ambiguous names that differ only by case fail the directory listing. A drive retains short-lived directory metadata in memory. It has no local sync tree, upload destination or persistent file cache.
+For writable drives, implement the existing upload and receipt verification contract and advertise `Write` and `Verify`. The host turns an Explorer write into a replayable, delete-on-close temporary source. A connector must enforce its account permissions on every operation. Moves and deletes require `DeleteExactVersion`. Empty folder cleanup uses `ITransferFolderCleanup` or a scoped object-store binding. Compatible object stores can reuse the existing cloud Trash implementation through `IWindowsSyncConnector`. The binding opens storage only. No sync root is registered.
+
+The host can delegate same-name moves and copies to `IWebOrganizeEndpoint` when supported. Other moves copy and verify every destination before removing reviewed sources. Keep server-side copies inside the connector and reject stale versions. Cross-drive operations are controlled by Explorer. Interrupted multi-file operations can leave partial destinations.
+
+The drive omits reserved CloudInlet metadata, unsafe Windows names, desktop.ini and autorun.inf. Ambiguous names that differ only by case fail the directory listing. The host keeps a bounded set of Windows attributes and timestamps for the mounted versions in memory. There is no offline sync tree. Windows can cache file contents and imposes its own WebClient limits.
 
 ## Try the published connectors
 

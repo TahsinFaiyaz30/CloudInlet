@@ -1,0 +1,384 @@
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using CloudInlet.Application;
+using CloudInlet.Core;
+using CloudInlet.Core.B2;
+using CloudInlet.Core.Transfers;
+using CloudInlet.Windows.Drives;
+using CloudInlet.Connectors;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace CloudInlet.Tests;
+
+[TestClass]
+public sealed class ConnectorDriveTests
+{
+    private static TransferEntry FileEntry(string path) =>
+        new("id-" + path, path, "v1", 10, DateTimeOffset.UnixEpoch);
+
+    private sealed class Source(Endpoint endpoint, TransferEntry entry) : ITransferSourceFile
+    {
+        public TransferEntry Entry => entry;
+        public Task ValidateAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref endpoint.Validations) == 2 && endpoint.Changed) throw new IOException("Version changed");
+            return Task.CompletedTask;
+        }
+        public Task<Stream> OpenReadAsync(long offset, long length, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            endpoint.Requests.Add((entry.Id, offset, length));
+            return Task.FromResult<Stream>(new MemoryStream(Enumerable.Repeat(endpoint.Value, (int)length).ToArray()));
+        }
+    }
+
+    // This endpoint deliberately has only the original, recursive discovery API.
+    private sealed class Endpoint(string account = "one", byte value = 42) : ITransferEndpoint
+    {
+        public byte Value => value;
+        public bool Changed;
+        public int Validations;
+        public int Pages;
+        public readonly System.Collections.Concurrent.ConcurrentBag<(string, long, long)> Requests = [];
+        public TransferLocation Location { get; } = new("example", account, "bucket", "", "", "Example");
+        public Func<string?, TransferDiscoveryPage> Page = cursor => cursor is null
+            ? new([FileEntry("Docs/Report.txt"), FileEntry("aux.csv"), FileEntry("../escape"),
+                FileEntry(".cloudinlet/trash/private"), FileEntry("hidden:stream")], "next")
+            : new([FileEntry("Top.txt"), FileEntry("Docs/Archive/file"), FileEntry("desktop.ini")], null);
+        public Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default)
+        {
+            Pages++;
+            return Task.FromResult(Page(cursor));
+        }
+        public ITransferSourceFile OpenSource(TransferEntry entry) => new Source(this, entry);
+        public Task<TransferFolderPage> BrowseFoldersAsync(string? cursor, CancellationToken token) => throw new AssertFailedException();
+        public Task<TransferReceipt?> ReconcileAsync(TransferUploadRequest request, ITransferSourceFile source,
+            TransferCheckpoint? checkpoint, CancellationToken token) => throw new AssertFailedException();
+        public Task<TransferReceipt> UploadAsync(TransferUploadRequest request, ITransferSourceFile source,
+            TransferCheckpoint? checkpoint, Func<TransferCheckpoint, CancellationToken, Task> saveCheckpoint,
+            IProgress<TransferProgress>? progress, CancellationToken token) => throw new AssertFailedException();
+        public Task VerifyAsync(TransferReceipt receipt, ITransferSourceFile source, CancellationToken token) => throw new AssertFailedException();
+        public Task DeleteSourceAsync(TransferEntry entry, CancellationToken token) => throw new AssertFailedException();
+    }
+
+    private const ConnectorCapabilities Read = ConnectorCapabilities.Browse | ConnectorCapabilities.Read;
+    private const ConnectorCapabilities Full = Read | ConnectorDrive.WriteCapabilities | ConnectorCapabilities.DeleteExactVersion;
+
+    [TestMethod]
+    public async Task StartupChecksOnlyTheFirstDirectoryPage()
+    {
+        var endpoint = new Endpoint();
+        await new ConnectorDrive(endpoint, Read).CheckAccessAsync(default);
+        Assert.AreEqual(1, endpoint.Pages);
+        Assert.AreEqual(0, endpoint.Requests.Count);
+    }
+
+    [TestMethod]
+    public async Task LegacyDiscoveryTraversesPagesAndExposesOnlySafeDirectChildren()
+    {
+        var endpoint = new Endpoint();
+        var drive = new ConnectorDrive(endpoint, Read);
+        var items = await drive.ListAsync(drive.Root, default);
+        CollectionAssert.AreEqual(new[] { "Docs", "Top.txt" }, items.Select(x => x.RelativePath).ToArray());
+        Assert.AreEqual(2, endpoint.Pages);
+        var folder = await drive.FindAsync("docs", default);
+        var nested = await drive.ListAsync(folder!, default);
+        CollectionAssert.AreEqual(new[] { "Docs/Archive", "Docs/Report.txt" }, nested.Select(x => x.RelativePath).ToArray());
+        Assert.AreEqual(0, endpoint.Requests.Count);
+        foreach (var path in new[] { "../escape", @"Docs\Report.txt", "hidden:stream", ".cloudinlet/trash/private" })
+            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(() => drive.FindAsync(path, default));
+    }
+
+    [TestMethod]
+    public async Task IdenticalPathsOnSeparateAccountsReadOnlyTheRequestedRangeOfTheirOwnVersion()
+    {
+        foreach (var endpoint in new[] { new Endpoint("first", 21), new Endpoint("second", 42) })
+        {
+            var drive = new ConnectorDrive(endpoint, Read);
+            var file = await drive.FindAsync("docs/report.TXT", default);
+            using var bytes = new MemoryStream();
+            await drive.ReadAsync(file!, 6, 4, bytes, default);
+            CollectionAssert.AreEqual(Enumerable.Repeat(endpoint.Value, 4).ToArray(), bytes.ToArray());
+            Assert.AreEqual(("id-Docs/Report.txt", 6L, 4L), endpoint.Requests.Single());
+            Assert.AreEqual(2, endpoint.Validations);
+        }
+    }
+
+    [TestMethod]
+    public async Task ChangedOrCancelledReadsNeverReportSuccessfulBytes()
+    {
+        var drive = new ConnectorDrive(new Endpoint { Changed = true }, Read);
+        using var bytes = new MemoryStream();
+        var file = FileEntry("Top.txt");
+        await Assert.ThrowsExceptionAsync<IOException>(() => drive.ReadAsync(file, 0, 4, bytes, default));
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(() => drive.FindAsync("Top.txt", new(true)));
+        Assert.AreEqual(0L, bytes.Length);
+    }
+
+    [TestMethod]
+    public async Task AmbiguousNamesAndLoopingPagesFailClosed()
+    {
+        var source = new Endpoint { Page = _ => new([FileEntry("file"), FileEntry("FILE")], null) };
+        var drive = new ConnectorDrive(source, Read);
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() => drive.ListAsync(drive.Root, default));
+        source.Page = _ => new([FileEntry("Docs/first"), FileEntry("docs/second")], null);
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() => drive.ListAsync(drive.Root, default));
+        source.Page = _ => new([], "same");
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() => drive.ListAsync(drive.Root, default));
+    }
+
+    private static HttpClient Redirector(DriveRuntime host)
+    {
+        var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(host.Address) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Microsoft-WebDAV-MiniRedir/10.0.26100");
+        return client;
+    }
+
+    [TestMethod]
+    public async Task ReadOnlyEndpointRejectsMutationsBeforeContactingProviderAndProtectsShare()
+    {
+        var endpoint = new Endpoint();
+        await using var host = new DriveRuntime('X', new ConnectorDrive(endpoint, Read));
+        host.StartListener();
+        using var http = Redirector(host);
+        foreach (var method in new[] { "PUT", "MOVE", "DELETE", "COPY", "MKCOL" })
+        {
+            using var response = await http.SendAsync(new(new(method), "Top.txt"));
+            Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+        var root = await http.SendAsync(new(new("PROPFIND"), "/"));
+        Assert.IsFalse((await root.Content.ReadAsStringAsync()).Contains(http.BaseAddress!.AbsolutePath));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/other/Top.txt")).StatusCode);
+        Assert.IsFalse((await http.GetAsync("Docs%2FReport.txt")).IsSuccessStatusCode);
+        Assert.AreEqual(0, endpoint.Pages);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "Top.txt");
+        request.Headers.Range = new(6, 9);
+        using var range = await http.SendAsync(request);
+        Assert.AreEqual(HttpStatusCode.PartialContent, range.StatusCode);
+        Assert.AreEqual(4, (await range.Content.ReadAsByteArrayAsync()).Length);
+        http.DefaultRequestHeaders.Add("Origin", "http://example.invalid");
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await http.GetAsync("Top.txt")).StatusCode);
+    }
+
+    // Stand-in for an independently supplied storage plugin. The local adapter
+    // requires a digest for exact deletion, so expose it in the test inventory.
+    private sealed class TestStorage(string directory) : ITransferEndpoint, ITransferFolderCleanup
+    {
+        private readonly LocalTransferEndpoint _files = new(LocalTransferEndpoint.ForFolder(directory));
+        public TransferLocation Location => _files.Location;
+        public bool RejectVerification;
+        public async Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken token = default)
+        {
+            var page = await _files.DiscoverAsync(cursor, token);
+            return new(page.Entries.Select(entry => entry.IsFolder ? entry : entry with
+            {
+                Sha1 = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(File.ReadAllBytes(Path.Combine(directory, entry.RelativePath))))
+            }).ToArray(), page.NextCursor);
+        }
+        public Task<TransferFolderPage> BrowseFoldersAsync(string? cursor, CancellationToken token) =>
+            _files.BrowseFoldersAsync(cursor, token);
+        public ITransferSourceFile OpenSource(TransferEntry entry) => _files.OpenSource(entry);
+        public Task<TransferReceipt?> ReconcileAsync(TransferUploadRequest request, ITransferSourceFile source,
+            TransferCheckpoint? checkpoint, CancellationToken token) => _files.ReconcileAsync(request, source, checkpoint, token);
+        public async Task<TransferReceipt> UploadAsync(TransferUploadRequest request, ITransferSourceFile source,
+            TransferCheckpoint? checkpoint, Func<TransferCheckpoint, CancellationToken, Task> saveCheckpoint,
+            IProgress<TransferProgress>? progress, CancellationToken token)
+        {
+            var receipt = await _files.UploadAsync(request, source, checkpoint, saveCheckpoint, progress, token);
+            // The local adapter keeps replaced versions next to the file. Model cloud
+            // storage by retaining those versions outside the visible subdirectory.
+            if (receipt.Data?.GetValueOrDefault("recoveryRelativePath") is { } relative &&
+                relative.Contains('/') && relative.EndsWith("/.CloudBay-transfer-" + request.OperationId + ".original", StringComparison.Ordinal))
+                File.Move(Path.Combine(directory, relative), Path.Combine(directory, Path.GetFileName(relative)));
+            return receipt;
+        }
+        public Task VerifyAsync(TransferReceipt receipt, ITransferSourceFile source, CancellationToken token) =>
+            RejectVerification ? throw new IOException("Simulated verification failure") : _files.VerifyAsync(receipt, source, token);
+        public Task DeleteSourceAsync(TransferEntry entry, CancellationToken token) => _files.DeleteSourceAsync(entry, token);
+        public Task<bool> RemoveMovedFolderAsync(TransferEntry entry, CancellationToken token)
+        {
+            var target = Path.GetFullPath(Path.Combine(directory, entry.RelativePath));
+            Assert.IsTrue(target.StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            Directory.Delete(target, false);
+            return Task.FromResult(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference()
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
+        server.ListOverride = body =>
+        {
+            var prefix = body.GetProperty("prefix").GetString()!;
+            var files = server.Files.Values.Select(obj => JsonSerializer.SerializeToElement(obj))
+                .Where(obj => obj.GetProperty("fileName").GetString()!.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderBy(obj => obj.GetProperty("fileName").GetString(), StringComparer.Ordinal)
+                .Take(body.GetProperty("maxFileCount").GetInt32()).ToArray();
+            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { files, nextFileName = (string?)null })) };
+        };
+        using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
+        await store.ConnectAsync(new("fixture", "fixture"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
+        var binding = await store.OpenWindowsSyncAsync(location, default);
+        bool permanent = false;
+        var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => permanent, binding, () => store.OpenEndpoint(location));
+        var original = await drive.FindAsync("report.bin", default);
+        await drive.TransferAsync(original!, "renamed.bin", null, true, default);
+        Assert.AreEqual(1, server.CopyCalls);
+        Assert.IsNull(await drive.FindAsync("report.bin", default));
+        var renamed = await drive.FindAsync("renamed.bin", default);
+        await drive.DeleteAsync(renamed!, default);
+        Assert.AreEqual(2, server.CopyCalls);
+        Assert.IsNull(await drive.FindAsync("renamed.bin", default));
+        var trash = JsonSerializer.SerializeToElement(server.Files.Single().Value);
+        StringAssert.StartsWith(trash.GetProperty("fileName").GetString(), ".cloudinlet/trash/v1/");
+        permanent = true;
+        server.Seed("next", "bucket", "docs/another.bin", 127, B2TransferEndpointTests.Server.Digest(127));
+        await drive.DeleteAsync((await drive.FindAsync("another.bin", default))!, default);
+        Assert.AreEqual(2, server.CopyCalls);
+        Assert.AreEqual(0, server.DownloadCalls);
+        Assert.AreEqual(0, server.UploadCalls);
+        Assert.AreEqual(1, server.Files.Count);
+        Assert.IsFalse(server.Files.ContainsKey("next"));
+    }
+
+    [TestMethod]
+    public async Task FailureToVerifyDestinationKeepsEntireSource()
+    {
+        var directory = Directory.CreateTempSubdirectory("CloudInlet-drive-copy-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, "keep.txt"), "CloudInlet");
+            var drive = new ConnectorDrive(new TestStorage(directory.FullName) { RejectVerification = true }, Full);
+            var source = await drive.FindAsync("keep.txt", default);
+            await Assert.ThrowsExceptionAsync<IOException>(() => drive.TransferAsync(source!, "new.txt", null, true, default));
+            Assert.AreEqual("CloudInlet", File.ReadAllText(Path.Combine(directory.FullName, "keep.txt")));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [TestMethod]
+    [Timeout(90000)]
+    public async Task NativeTemporaryDriveReadsPastesMovesRenamesDeletesAndEjects()
+    {
+        var letter = "ZYXWVUTSRQPONMLKJIHGFED".FirstOrDefault(DriveRuntime.IsAvailable);
+        if (letter == default) Assert.Inconclusive("This session has no free drive letters.");
+        var folder = Directory.CreateTempSubdirectory("CloudInlet-drive-test-");
+        string Stored(string name) => Path.Combine(folder.FullName, name);
+        string Mapped(string name) => Path.Combine(letter + @":\", name);
+        try
+        {
+            var unique = Guid.NewGuid().ToString("N");
+            File.WriteAllText(Stored("source.txt"), unique);
+            var drive = new ConnectorDrive(new TestStorage(folder.FullName), Full);
+            await using (var host = new DriveRuntime(letter, drive))
+            {
+                await host.ConnectAsync(default);
+                Assert.AreEqual(unique, File.ReadAllText(Mapped("source.txt")));
+                // The Windows WebClient exposes a trailing NUL in .NET directory enumerations.
+                CollectionAssert.Contains(Directory.GetFiles(Mapped("")).Select(x => x.TrimEnd('\0')).ToArray(), Mapped("source.txt"));
+                File.Copy(Stored("source.txt"), Mapped("paste here.txt"));
+                Assert.AreEqual(unique, File.ReadAllText(Stored("paste here.txt")));
+                File.Move(Mapped("paste here.txt"), Mapped("renamed.txt"));
+                Assert.IsFalse(File.Exists(Stored("paste here.txt")));
+                Assert.AreEqual(unique, File.ReadAllText(Stored("renamed.txt")));
+                Directory.CreateDirectory(Mapped("Subfolder"));
+                File.Move(Mapped("renamed.txt"), Mapped("Subfolder/final.txt"));
+                Assert.AreEqual(unique, File.ReadAllText(Stored("Subfolder/final.txt")));
+                Assert.IsFalse(File.Exists(Stored("renamed.txt")));
+                File.Delete(Mapped("Subfolder/final.txt"));
+                Assert.IsFalse(File.Exists(Stored("Subfolder/final.txt")));
+                File.WriteAllText(Mapped("Subfolder/test.txt"), "first");
+                Assert.AreEqual("first", File.ReadAllText(Stored("Subfolder/test.txt")));
+                File.WriteAllText(Mapped("Subfolder/test.txt"), "changed");
+                Assert.AreEqual("changed", File.ReadAllText(Stored("Subfolder/test.txt")));
+                Directory.Move(Mapped("Subfolder"), Mapped("Renamed"));
+                Assert.AreEqual("changed", File.ReadAllText(Stored("Renamed/test.txt")));
+                Assert.IsFalse(Directory.Exists(Stored("Subfolder")));
+                File.Delete(Mapped("Renamed/test.txt"));
+                Directory.Delete(Mapped("Renamed"));
+                Assert.IsFalse(Directory.Exists(Stored("Renamed")));
+                await host.EjectAsync();
+            }
+            Assert.IsTrue(SpinWait.SpinUntil(() => DriveRuntime.IsAvailable(letter), TimeSpan.FromSeconds(5)));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [TestMethod]
+    [Timeout(90000)]
+    public async Task NativeTwoAccountsUseIndependentLettersAndEjectSeparately()
+    {
+        var letters = "ZYXWVUTSRQPONMLKJIHGFED".Where(DriveRuntime.IsAvailable).Take(2).ToArray();
+        if (letters.Length != 2) Assert.Inconclusive("Two available drive letters are required.");
+        await using var first = await DriveRuntime.MountAsync(letters[0], new(new Endpoint("one", 12), Read), default);
+        await using var second = await DriveRuntime.MountAsync(letters[1], new(new Endpoint("two", 34), Read), default);
+        var firstPath = letters[0] + @":\Top.txt";
+        var secondPath = letters[1] + @":\Top.txt";
+        Assert.AreEqual(12, File.ReadAllBytes(firstPath)[0]);
+        Assert.AreEqual(34, File.ReadAllBytes(secondPath)[0]);
+        try { File.WriteAllText(firstPath, "blocked"); Assert.Fail("A read-only drive must reject writes."); }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException) { }
+        await first.EjectAsync();
+        Assert.IsTrue(DriveRuntime.IsAvailable(letters[0]));
+        Assert.IsTrue(second.Connected);
+        Assert.AreEqual(34, File.ReadAllBytes(secondPath)[0]);
+    }
+
+    [TestMethod]
+    public async Task ExplorerLockRejectsAReplacedVersionAndMoveOutsideTheDrive()
+    {
+        var folder = Directory.CreateTempSubdirectory("CloudInlet-drive-versions-");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "locked.txt");
+            File.WriteAllText(file, "old");
+            await using var host = new DriveRuntime('X', new ConnectorDrive(new TestStorage(folder.FullName), Full));
+            host.StartListener();
+            using var http = Redirector(host);
+            using var move = new HttpRequestMessage(new HttpMethod("MOVE"), "locked.txt");
+            move.Headers.Add("Destination", "http://example.invalid/destination.txt");
+            Assert.AreEqual(HttpStatusCode.Forbidden, (await http.SendAsync(move)).StatusCode);
+            using var head = await http.SendAsync(new(HttpMethod.Head, "locked.txt"));
+            using var hold = await http.SendAsync(new(new("LOCK"), "locked.txt"));
+            Assert.AreEqual(HttpStatusCode.OK, hold.StatusCode);
+            var token = hold.Headers.GetValues("Lock-Token").Single();
+            Assert.AreEqual(HttpStatusCode.Locked, (await http.DeleteAsync("locked.txt")).StatusCode);
+            File.WriteAllText(file, "newer remote version");
+            using var put = new HttpRequestMessage(HttpMethod.Put, "locked.txt") { Content = new StringContent("local edit") };
+            put.Headers.Add("If", "(" + token + ")");
+            Assert.AreEqual(HttpStatusCode.PreconditionFailed, (await http.SendAsync(put)).StatusCode);
+            using var unlock = new HttpRequestMessage(new("UNLOCK"), "locked.txt");
+            unlock.Headers.Add("Lock-Token", token);
+            Assert.AreEqual(HttpStatusCode.NoContent, (await http.SendAsync(unlock)).StatusCode);
+            using var delete = new HttpRequestMessage(HttpMethod.Delete, "locked.txt");
+            delete.Headers.IfMatch.Add(head.Headers.ETag!);
+            Assert.AreEqual(HttpStatusCode.PreconditionFailed, (await http.SendAsync(delete)).StatusCode);
+            Assert.AreEqual("newer remote version", File.ReadAllText(file));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task DrivePickerExcludesInUseLettersAndRejectsLocalFolders()
+    {
+        var folder = Directory.CreateTempSubdirectory("CloudInlet-drives-");
+        try
+        {
+            var storage = new ClientStorage(folder.FullName);
+            storage.SaveSettings(new() { RootPath = Path.Combine(folder.FullName, "Root"), StartAtSignIn = false });
+            await using var controller = new ClientController(storage, _ => Assert.Fail(), manageStartup: false);
+            var free = controller.FreeDriveLetters();
+            Assert.IsFalse(free.Intersect(Environment.GetLogicalDrives().Select(path => path[0])).Any());
+            var local = LocalTransferEndpoint.ForFolder(folder.FullName);
+            await Assert.ThrowsExceptionAsync<IOException>(() => controller.MountDriveAsync('C', local, default));
+            if (free.Length != 0)
+                await Assert.ThrowsExceptionAsync<IOException>(() => controller.MountDriveAsync(free[0], local, default));
+            Assert.AreEqual(0, controller.VirtualDrives.Length);
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); folder.Delete(true); }
+    }
+}

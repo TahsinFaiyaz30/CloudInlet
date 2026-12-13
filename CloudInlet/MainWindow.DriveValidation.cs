@@ -22,25 +22,77 @@ public sealed partial class MainWindow
         foreach (var width in new[] { 1066, 760 })
         {
             AppWindow.Resize(new SizeInt32(width, 680));
+            BackedUpFilesTab.IsChecked = true;
+            FilePathBox.Text = "";
             await Task.Delay(300);
+            if (FileActions.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
+                BackedUpFilesSection.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
+                DrivesSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed)
+                throw new InvalidOperationException("Only backed-up files should be visible before choosing a file.");
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"files-{width}-{theme}.png"));
+            FilePathBox.Text = @"Documents\Report.docx";
+            await Task.Delay(450);
+            if (FileActions.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
+                MountDriveButton.Visibility == Microsoft.UI.Xaml.Visibility.Visible)
+                throw new InvalidOperationException("File tools and drive actions must be shown in their own contexts.");
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"file-actions-{width}-{theme}.png"));
+            VirtualDrivesTab.IsChecked = true;
+            RenderMountedDrives([]);
+            await Task.Delay(400);
+            if (DrivesEmpty.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
+                BackedUpFilesSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
+                MountDriveButton.Visibility != Microsoft.UI.Xaml.Visibility.Visible)
+                throw new InvalidOperationException("The empty drive view must show the mount action and hide file tools.");
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"empty-drives-{width}-{theme}.png"));
             RenderMountedDrives([
-                new('M', new("example", "work", "bucket", "", "Projects/Archive/", "Cloud storage · Team documents"), "Work"),
+                new('M', new("example", "work", "bucket", "", "Projects/Archive/", "Cloud storage · Team documents"), "Work", Writable: true),
                 new('X', new("example", "home", "library", "", "", "Cloud storage · Photographs"), "Personal")
             ]);
             FilesPage.ChangeView(null, 0, null, true);
             await Task.Delay(650);
             RootGrid.UpdateLayout();
+            var switchBounds = FileSections.TransformToVisual(RootGrid).TransformBounds(new(0, 0, FileSections.ActualWidth, FileSections.ActualHeight));
+            var mountBounds = MountDriveButton.TransformToVisual(RootGrid).TransformBounds(new(0, 0, MountDriveButton.ActualWidth, MountDriveButton.ActualHeight));
+            if (PageTitleRow.ActualWidth >= 560 && _uiSettings.TextScaleFactor <= 1.01 &&
+                (Math.Abs(switchBounds.Y + switchBounds.Height / 2 - mountBounds.Y - mountBounds.Height / 2) > 2 ||
+                    switchBounds.Right > mountBounds.Left))
+                throw new InvalidOperationException("Files, the view switch and the mount action should fit in one header.");
             var buttons = MountedDrivesPanel.Children.OfType<CommunityToolkit.WinUI.Controls.SettingsCard>()
                 .SelectMany(card => ((StackPanel)card.Content).Children.OfType<Button>()).ToArray();
             if (buttons.Length != 4) throw new InvalidOperationException("Each drive needs Open and Eject.");
             foreach (var button in buttons.Append(MountDriveButton))
             {
-                var point = button.TransformToVisual(FilesPage).TransformPoint(new());
+                var point = button.TransformToVisual(RootGrid).TransformPoint(new());
                 if (!button.IsLoaded || button.ActualWidth < 32 || point.X < 0 || point.Y < 0 ||
-                    point.X + button.ActualWidth > FilesPage.ActualWidth + 1 || point.Y + button.ActualHeight > FilesPage.ActualHeight + 1)
+                    point.X + button.ActualWidth > RootGrid.ActualWidth + 1 || point.Y + button.ActualHeight > RootGrid.ActualHeight + 1)
                     throw new InvalidOperationException($"A drive action is out of view at {width}px.");
             }
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drives-{width}-{theme}.png"));
+            RenderMountedDrives([
+                new('M', new("example", "work", "bucket", "", "Projects/Archive/", "Cloud storage · Team documents"), "Work",
+                    Issue: "Letter in use. Remove this drive and choose another letter."),
+                new('X', new("example", "home", "library", "", "", "Cloud storage · Photographs"), "Personal", Connecting: true)
+            ]);
+            await Task.Delay(350);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drive-retry-{width}-{theme}.png"));
+            FileToolsTab.IsChecked = true;
+            await Task.Delay(400);
+            if (!FindDestinations("Tools").Any(d => d.Title == "Tools" && d.Route == "files/tools"))
+                throw new InvalidOperationException("Tools must be reachable through the application search.");
+            if (DrivesSection.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
+                BackedUpFilesSection.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
+                MountDriveButton.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
+                FileToolsSection.Visibility != Microsoft.UI.Xaml.Visibility.Visible)
+                throw new InvalidOperationException("Tools must be independent of both the selected file and the drive.");
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"tools-{width}-{theme}.png"));
+            // Check the additional row's geometry without connecting a real workspace.
+            FileToolsSharing.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
+            await Task.Delay(200);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"tools-web-{width}-{theme}.png"));
+            FileToolsSharing.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            BackedUpFilesTab.IsChecked = true;
+            if (FilePathBox.Text != @"Documents\Report.docx")
+                throw new InvalidOperationException("Switching to other views must keep the selected file.");
         }
     }
 }

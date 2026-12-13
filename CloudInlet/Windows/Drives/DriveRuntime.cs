@@ -1,43 +1,230 @@
+using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using Fsp;
-using Microsoft.Win32;
+using System.Security.Cryptography;
+using System.Text;
+using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.Windows.Drives;
 
-internal static class DriveRuntime
+/// <summary>Session-only mapping through the Windows redirector. Each endpoint
+/// has a private loopback listener, a random share name and its own lifetime.</summary>
+internal sealed partial class DriveRuntime : IAsyncDisposable
 {
-    private static string? Library
+    private readonly ConnectorDrive _drive;
+    private readonly char _letter;
+    private readonly string _share = "CloudInlet-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    private readonly HttpListener _http = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _slots = new(8);
+    private readonly SemaphoreSlim _mutation = new(1);
+    private readonly HashSet<Task> _requests = [];
+    private Task _accept = Task.CompletedTask;
+    private bool _mapped;
+    private int _port;
+    private string Device => _letter + ":";
+    private string Remote => $@"\\127.0.0.1@{_port}\DavWWWRoot\{_share}";
+    internal string Mapping => Remote;
+    private int _closed;
+    internal string Address => $"http://127.0.0.1:{_port}/{_share}/";
+    internal bool Connected => _mapped && IsOwnMapping(Device, Remote);
+
+    internal DriveRuntime(char letter, ConnectorDrive drive)
     {
-        get
+        if (letter is < 'D' or > 'Z') throw new ArgumentOutOfRangeException(nameof(letter));
+        _drive = drive;
+        _letter = letter;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Resource
+    {
+        internal uint Scope, Type, DisplayType, Usage;
+        internal string? LocalName, RemoteName, Comment, Provider;
+    }
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int WNetAddConnection2W(ref Resource resource, string? password, string? user, uint flags);
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int WNetCancelConnection2W(string name, uint flags, bool force);
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int WNetGetConnectionW(string local, StringBuilder remote, ref int length);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint QueryDosDeviceW(string name, StringBuilder target, uint length);
+
+    internal static bool IsAvailable(char letter) => letter is >= 'D' and <= 'Z' &&
+        QueryDosDeviceW(letter + ":", new StringBuilder(2048), 2048) == 0 && Marshal.GetLastWin32Error() == 2;
+
+    internal static async Task<DriveRuntime> MountAsync(char letter, ConnectorDrive drive, CancellationToken token)
+    {
+        var host = new DriveRuntime(letter, drive);
+        try
         {
-            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
-            using var key = machine.OpenSubKey(@"SOFTWARE\WinFsp");
-            if (key?.GetValue("InstallDir") is not string directory || !Path.IsPathFullyQualified(directory))
-                return null;
-            var path = Path.Combine(directory, "bin", "winfsp-x64.dll");
-            return File.Exists(path) ? path : null;
+            await host.ConnectAsync(token).ConfigureAwait(false);
+            return host;
+        }
+        catch { await host.DisposeAsync().ConfigureAwait(false); throw; }
+    }
+
+    internal async Task ConnectAsync(CancellationToken ct)
+    {
+        if (!IsAvailable(_letter)) throw new IOException("This drive letter is already in use.");
+        await _drive.CheckAccessAsync(ct).ConfigureAwait(false);
+        StartListener();
+        ct.ThrowIfCancellationRequested();
+        var resource = new Resource { Type = 1, LocalName = Device, RemoteName = Remote };
+        // CONNECT_TEMPORARY. No saved logon or persistent profile mapping.
+        int result = await Task.Run(() => WNetAddConnection2W(ref resource, null, null, 4)).ConfigureAwait(false);
+        if (result != 0)
+            throw new IOException($"Windows could not map {Device} Check that the Windows WebClient service is available. " +
+                new Win32Exception(result).Message);
+        _mapped = true;
+        ct.ThrowIfCancellationRequested();
+    }
+
+    internal void StartListener()
+    {
+        if (!HttpListener.IsSupported) throw new PlatformNotSupportedException("Windows HTTP support is unavailable.");
+        for (int i = 0; ; i++)
+        {
+            using (var reserve = new TcpListener(IPAddress.Loopback, 0))
+            {
+                reserve.Start();
+                _port = ((IPEndPoint)reserve.LocalEndpoint).Port;
+            }
+            _http.Prefixes.Clear();
+            _http.Prefixes.Add($"http://127.0.0.1:{_port}/");
+            try { _http.Start(); break; }
+            catch (HttpListenerException e) when (i < 3 && e.ErrorCode is 183 or 32) { }
+        }
+        _accept = AcceptAsync();
+    }
+
+    private async Task AcceptAsync()
+    {
+        try
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var context = await _http.GetContextAsync().ConfigureAwait(false);
+                lock (_requests)
+                {
+                    if (_requests.Count >= 64)
+                    {
+                        context.Response.StatusCode = 503;
+                        context.Response.Close();
+                        continue;
+                    }
+                }
+                var task = Task.Run(() => ServeAsync(context));
+                lock (_requests) _requests.Add(task);
+                _ = task.ContinueWith(done => { lock (_requests) _requests.Remove(done); },
+                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+        catch (Exception error) when (_stop.IsCancellationRequested &&
+            error is HttpListenerException or ObjectDisposedException or InvalidOperationException) { }
+    }
+
+    private async Task ServeAsync(HttpListenerContext context)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        var entered = false;
+        bool writing = request.HttpMethod is "PUT" or "MKCOL" or "COPY" or "MOVE" or "DELETE" or "PROPPATCH" or "LOCK" or "UNLOCK";
+        var gate = writing ? _mutation : _slots;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(10));
+            if (request.RemoteEndPoint?.Address.Equals(IPAddress.Loopback) != true ||
+                request.LocalEndPoint?.Address.Equals(IPAddress.Loopback) != true ||
+                request.UserHostName != $"127.0.0.1:{_port}" ||
+                request.Headers["Origin"] is not null || request.Headers["Sec-Fetch-Site"] is not null ||
+                request.UserAgent?.StartsWith("Microsoft-WebDAV-MiniRedir/", StringComparison.OrdinalIgnoreCase) != true)
+                throw new UnauthorizedAccessException();
+            await gate.WaitAsync(timeout.Token).ConfigureAwait(false);
+            entered = true;
+            await DispatchAsync(request, response, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            var code = error switch
+            {
+                DavError status => status.Status,
+                UnauthorizedAccessException => 403,
+                FileNotFoundException => 404,
+                DirectoryNotFoundException or TransferConflictException => 409,
+                TransferSourceChangedException => 412,
+                ArgumentException or InvalidDataException or UriFormatException or System.Xml.XmlException => 400,
+                NotSupportedException => 405,
+                OperationCanceledException => 503,
+                _ => 502
+            };
+            try { response.StatusCode = code; response.ContentLength64 = 0; }
+            catch (Exception) { response.Abort(); }
+        }
+        finally
+        {
+            if (entered) gate.Release();
+            try { response.Close(); } catch (Exception) { response.Abort(); }
         }
     }
 
-    internal static bool Installed => Library is not null;
-
-    internal static FileSystemHost Prepare(ReadOnlyCloudDrive drive, char letter)
+    internal static void ReleasePreviousMapping(char letter, string mapping)
     {
-        var path = Library ?? throw new IOException("Install the WinFsp runtime to mount a virtual drive.");
-        // Load from the machine-wide installation before the managed bridge resolves
-        // its native library by name. Keep this reference until the bridge has its own.
-        var module = NativeLibrary.Load(path);
+        if (letter is < 'D' or > 'Z' || !mapping.StartsWith(@"\\127.0.0.1@", StringComparison.Ordinal) ||
+            !mapping.Contains(@"\DavWWWRoot\CloudInlet-", StringComparison.Ordinal) || IsAvailable(letter)) return;
+        Disconnect(letter + ":", mapping, false);
+    }
+
+    private static bool IsOwnMapping(string device, string expected)
+    {
+        var length = 2048;
+        var remote = new StringBuilder(length);
+        var status = WNetGetConnectionW(device, remote, ref length);
+        if (status != 0 && status != 2250) throw new Win32Exception(status);
+        return status == 0 && remote.ToString().TrimEnd('\\').Equals(expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void Disconnect(string device, string expected, bool force)
+    {
+        if (!IsOwnMapping(device, expected)) return;
+        var result = WNetCancelConnection2W(device, 0, force);
+        if (!force && result is 2401 or 2404)
+            throw new IOException("Close the files open on this drive, then eject it again.");
+        if (result != 0 && result != 2250) throw new Win32Exception(result);
+    }
+
+    internal async Task EjectAsync()
+    {
+        if (_mapped)
+        {
+            await Task.Run(() => Disconnect(Device, Remote, false)).ConfigureAwait(false);
+            _mapped = false;
+        }
+        await DisposeAsync().ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         try
         {
-            var host = new FileSystemHost(drive);
-            try
-            {
-                if (host.Preflight(letter + ":") < 0)
-                    throw new IOException($"Windows cannot mount drive {letter}. Check WinFsp and the drive letter.");
-                return host;
-            }
-            catch { host.Dispose(); throw; }
+            if (_mapped) await Task.Run(() => Disconnect(Device, Remote, true)).ConfigureAwait(false);
         }
-        finally { NativeLibrary.Free(module); }
+        finally
+        {
+            if (await _mutation.WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false)) _mutation.Release();
+            _stop.Cancel();
+            _http.Close();
+            await _accept.ConfigureAwait(false);
+            Task[] outstanding;
+            lock (_requests) outstanding = _requests.ToArray();
+            await Task.WhenAll(outstanding).ConfigureAwait(false);
+            _stop.Dispose();
+            _mutation.Dispose();
+            _slots.Dispose();
+        }
     }
 }

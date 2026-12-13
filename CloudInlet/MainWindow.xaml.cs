@@ -415,6 +415,7 @@ public sealed partial class MainWindow : Window
     private void Refresh()
     {
         if (_closed) return;
+        if (_viewModel.Preview is null && MountedDrivesPanel.IsLoaded) RenderMountedDrives();
         RefreshAccountChoices();
         var cloudJobs = _viewModel.Preview is null ? _controller.CloudTransferJobs : _cloudTransferJobsPreview ?? [];
         _viewModel.Refresh(cloudJobs);
@@ -464,6 +465,7 @@ public sealed partial class MainWindow : Window
         AppearanceCategory.Description = settings.Theme == "System" ? "Use your Windows theme." : $"{settings.Theme} theme";
         OpenFolderButton.IsEnabled = _viewModel.IsConfigured;
         OpenBackupWebButton.Visibility = SelectedFileWebButton.Visibility = _controller.Web.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
+        FileToolsSharing.Visibility = SelectedFileWebButton.Visibility;
         OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.Visibility = _viewModel.IsConfigured && snapshot.State is not (ClientState.Syncing or ClientState.Connecting or ClientState.Attention) ? Visibility.Visible : Visibility.Collapsed;
         DashboardPauseButton.Visibility = canPauseTransfers && (snapshot.State != ClientState.Attention || _viewModel.IsTransferPauseActive) ? Visibility.Visible : Visibility.Collapsed;
@@ -597,13 +599,16 @@ public sealed partial class MainWindow : Window
         };
         PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
         CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
+        FileSections.Visibility = _currentPage == "files" ? Visibility.Visible : Visibility.Collapsed;
+        MountDriveButton.Visibility = _currentPage == "files" && VirtualDrivesTab.IsChecked == true
+            ? Visibility.Visible : Visibility.Collapsed;
         ReflowPageTitleRow();
         UpdateBreadcrumbNavigation();
         PageDescription.Text = PageDescriptionForRoute();
         PageDescription.Visibility = PageDescription.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ActivityStatus.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
         ActivityPending.Visibility = _currentPage == "activity" && _viewModel.ActivityStatusSummary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        StorageSummary.Visibility = _currentPage == "files" && _viewModel.HasStorageSummary ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFileStorageSummary();
     }
 
     private void ApplyTheme(string theme) => RootGrid.RequestedTheme = theme switch
@@ -1112,15 +1117,76 @@ public sealed partial class MainWindow : Window
     private string? SelectedBackupName => (FileScopeBox.SelectedItem as SyncFolderItem)?.BackupName;
     private string SelectedFileRoot => (FileScopeBox.SelectedItem as SyncFolderItem)?.RootPath ?? BackupController.Settings.RootPath;
 
+    private void FileSection_Checked(object sender, RoutedEventArgs args)
+    {
+        if (FilesPage is null || DrivesSection is null || BackedUpFilesSection is null || FileToolsSection is null ||
+            sender is not RadioButton tab) return;
+        Grid.SetColumn(FileSelection, Grid.GetColumn(tab));
+        var section = tab == VirtualDrivesTab ? DrivesSection : tab == FileToolsTab ? FileToolsSection : BackedUpFilesSection;
+        DrivesSection.Visibility = section == DrivesSection ? Visibility.Visible : Visibility.Collapsed;
+        FileToolsSection.Visibility = section == FileToolsSection ? Visibility.Visible : Visibility.Collapsed;
+        BackedUpFilesSection.Visibility = section == BackedUpFilesSection ? Visibility.Visible : Visibility.Collapsed;
+        if (section == DrivesSection && _viewModel.Preview is null) RenderMountedDrives();
+        if (_currentPage != "files") return;
+        UpdatePageHeader();
+        FilesPage.ChangeView(null, 0, null, true);
+        FluentIconMotion.PlayEntrance(RootGrid, section);
+    }
+
+    private async void FileToolsShare_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closed || _busy || _viewModel.Preview is not null || !_controller.Web.IsConfigured) return;
+        try
+        {
+            var token = ConnectorToken;
+            string[] paths;
+            if (sender is MenuFlyoutItem { Tag: "folder" })
+            {
+                var folder = await DesktopPickers.PickFolderAsync(PickerOwner, "Share folder", token);
+                paths = folder is null ? [] : [folder];
+            }
+            else paths = (await DesktopPickers.PickFilesAsync(PickerOwner, "Share files", cancellationToken: token)).ToArray();
+            if (!_closed && paths.Length > 0 && CurrentRoute == "files" && FileToolsTab.IsChecked == true)
+                await ShowExplorerShareAsync(paths);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { if (!_closed) ShowError(error); }
+    }
+
+    private void UpdateFileStorageSummary()
+    {
+        StorageSummary.Visibility = _viewModel.HasStorageSummary && SelectedBackupName is null &&
+            (_viewModel.Preview is not null || BackupController == _controller)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void FilePathBox_TextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (FileActions is null || VersionsPanel is null) return;
+        var selected = !string.IsNullOrWhiteSpace(FilePathBox.Text);
+        var reveal = selected && FileActions.Visibility != Visibility.Visible;
+        FileActions.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        FileActionHint.Visibility = selected ? Visibility.Collapsed : Visibility.Visible;
+        if (reveal) FluentIconMotion.PlayEntrance(RootGrid, FileActions);
+        if (_versionLocation is not { } location || (SelectedBackupName == location.BackupName &&
+            FilePathBox.Text.Trim().Replace('\\', '/') == location.RelativePath)) return;
+        _activityCloudRevision++;
+        _versionLocation = null;
+        VersionsPanel.Visibility = Visibility.Collapsed;
+        VersionsList.ItemsSource = null;
+        RestoreVersionButton.IsEnabled = false;
+    }
+
     private void RefreshFileScopes()
     {
         var settings = BackupSettings;
         FileScopeBox.Visibility = settings.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var revision = settings.RootPath + "|" + string.Join("|", settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}"));
+        FileFolderName.Visibility = settings.CustomBackups.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        var revision = $"{settings.AccountId}|{settings.BucketId}|{settings.RootPath}|" + string.Join("|", settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}"));
         if (_fileScopesRevision == revision) return;
         _fileScopesRevision = revision;
         var currentName = SelectedBackupName;
-        var choices = new List<SyncFolderItem> { new("CloudInlet folder and Windows backups", null, settings.RootPath) };
+        var choices = new List<SyncFolderItem> { new("CloudInlet folder", null, settings.RootPath) };
         choices.AddRange(settings.CustomBackups.Select(folder => new SyncFolderItem(folder.Name, folder.Name, folder.SourcePath)));
         _refreshingFileScopes = true;
         try
@@ -1149,6 +1215,7 @@ public sealed partial class MainWindow : Window
     private void UpdateFileScopeLabels()
     {
         if (FileScopeBox.SelectedItem is not SyncFolderItem scope) return;
+        UpdateFileStorageSummary();
         FileFolderName.Text = scope.BackupName is null ? "CloudInlet folder" : scope.Name;
         FileFolderPath.Text = scope.RootPath;
         var knownFolderName = BackupSettings.Backups.FirstOrDefault(folder => SameFolderPath(folder.DestinationPath, scope.RootPath))?.Name;
@@ -1759,14 +1826,14 @@ public sealed partial class MainWindow : Window
         _selectedBackup = profile;
         _renderedAccountsVersion = -1; _accountsRevision = null;
         RefreshAccountChoices();
-        var request = ++_activityCloudRevision;
         RefreshFileScopes();
         if (FileScopeBox.ItemsSource is not IEnumerable<SyncFolderItem> scopes ||
             scopes.SingleOrDefault(scope => scope.BackupName == target.Location.BackupName) is not { } selected)
             throw new IOException("The activity's backup folder is no longer connected.");
         FileScopeBox.SelectedItem = selected;
         FilePathBox.Text = target.Location.RelativePath;
-        FileToolsExpander.IsExpanded = true;
+        BackedUpFilesTab.IsChecked = true;
+        var request = ++_activityCloudRevision;
         RequestNavigationRoute("files");
         ShowWindow();
         _versionPath = $"{selected.Name} / {target.Location.RelativePath}";
@@ -1806,6 +1873,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (_closed || request != _activityCloudRevision || CurrentRoute != "files" ||
+                BackedUpFilesTab.IsChecked != true ||
                 !ActivityLocationResolver.MatchesCurrentRoot(location, BackupController.Settings) ||
                 SelectedBackupName != location.BackupName || FilePathBox.Text.Trim().Replace('\\', '/') != location.RelativePath) return;
             RootGrid.UpdateLayout();
@@ -2081,6 +2149,9 @@ public sealed partial class MainWindow : Window
         BusyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         FooterStatus.Text = message;
         SettingsPage.IsEnabled = FilesPage.IsEnabled = !busy;
+        FileSections.IsHitTestVisible = !busy;
+        BackedUpFilesTab.IsEnabled = VirtualDrivesTab.IsEnabled = FileToolsTab.IsEnabled = !busy;
+        MountDriveButton.IsEnabled = !busy && DriveProgress.Visibility != Visibility.Visible && _controller.DriveSettingsError is null;
         CustomBackupSourceBox.IsEnabled = CustomBackupNameBox.IsEnabled = !busy;
         SyncNowButton.IsEnabled = !busy && _controller.Settings.IsConfigured;
         DashboardPauseButton.IsEnabled = !busy && CanPauseDisplayedTransfers;

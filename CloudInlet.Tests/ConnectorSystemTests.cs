@@ -359,6 +359,60 @@ public sealed class ConnectorSystemTests
     }
 
     [TestMethod]
+    [Timeout(90000)]
+    public async Task NativeDriveReconnectsPrivateConnectorWithoutCreatingABackup()
+    {
+        var manager = Manager();
+        var pack = Pack<ExampleProvider>("example.readonly");
+        await manager.InstallAsync(manager.Plan(["example.readonly"], imports: [pack]));
+        var storage = new ClientStorage(Path.Combine(_root, "drive-state"));
+        var bytes = "Hello from a private CloudInlet connector!\n";
+        char letter;
+        await using (var first = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager))
+        {
+            var source = (await first.CustomRootsAsync(pack.Manifest.Id, "default", default)).Single();
+            letter = first.FreeDriveLetters().Last();
+            await first.MountDriveAsync(letter, source, default);
+            Assert.IsFalse(first.VirtualDrives.Single().Writable);
+            Assert.IsTrue(await first.IsDriveConnectedAsync(letter, default));
+            StringAssert.Contains(first.ConnectorInUse(pack.Manifest.Id), "Eject");
+            Assert.AreEqual(bytes, File.ReadAllText(letter + @":\welcome.txt"));
+            Assert.IsFalse(first.Settings.IsConfigured);
+            Assert.AreEqual(0, first.ConnectorRoots.Count);
+        }
+        Assert.IsTrue(CloudInlet.Windows.Drives.DriveRuntime.IsAvailable(letter));
+        // A different user-selected mapping may occupy this letter at the next launch.
+        var otherStorage = new ClientStorage(Path.Combine(_root, "other-drive-state"));
+        await using (var other = new ClientController(otherStorage, _ => Assert.Fail(), false, _ => null, manager))
+        {
+            var source = (await other.CustomRootsAsync(pack.Manifest.Id, "default", default)).Single();
+            await other.MountDriveAsync(letter, source, default);
+            await using var blocked = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager);
+            await blocked.StartAsync();
+            Assert.IsTrue(SpinWait.SpinUntil(() => !blocked.VirtualDrives.Single().Connecting, TimeSpan.FromSeconds(20)));
+            StringAssert.Contains(blocked.VirtualDrives.Single().Issue, "Letter in use");
+            Assert.IsFalse(await blocked.IsDriveConnectedAsync(letter, default));
+            Assert.IsTrue(await other.IsDriveConnectedAsync(letter, default));
+            await other.EjectDriveAsync(letter);
+            await blocked.RetryDriveAsync(letter, default);
+            Assert.IsTrue(await blocked.IsDriveConnectedAsync(letter, default));
+        }
+        await using (var next = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager))
+        {
+            await next.StartAsync();
+            Assert.IsTrue(SpinWait.SpinUntil(() => !next.VirtualDrives.Single().Connecting, TimeSpan.FromSeconds(20)));
+            Assert.IsNull(next.VirtualDrives.Single().Issue);
+            Assert.AreEqual(bytes, File.ReadAllText(letter + @":\welcome.txt"));
+            await next.EjectDriveAsync(letter);
+            Assert.AreEqual(0, next.VirtualDrives.Length);
+            Assert.IsNull(next.ConnectorInUse(pack.Manifest.Id));
+        }
+        await using var last = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager);
+        Assert.AreEqual(0, last.VirtualDrives.Length);
+        Assert.IsTrue(CloudInlet.Windows.Drives.DriveRuntime.IsAvailable(letter));
+    }
+
+    [TestMethod]
     public async Task PrivateAccountVaultSurvivesUninstallAndReinstallation()
     {
         var manager = Manager();

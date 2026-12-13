@@ -56,6 +56,8 @@ public sealed partial class MainWindow
         new("Activity", "activity", "transfer queue progress history speed copy move resume cancel"),
         new("Folder backup", "backup", "desktop documents pictures downloads folders custom import"),
         new("Files", "files", "explorer storage versions restore download pin free space"),
+        new("Virtual drives", "files/drives", "files explorer mount eject disk letter accounts"),
+        new("Tools", "files/tools", "files move copy cloud transfer cleanup purge share"),
         new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices sharing"),
         new("Cloud services", "services", "providers connect accounts install connectors catalog packages source publisher private"),
         new("Files and storage", "settings/sync", "on demand exclusions exclude filters storage sense disk"),
@@ -119,7 +121,7 @@ public sealed partial class MainWindow
         "overview" => "Your files, folders, and cloud activity at a glance.",
         "activity" => "",
         "backup" => "Choose what to protect. Your folders stay close in File Explorer.",
-        "files" => "Open your backed-up files, manage disk space, and recover earlier versions.",
+        "files" => "",
         "web" => _workspaceView is { Depth: > 0 } ? "" : "Manage your workspace, storage locations and browser access.",
         "services" => "Connect your storage accounts and manage their connectors.",
         "settings" => _settingsRoute switch
@@ -169,18 +171,37 @@ public sealed partial class MainWindow
     private void ReflowPageTitleRow()
     {
         if (PageTitleRow.ActualWidth <= 0) return;
-        var stack = false;
-        if (CloudTransferAction.Visibility == Visibility.Visible)
+        var action = MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
+        var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+        PageTitle.Measure(unconstrained);
+        var width = PageTitleRow.ActualWidth;
+        var titleWidth = PageTitle.DesiredSize.Width;
+        double actionWidth = 0;
+        if (action.Visibility == Visibility.Visible)
         {
-            var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
-            PageTitle.Measure(unconstrained);
-            CloudTransferAction.Measure(unconstrained);
-            stack = PageTitleRow.ActualWidth < PageTitle.DesiredSize.Width + PageTitleRow.ColumnSpacing + CloudTransferAction.DesiredSize.Width;
+            action.Measure(unconstrained);
+            actionWidth = action.DesiredSize.Width + PageTitleRow.ColumnSpacing;
         }
-        PageTitleRow.RowSpacing = stack ? 8 : 0;
-        Grid.SetColumn(CloudTransferAction, stack ? 0 : 1);
-        Grid.SetRow(CloudTransferAction, stack ? 1 : 0);
-        CloudTransferAction.HorizontalAlignment = stack ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        var stack = width < titleWidth + actionWidth && actionWidth > 0;
+        var files = FileSections.Visibility == Visibility.Visible;
+        if (files)
+        {
+            // Reserve the drive action on both views so switching never shifts the tabs.
+            var scale = Math.Max(1, _uiSettings.TextScaleFactor);
+            FileSections.Width = Math.Min(width, Math.Ceiling(388 * scale));
+            var below = width < titleWidth + FileSections.Width + 2 * PageTitleRow.ColumnSpacing +
+                Math.Max(130 * scale, action.DesiredSize.Width);
+            Grid.SetRow(FileSections, below ? stack ? 2 : 1 : 0);
+            Grid.SetColumn(FileSections, below ? 0 : 1);
+            Grid.SetColumnSpan(FileSections, below ? 3 : 1);
+            FileSections.Margin = new Thickness(0, below ? 10 : 0, 0, 0);
+        }
+        Grid.SetColumnSpan(PageTitle, files && Grid.GetRow(FileSections) == 0 ? 1 : 2);
+        PageTitleRow.RowSpacing = stack ? 6 : 0;
+        Grid.SetColumn(action, stack ? 0 : 2);
+        Grid.SetColumnSpan(action, stack ? 3 : 1);
+        Grid.SetRow(action, stack ? 1 : 0);
+        action.HorizontalAlignment = stack ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 
     private sealed record PageCrumb(string Label, string Route, double Opacity = 1)

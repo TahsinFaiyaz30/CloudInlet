@@ -10,6 +10,55 @@
     </Window.SystemBackdrop>
     <Grid x:Name="RootGrid" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}">
         <Grid.Resources>
+            <Style x:Key="FilesViewButton" TargetType="RadioButton">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+                <Setter Property="FocusVisualMargin" Value="-1" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="8,6" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Grid Background="Transparent" CornerRadius="6">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Surface.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Surface.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
+                                                <Setter Target="Label.Opacity" Value="0.75" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters><Setter Target="Label.Opacity" Value="0.5" /></VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                    <VisualStateGroup x:Name="CheckStates">
+                                        <VisualState x:Name="Unchecked" />
+                                        <VisualState x:Name="Checked">
+                                            <VisualState.Setters>
+                                                <Setter Target="Label.Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                                <Setter Target="Label.FontWeight" Value="SemiBold" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <Border x:Name="Surface" CornerRadius="6" />
+                                <ContentPresenter x:Name="Label" Padding="{TemplateBinding Padding}"
+                                                  Content="{TemplateBinding Content}" HorizontalContentAlignment="Center"
+                                                  VerticalContentAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <!-- Recycled rows bind native glyphs directly. Replacing bitmap
                  IconSource instances during virtualization can fail in WinUI. -->
             <Style x:Key="ActivityFeedRowStyle" TargetType="Border">
@@ -245,14 +294,60 @@
                             </BreadcrumbBar.ItemTemplate>
                         </BreadcrumbBar>
                         <Grid x:Name="PageTitleRow" ColumnSpacing="12" SizeChanged="PageTitleRow_SizeChanged">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                            <TextBlock x:Name="PageTitle" Text="Home" VerticalAlignment="Center" TextWrapping="Wrap"
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <TextBlock x:Name="PageTitle" Grid.ColumnSpan="2" Text="Home" VerticalAlignment="Center" TextWrapping="Wrap"
                                        Style="{StaticResource TitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
-                            <Button x:Name="CloudTransferAction" Grid.Column="1" Visibility="Collapsed" HorizontalAlignment="Right"
+                            <Grid x:Name="FileSections" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                  Visibility="Collapsed" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                  BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10"
+                                  Padding="3" ColumnSpacing="2" AutomationProperties.Name="Files views">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="146*" />
+                                    <ColumnDefinition Width="136*" />
+                                    <ColumnDefinition Width="94*" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="FileSelection" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
+                                        IsHitTestVisible="False">
+                                    <Border.Transitions><TransitionCollection><RepositionThemeTransition /></TransitionCollection></Border.Transitions>
+                                </Border>
+                                <RadioButton x:Name="BackedUpFilesTab" Style="{StaticResource FilesViewButton}" GroupName="FilesView"
+                                             IsChecked="True" Checked="FileSection_Checked" AutomationProperties.Name="Backed-up files">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xE8B7;" FontSize="17" />
+                                        <TextBlock Grid.Column="1" Text="Backed-up files" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    </Grid>
+                                </RadioButton>
+                                <RadioButton x:Name="VirtualDrivesTab" Grid.Column="1" Style="{StaticResource FilesViewButton}"
+                                             GroupName="FilesView" Checked="FileSection_Checked" AutomationProperties.Name="Virtual drives">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xEDA2;" FontSize="17" />
+                                        <TextBlock Grid.Column="1" Text="Virtual drives" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    </Grid>
+                                </RadioButton>
+                                <RadioButton x:Name="FileToolsTab" Grid.Column="2" Style="{StaticResource FilesViewButton}"
+                                             GroupName="FilesView" Checked="FileSection_Checked" AutomationProperties.Name="Tools">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xE90F;" FontSize="17" />
+                                        <TextBlock Grid.Column="1" Text="Tools" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    </Grid>
+                                </RadioButton>
+                            </Grid>
+                            <Button x:Name="CloudTransferAction" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
                                     Click="CloudTransfer_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="36">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="New cloud transfer" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="MountDriveButton" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
+                                    Click="MountDrive_Click" Style="{StaticResource AccentButtonStyle}" MinHeight="36">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE710;" FontSize="14" />
+                                    <TextBlock Text="Mount drive" />
                                 </StackPanel>
                             </Button>
                         </Grid>
@@ -282,11 +377,6 @@
                             </StackPanel>
                             <Button Grid.Column="2" x:Name="ActivityReview" Content="Review changes" Click="ReviewDeletions_Click" Visibility="Collapsed" />
                         </Grid>
-                        <TextBlock
-                            x:Name="StorageSummary"
-                            Text="{Binding StorageSummary}"
-                            Style="{StaticResource CloudInletSecondaryTextStyle}"
-                            Visibility="Collapsed" />
                     </StackPanel>
                 </Grid>
                 <InfoBar
@@ -687,196 +777,208 @@
                         Visibility="Collapsed"
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
-                        <StackPanel x:Name="FilesContent" Style="{StaticResource CloudInletPageContentStyle}">
-                            <StackPanel Spacing="4">
-                                <settings:SettingsCard Header="Virtual drives"
-                                    Description="Browse cloud storage in File Explorer. Drives are read-only and disconnect when you quit CloudInlet.">
-                                    <settings:SettingsCard.HeaderIcon>
-                                        <IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=24}" Width="24" Height="24" Tag="storage" />
-                                    </settings:SettingsCard.HeaderIcon>
-                                    <Button x:Name="MountDriveButton" Click="MountDrive_Click" MinHeight="34">
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=add, Size=16}" Width="16" Height="16" Tag="add" />
-                                            <TextBlock Text="Mount drive" />
-                                        </StackPanel>
-                                    </Button>
-                                </settings:SettingsCard>
-                                <StackPanel x:Name="DriveProgress" Orientation="Horizontal" Spacing="10"
-                                    Visibility="Collapsed" Margin="16,8">
+                        <StackPanel x:Name="FilesContent" Style="{StaticResource CloudInletPageContentStyle}" Spacing="16">
+                            <StackPanel x:Name="FileToolsSection" Spacing="20" Visibility="Collapsed">
+                                <StackPanel Spacing="4">
+                                    <settings:SettingsCard Header="Copy or move files" IsClickEnabled="True" Click="CloudTransfer_Click"
+                                                           Description="Choose a source and destination on this PC or in your cloud accounts.">
+                                        <settings:SettingsCard.HeaderIcon>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}" Width="24" Height="24" Tag="cloud" />
+                                        </settings:SettingsCard.HeaderIcon>
+                                    </settings:SettingsCard>
+                                    <settings:SettingsCard x:Name="FileToolsSharing" Header="Create a share link" Visibility="Collapsed"
+                                                           Description="Choose files or a folder, then set who can use the link and when it expires.">
+                                        <settings:SettingsCard.HeaderIcon>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=link, Size=24}" Width="24" Height="24" Tag="link" />
+                                        </settings:SettingsCard.HeaderIcon>
+                                        <DropDownButton Content="Choose" AutomationProperties.Name="Choose what to share">
+                                            <DropDownButton.Flyout>
+                                                <MenuFlyout>
+                                                    <MenuFlyoutItem Text="Files…" Click="FileToolsShare_Click" Tag="files">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem Text="Folder…" Click="FileToolsShare_Click" Tag="folder">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                </MenuFlyout>
+                                            </DropDownButton.Flyout>
+                                        </DropDownButton>
+                                    </settings:SettingsCard>
+                                </StackPanel>
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Cleanup" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                    <settings:SettingsCard Header="Purge cloud files" IsClickEnabled="True" Click="CloudPurge_Click"
+                                                           Description="Choose a cloud location and preview matching files before deleting them.">
+                                        <settings:SettingsCard.HeaderIcon>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=delete, Size=24}" Width="24" Height="24" Tag="delete" />
+                                        </settings:SettingsCard.HeaderIcon>
+                                    </settings:SettingsCard>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel x:Name="DrivesSection" Spacing="12" Visibility="Collapsed">
+                                <StackPanel x:Name="DriveProgress" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
                                     <ProgressRing x:Name="DriveSpinner" IsActive="False" Width="18" Height="18" />
-                                    <TextBlock x:Name="DriveProgressText" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="DriveProgressText" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
                                     <Button x:Name="CancelDriveButton" Content="Cancel" Click="CancelMount_Click" />
                                 </StackPanel>
                                 <StackPanel x:Name="MountedDrivesPanel" Spacing="4" Loaded="MountedDrives_Loaded" />
-                            </StackPanel>
-                            <Border
-                                CornerRadius="8"
-                                Padding="24"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                x:Name="FilesConnectPanel"
-                                MinHeight="200">
-                                <StackPanel Spacing="16">
-                                    <IconSourceElement
-                                        IconSource="{views:FluentIcon Kind=folder, Size=48}"
-                                        HorizontalAlignment="Left"  Width="48" Height="48" Tag="folder" />
-                                    <TextBlock
-                                        Text="Your files, close at hand"
-                                        Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                                    <TextBlock Text="Connect a service with folder backup support to manage your backed-up files in Explorer."
-                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
-                                    <Button
-                                        Content="Choose a cloud service"
-                                        Style="{StaticResource AccentButtonStyle}"
-                                        Tag="services" Click="QuickNavigate_Click"
-                                        MinHeight="36" />
+                                <StackPanel x:Name="DrivesEmpty" Visibility="Collapsed" Spacing="12" Padding="16,36" MaxWidth="460"
+                                            HorizontalAlignment="Center">
+                                    <IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=64}"
+                                                       Width="64" Height="64" HorizontalAlignment="Center" Tag="storage" />
+                                    <TextBlock Text="No drives mounted" HorizontalAlignment="Center" TextWrapping="Wrap"
+                                               Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    <TextBlock Text="Choose Mount drive to give a cloud folder its own letter in File Explorer. You can use a different account for each drive."
+                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextAlignment="Center" />
                                 </StackPanel>
-                            </Border>
-                            <StackPanel x:Name="FilesConnectedPanel" Spacing="24" Visibility="Collapsed">
-                                <ComboBox x:Name="FileAccountPicker" Header="Backup account" HorizontalAlignment="Stretch"
-                                          SelectionChanged="BackupAccount_Changed" Visibility="Collapsed" />
-                                <ComboBox
-                                    x:Name="FileScopeBox"
-                                    Header="Folder"
-                                    DisplayMemberPath="Name"
-                                    HorizontalAlignment="Left"
-                                    SelectionChanged="FileScope_SelectionChanged"
-                                    MaxWidth="480" />
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="On this PC" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                    <settings:SettingsCard
-                                        x:Name="FileLocationCard"
-                                        MinHeight="96"
-                                        CornerRadius="8"
-                                        Padding="24">
+                                <Grid x:Name="DriveLifetimeHint" ColumnSpacing="8" Margin="2,0,0,0" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="&#xE946;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                    <TextBlock Grid.Column="1" Text="Drives are available while CloudInlet runs. Eject a drive to stop it reconnecting at startup."
+                                               Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel x:Name="BackedUpFilesSection" Spacing="16">
+                                <StackPanel x:Name="FilesConnectPanel" HorizontalAlignment="Center" Spacing="12" Padding="16,36" MaxWidth="460">
+                                    <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=64}"
+                                                       Width="64" Height="64" HorizontalAlignment="Center" Tag="folder" />
+                                    <TextBlock Text="No folders backed up" Style="{StaticResource SubtitleTextBlockStyle}" TextAlignment="Center" TextWrapping="Wrap" />
+                                    <TextBlock Text="Connect a service with folder backup to manage offline copies and recover earlier versions."
+                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextAlignment="Center" />
+                                    <Button Content="Choose a cloud service" Style="{StaticResource AccentButtonStyle}"
+                                            Tag="services" Click="QuickNavigate_Click" HorizontalAlignment="Center" MinHeight="36" Margin="0,4,0,0" />
+                                </StackPanel>
+                                <StackPanel x:Name="FilesConnectedPanel" Spacing="16" Visibility="Collapsed">
+                                    <ComboBox x:Name="FileAccountPicker" Header="Backup account" HorizontalAlignment="Left"
+                                              MaxWidth="480" SelectionChanged="BackupAccount_Changed" Visibility="Collapsed" />
+                                    <settings:SettingsCard x:Name="FileLocationCard" Padding="20,16" MinHeight="96">
+                                        <settings:SettingsCard.HeaderIcon>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=48}" Width="48" Height="48" Tag="folder" />
+                                        </settings:SettingsCard.HeaderIcon>
                                         <settings:SettingsCard.Header>
-                                            <TextBlock
-                                                x:Name="FileFolderName"
-                                                Text="CloudInlet folder"
-                                                Style="{StaticResource SubtitleTextBlockStyle}" />
+                                            <StackPanel Spacing="4">
+                                                <TextBlock x:Name="FileFolderName" Text="CloudInlet folder"
+                                                           Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                                                <ComboBox x:Name="FileScopeBox" DisplayMemberPath="Name" MaxWidth="380"
+                                                          AutomationProperties.Name="Backup folder" HorizontalAlignment="Left"
+                                                          SelectionChanged="FileScope_SelectionChanged" Visibility="Collapsed" />
+                                            </StackPanel>
                                         </settings:SettingsCard.Header>
                                         <settings:SettingsCard.Description>
-                                            <TextBlock
-                                                x:Name="FileFolderPath"
-                                                TextWrapping="Wrap"
-                                                Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
+                                            <StackPanel Spacing="4" Margin="0,2,0,0">
+                                                <TextBlock x:Name="FileFolderPath" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                                           Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
+                                                <TextBlock x:Name="StorageSummary" Text="{Binding StorageSummary}"
+                                                           Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                            </StackPanel>
                                         </settings:SettingsCard.Description>
-                                        <settings:SettingsCard.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=24}"  Width="24" Height="24" Tag="folder" />
-                                        </settings:SettingsCard.HeaderIcon>
-                                        <Button
-                                            Content="Open folder"
-                                            Style="{StaticResource AccentButtonStyle}"
-                                            Click="OpenFileFolder_Click"
-                                            MinHeight="36" />
+                                        <Button Content="Open folder" Style="{StaticResource AccentButtonStyle}" Click="OpenFileFolder_Click" MinHeight="36" />
                                         <settings:SettingsCard.Resources>
                                             <x:Double x:Key="SettingsCardHeaderIconMaxSize">48</x:Double>
                                         </settings:SettingsCard.Resources>
                                     </settings:SettingsCard>
-                                    <TextBlock
-                                        Text="Use Explorer to keep files on this device or free up downloaded space."
-                                        Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                                </StackPanel>
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="File tools" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                    <settings:SettingsExpander
-                                        x:Name="FileToolsExpander"
-                                        Header="Availability and version history"
-                                        Description="Manage an individual file.">
-                                        <settings:SettingsExpander.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=clock, Size=24}"  Width="24" Height="24" Tag="clock" />
-                                        </settings:SettingsExpander.HeaderIcon>
-                                        <settings:SettingsExpander.Items>
-                                            <settings:SettingsCard
-                                                ContentAlignment="Vertical"
-                                                HorizontalContentAlignment="Stretch">
-                                                <StackPanel Spacing="16">
-                                                    <Grid ColumnSpacing="8">
+                                    <Border CornerRadius="8" Padding="20,16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                        <StackPanel Spacing="12">
+                                            <TextBlock Text="Manage a file" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <TextBox x:Name="FilePathBox" AutomationProperties.Name="File in this folder" TextChanged="FilePathBox_TextChanged"
+                                                         PlaceholderText="Enter a path, e.g. Documents\Report.docx" MinHeight="34" />
+                                                <Button Grid.Column="1" Click="BrowseFile_Click" MinHeight="34">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=16}" Width="16" Height="16" Tag="folder" />
+                                                        <TextBlock Text="Browse…" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock x:Name="FileActionHint" Text="Choose a file in this folder to manage offline access or restore an earlier version."
+                                                       Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
+                                            <views:ActionWrapPanel x:Name="FileActions" Spacing="8" Visibility="Collapsed">
+                                                <Button Click="Versions_Click" MinHeight="34">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <IconSourceElement IconSource="{views:FluentIcon Kind=history, Size=16}" Width="16" Height="16" Tag="history" />
+                                                        <TextBlock Text="Version history" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Click="PinFile_Click" MinHeight="34" ToolTipService.ToolTip="Keep a downloaded copy on this device">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <FontIcon Glyph="&#xE718;" FontSize="14" />
+                                                        <TextBlock Text="Keep offline" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Click="FreeSpace_Click" MinHeight="34" ToolTipService.ToolTip="Remove downloaded data after syncing. Keep the cloud copy.">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=16}" Width="16" Height="16" Tag="cloud" />
+                                                        <TextBlock Text="Free up space" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Click="RevealSelectedFile_Click" AutomationProperties.Name="Show in folder"
+                                                        ToolTipService.ToolTip="Show in folder" Width="36" Height="34" Padding="0">
+                                                    <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=16}" Width="16" Height="16" Tag="folder" />
+                                                </Button>
+                                                <Button x:Name="SelectedFileWebButton" Click="SelectedFileWeb_Click" AutomationProperties.Name="Open in web"
+                                                        ToolTipService.ToolTip="Open in web" Width="36" Height="34" Padding="0">
+                                                    <IconSourceElement IconSource="{views:FluentIcon Kind=globe, Size=16}" Width="16" Height="16" Tag="globe" />
+                                                </Button>
+                                            </views:ActionWrapPanel>
+                                        </StackPanel>
+                                    </Border>
+                                    <StackPanel
+                                        x:Name="VersionsPanel"
+                                        Visibility="Collapsed"
+                                        Spacing="12">
+                                        <TextBlock
+                                            Text="Version history"
+                                            Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock
+                                            x:Name="VersionPathLabel"
+                                            Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                        <TextBlock
+                                            x:Name="VersionsEmptyLabel"
+                                            Text="No retained versions found."
+                                            Style="{StaticResource CloudInletSecondaryTextStyle}"
+                                            Visibility="Collapsed" />
+                                        <ListView
+                                            x:Name="VersionsList"
+                                            SelectionMode="Single"
+                                            HorizontalContentAlignment="Stretch"
+                                            MaxHeight="320"
+                                            SelectionChanged="VersionsList_SelectionChanged">
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Padding="8,12" ColumnSpacing="16">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
-                                                        <TextBox
-                                                            x:Name="FilePathBox"
-                                                            Header="File in this folder"
-                                                            PlaceholderText="Select a file or enter its relative path" />
-                                                        <Button
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock
+                                                                Text="{Binding Modified}"
+                                                                Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                            <TextBlock
+                                                                Text="{Binding State}"
+                                                                Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                                        </StackPanel>
+                                                        <TextBlock
                                                             Grid.Column="1"
-                                                            Content="Browse…"
-                                                            Click="BrowseFile_Click"
-                                                            VerticalAlignment="Bottom" />
-                                                    </Grid>
-                                                    <views:ActionWrapPanel
-                                                        x:Name="FileActions"
-                                                        Spacing="8">
-                                                        <Button Content="Show in folder" Click="RevealSelectedFile_Click" />
-                                                        <Button x:Name="SelectedFileWebButton" Content="Open in web" Click="SelectedFileWeb_Click" />
-                                                        <Button Content="Keep on this device" Click="PinFile_Click" />
-                                                        <Button Content="Free up space" Click="FreeSpace_Click" />
-                                                        <Button Content="Version history" Click="Versions_Click" />
-                                                    </views:ActionWrapPanel>
-                                                    <TextBlock
-                                                        Text="Free up space removes downloaded content after the file is safely in sync. Your cloud copy stays available."
-                                                        Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                                                    <StackPanel
-                                                        x:Name="VersionsPanel"
-                                                        Visibility="Collapsed"
-                                                        Spacing="12">
-                                                        <TextBlock
-                                                            Text="Version history"
-                                                            Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                        <TextBlock
-                                                            x:Name="VersionPathLabel"
-                                                            Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                                                        <TextBlock
-                                                            x:Name="VersionsEmptyLabel"
-                                                            Text="No retained versions found."
+                                                            Text="{Binding Size}"
                                                             Style="{StaticResource CloudInletSecondaryTextStyle}"
-                                                            Visibility="Collapsed" />
-                                                        <ListView
-                                                            x:Name="VersionsList"
-                                                            SelectionMode="Single"
-                                                            HorizontalContentAlignment="Stretch"
-                                                            MaxHeight="320"
-                                                            SelectionChanged="VersionsList_SelectionChanged">
-                                                            <ListView.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <Grid Padding="8,12" ColumnSpacing="16">
-                                                                        <Grid.ColumnDefinitions>
-                                                                            <ColumnDefinition Width="*" />
-                                                                            <ColumnDefinition Width="Auto" />
-                                                                        </Grid.ColumnDefinitions>
-                                                                        <StackPanel Spacing="4">
-                                                                            <TextBlock
-                                                                                Text="{Binding Modified}"
-                                                                                Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                                            <TextBlock
-                                                                                Text="{Binding State}"
-                                                                                Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                                                                        </StackPanel>
-                                                                        <TextBlock
-                                                                            Grid.Column="1"
-                                                                            Text="{Binding Size}"
-                                                                            Style="{StaticResource CloudInletSecondaryTextStyle}"
-                                                                            VerticalAlignment="Center" />
-                                                                    </Grid>
-                                                                </DataTemplate>
-                                                            </ListView.ItemTemplate>
-                                                        </ListView>
-                                                        <Button
-                                                            x:Name="RestoreVersionButton"
-                                                            Content="Restore selected version"
-                                                            Click="RestoreVersion_Click"
-                                                            IsEnabled="False" />
-                                                        <TextBlock
-                                                            Text="Available versions depend on your B2 bucket&apos;s retention rules."
-                                                            Style="{StaticResource CloudInletSecondaryTextStyle}" />
-                                                    </StackPanel>
-                                                </StackPanel>
-                                            </settings:SettingsCard>
-                                        </settings:SettingsExpander.Items>
-                                    </settings:SettingsExpander>
+                                                            VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
+                                        <Button
+                                            x:Name="RestoreVersionButton"
+                                            Content="Restore selected version"
+                                            Click="RestoreVersion_Click"
+                                            IsEnabled="False" />
+                                        <TextBlock
+                                            Text="Your storage provider determines which versions are available."
+                                            Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                    </StackPanel>
+
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
