@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.0",
+  "previousTag": "v1.4.4",
+  "summary": "Work with cloud files directly in File Explorer and reconnect your drives whenever CloudInlet starts.",
+  "categories": [
+    {
+      "title": "Virtual drives",
+      "items": [
+        {
+          "text": "Choose a letter for each cloud location in Files → Virtual drives. With compatible connector permissions you can paste, edit, rename, move and delete files and folders. Turn off Allow changes in File Explorer to mount a read-only drive.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f"]
+        },
+        {
+          "text": "Keep multiple accounts mounted independently of folder backup. Drives disconnect when you quit CloudInlet and reconnect at startup. Retry a busy letter after it becomes available, or use Eject to forget a drive.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f"]
+        },
+        {
+          "text": "CloudInlet verifies the destination before removing the source on copy-based moves within a drive. B2 drive deletions use the cloud Trash preference when the connector provides that capability.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f"]
+        }
+      ]
+    },
+    {
+      "title": "Files and navigation",
+      "items": [
+        {
+          "text": "Switch between Backed-up files, Virtual drives and Tools without losing the selected file. Tools brings together independent copy and move jobs, cloud cleanup with a preview, and sharing when CloudInlet Web is configured.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f"]
+        },
+        {
+          "text": "Find Tools and Virtual drives in app search. A rounded accent indicator glides between Files tabs and follows the active sidebar item, including Settings.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f", "eb8518421876808ee8da0b849c0334eeee8f21e1"]
+        }
+      ]
+    },
+    {
+      "title": "Windows compatibility",
+      "items": [
+        {
+          "text": "Virtual drives now use the built-in Windows WebClient service. WinFsp is no longer required. Windows limits drive transfers to 50 MB by default and can limit large folder listings. Use Files → Tools → Copy or move files for larger transfers.",
+          "commits": ["f070b532761ba129997cde2b29bfe08f8fa6004f"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "If you used a drive in 1.4.4, mount it again and choose its access mode. WebClient must be available on your PC. Microsoft has deprecated this Windows component. CloudInlet leaves Windows service and transfer-limit settings unchanged.",
+    "Drives need internet access. Explorer uploads use temporary disk space during the write. Save your changes and close open files before quitting. Closing the main window keeps CloudInlet running in the tray.",
+    "Update your connectors in Settings → Updates and about. Recovery after a deletion depends on the connector and storage settings. Check both locations after an interrupted move.",
+    "GitHub’s source archives contain source code. Choose the EXE, MSI or portable ZIP to run CloudInlet."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build completed without warnings or errors. All 1,417 non-live-provider tests passed, along with 153 release automation assertions.",
+      "Windows tests mounted real drive letters against isolated test storage. They exercised reads and writes, moves, renames, deletion, separate accounts, startup recovery and eject. Live provider accounts were outside this validation.",
+      "Light and dark WinUI checks covered the three Files views at 760 and 1,066 pixels, including drive errors, selection retention and the tab indicator."
+    ],
+    "links": [
+      {"label": "Drive and file operation tests", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/f070b532761ba129997cde2b29bfe08f8fa6004f/CloudInlet.Tests/ConnectorDriveTests.cs"},
+      {"label": "Files layout checks", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/eb8518421876808ee8da0b849c0334eeee8f21e1/CloudInlet/MainWindow.DriveValidation.cs"}
+    ]
+  }
+}

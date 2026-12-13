@@ -135,7 +135,7 @@ The central product version is in `version.json`. The release script creates `ar
 
 See [architecture and primary documentation](docs/ARCHITECTURE.md), [Windows 11 interface design](docs/UI-DESIGN.md), and [verified release scope](docs/VALIDATION.md). Public distribution needs the publisher's code-signing certificate; this local release is unsigned.
 
-The Settings catalog also shows [planned providers and modes](docs/ROADMAP.md). Amazon S3, other cloud services and server protocols, virtual-drive access, and read-only access are marked **Coming soon**. Backblaze B2 with native backup is available in this release.
+The [roadmap](docs/ROADMAP.md) lists available storage modes and planned providers. Virtual drives support both read-only and writable access with compatible connector accounts.
 
 ## Live development window
 
