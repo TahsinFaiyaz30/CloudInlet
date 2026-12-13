@@ -11,7 +11,27 @@ internal sealed partial class ConnectorDrive(ITransferEndpoint source, Connector
     Func<ITransferEndpoint>? openDestination = null)
 {
     internal readonly TransferEntry Root = new("", "", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
+    internal string Label { get; } = DisplayLabel(source.Location);
     private readonly SemaphoreSlim _reads = new(4);
+
+    // Only presentation uses the connector's display name. Neither the mount
+    // address nor the provider's stable IDs should ever be based on this text.
+    internal static string DisplayLabel(TransferLocation location)
+    {
+        static string Clean(string value)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            return string.Concat(value.Select(c => char.IsControl(c) || invalid.Contains(c) ||
+                c is >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069' ? ' ' : c)).Trim().TrimEnd('.');
+        }
+        var root = Clean(location.DisplayName);
+        var folder = Clean(Name(location.Path.TrimEnd('/')));
+        if (folder.Length > 0 && !folder.Equals(root, StringComparison.OrdinalIgnoreCase))
+            root = root.Length == 0 ? folder : $"{root} · {folder}";
+        if (root.Length == 0) return "CloudInlet";
+        // Keep long folder names within Explorer's label field, including Unicode.
+        return root.Length <= 120 ? root : root[..(char.IsHighSurrogate(root[118]) ? 118 : 119)] + "…";
+    }
 
     // Opening the app should never walk every page of every saved drive.
     internal async Task CheckAccessAsync(CancellationToken ct)

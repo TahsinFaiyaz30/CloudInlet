@@ -24,6 +24,7 @@ public sealed partial class MainWindow
         if (grid.ActualWidth <= 0) return;
         var scale = Math.Max(1, _uiSettings.TextScaleFactor);
         var maximum = int.TryParse(grid.Tag?.ToString(), out var parsed) ? Math.Clamp(parsed, 1, 3) : 2;
+        if (grid == AccountSectionsGrid && BackupLocationSection?.Visibility == Visibility.Collapsed) maximum = 1;
         // Numeric pairs need less width than account sections and described
         // switches. Compact cards put their input below the label as needed.
         var minimumWidth = grid == NetworkBandwidthGrid || grid == NetworkCapacityGrid ? 280 : 360;

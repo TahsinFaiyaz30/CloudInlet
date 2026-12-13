@@ -68,7 +68,7 @@ public sealed partial class MainWindow
             changes.Click += (_, _) => UpdateAccess();
             using var picker = new CloudLocationPicker(_controller, PickerOwner, "Cloud location", ConnectorToken,
                 UpdateAccess,
-                ShowError, null, () => ClientController.DriveCapabilities, cloudOnly: true);
+                ShowError, null, () => ClientController.DriveCapabilities, cloudOnly: true, preferDriveRoot: true);
             selection = picker;
             var panel = new StackPanel { Spacing = 16 };
             panel.Children.Add(picker.Surface);
@@ -177,7 +177,7 @@ public sealed partial class MainWindow
             MountedDrivesPanel.Children.Add(new SettingsCard
             {
                 HeaderIcon = FluentIcons.Create(retry ? "warning" : drive.Connecting || drive.Writable ? "storage" : "lock"),
-                Header = $"{location.DisplayName} ({drive.Letter}:)", Description = detail,
+                Header = $"{ConnectorDrive.DisplayLabel(location)} ({drive.Letter}:)", Description = detail,
                 Content = controls
             });
         }

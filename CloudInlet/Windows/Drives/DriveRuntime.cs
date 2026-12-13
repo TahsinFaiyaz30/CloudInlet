@@ -80,6 +80,26 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
                 new Win32Exception(result).Message);
         _mapped = true;
         ct.ThrowIfCancellationRequested();
+        await Task.Run(SetExplorerLabel, ct).ConfigureAwait(false);
+    }
+
+    private void SetExplorerLabel()
+    {
+        // Rename the exact mapped item in This PC. This does not rename the
+        // WebDAV share or change a label on the underlying storage.
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
+            dynamic item = shell.NameSpace(17).ParseName(Device); // ssfDRIVES
+            if (item is not null && string.Equals((string)item.Path, Device + @"\", StringComparison.OrdinalIgnoreCase)
+                && IsOwnMapping(Device, Remote))
+                item.Name = _drive.Label;
+        }
+        catch (Exception error)
+        {
+            // A working drive remains usable even if the shell is unavailable.
+            System.Diagnostics.Trace.TraceWarning("Could not set the Explorer drive label (0x{0:X8}).", error.HResult);
+        }
     }
 
     internal void StartListener()

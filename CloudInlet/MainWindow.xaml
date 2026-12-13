@@ -1061,7 +1061,7 @@
                                             </StackPanel>
                                             </StackPanel>
                                             </Border>
-                                            <StackPanel Spacing="12">
+                                            <StackPanel x:Name="BackupLocationSection" Spacing="12">
                                             <settings:SettingsExpander
                                                 x:Name="ConnectionOptions"
                                                 Header="Storage location"

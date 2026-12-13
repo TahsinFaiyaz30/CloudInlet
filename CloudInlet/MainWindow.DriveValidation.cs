@@ -1,3 +1,4 @@
+using CloudInlet.Core;
 using CloudInlet.ViewModels;
 using CloudInlet.Views;
 using Microsoft.UI.Xaml.Controls;
@@ -93,6 +94,30 @@ public sealed partial class MainWindow
             CheckTabIndicator(BackedUpFilesTab);
             if (FilePathBox.Text != @"Documents\Report.docx")
                 throw new InvalidOperationException("Switching to other views must keep the selected file.");
+        }
+
+        var empty = ClientPreview.ForState(ClientState.NotConnected);
+        _viewModel.SetPreview(empty with { Settings = empty.Settings with { Theme = theme } });
+        LoadSettings(reloadAccount: true, reloadPreferences: true);
+        Refresh();
+        RequestNavigationRoute("settings/account");
+        await Task.Delay(450);
+        BucketNameBox.Text = "team-photos";
+        foreach (var width in new[] { 1066, 760 })
+        {
+            AppWindow.Resize(new SizeInt32(width, 720));
+            UseBackupFolder.IsChecked = false;
+            await Task.Delay(450);
+            RootGrid.UpdateLayout();
+            if (!BucketNameBox.IsLoaded || BucketNameBox.Visibility != Microsoft.UI.Xaml.Visibility.Visible ||
+                BucketNameBox.ActualWidth < 120 || BucketNameBox.Text != "team-photos" ||
+                BackupLocationSection.Visibility != Microsoft.UI.Xaml.Visibility.Collapsed ||
+                AccountSectionsGrid.ColumnDefinitions.Count != 1)
+                throw new InvalidOperationException("Turning off sync must keep the bucket and hide only local storage settings.");
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drive-account-{width}-{theme}.png"));
+            UseBackupFolder.IsChecked = true;
+            if (BucketNameBox.Text != "team-photos" || BackupLocationSection.Visibility != Microsoft.UI.Xaml.Visibility.Visible)
+                throw new InvalidOperationException("Turning sync back on must restore local storage settings and retain the bucket.");
         }
 
         async Task CheckPillMotionAsync(Border pill, bool horizontal)

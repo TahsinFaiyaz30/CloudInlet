@@ -23,6 +23,7 @@ internal sealed class CloudLocationPicker : IDisposable
     private readonly Func<ConnectorCapabilities> _required;
     private readonly bool _cloudOnly;
     private readonly bool _purge;
+    private readonly bool _preferDriveRoot;
     private readonly Action _changed;
     private readonly Action<Exception> _error;
     private readonly Action<string>? _connect;
@@ -53,9 +54,10 @@ internal sealed class CloudLocationPicker : IDisposable
     internal CloudLocationSelection? Selection => _choice is null ? null : new(_choice.Provider, _choice.AccountId, Location);
 
     internal CloudLocationPicker(ClientController controller, nint owner, string heading, CancellationToken token,
-        Action changed, Action<Exception> error, Action<string>? connect, Func<ConnectorCapabilities> required, bool cloudOnly = false, bool purge = false)
+        Action changed, Action<Exception> error, Action<string>? connect, Func<ConnectorCapabilities> required, bool cloudOnly = false, bool purge = false,
+        bool preferDriveRoot = false)
     {
-        _required = required; _cloudOnly = cloudOnly; _purge = purge;
+        _required = required; _cloudOnly = cloudOnly; _purge = purge; _preferDriveRoot = preferDriveRoot;
         _controller = controller; _owner = owner; _heading = heading; _changed = changed; _error = error; _connect = connect;
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         _interaction.Content = _view;
@@ -218,6 +220,8 @@ internal sealed class CloudLocationPicker : IDisposable
             _container.SelectedItem = roots.Where(root => ContainsLocation(root, restore))
                 .OrderByDescending(root => root.FolderId.Length > 0 && root.FolderId == restore?.FolderId)
                 .ThenByDescending(root => root.Path.Trim('/').Length).FirstOrDefault();
+            if (_preferDriveRoot && restore is null && roots.Count > 1)
+                _container.SelectedItem = _controller.PreferredDriveRoot(choice.Provider, choice.AccountId!, roots);
             if (_container.SelectedItem is null && _container.Items.Count == 1) _container.SelectedIndex = 0;
             _container.IsEnabled = _container.Items.Count > 0;
         }

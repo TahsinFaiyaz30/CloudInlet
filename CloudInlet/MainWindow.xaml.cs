@@ -678,7 +678,6 @@ public sealed partial class MainWindow : Window
         }
         finally { _loadingPreferences = false; }
         AccountHeading.Text = "Backblaze B2";
-        AccountDescription.Text = editor.IsConfigured ? "Replace your application key or review connection options." : "Enter your private bucket and application key.";
         if (editor.IsConfigured) UseBackupFolder.IsChecked = true;
         else if (reloadAccount) UseBackupFolder.IsChecked = _editingTransferAccount is null;
         UseBackupFolder.IsEnabled = !editor.IsConfigured;
@@ -1539,7 +1538,8 @@ public sealed partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(ApplicationKeyBox.Password)) throw new InvalidOperationException("Enter your B2 application key to connect.");
             if (!syncFolder)
             {
-                await _controller.SaveB2TransferAccountAsync(_editingTransferAccount, KeyIdBox.Text.Trim(), ApplicationKeyBox.Password, ConnectorToken);
+                await _controller.SaveB2TransferAccountAsync(_editingTransferAccount, KeyIdBox.Text.Trim(), ApplicationKeyBox.Password,
+                    ConnectorToken, BucketNameBox.Text.Trim());
                 ApplicationKeyBox.Password = "";
                 _editingTransferAccount = null; _editingBackup = null; _newBackup = null;
                 LoadSettings(reloadAccount: true);
@@ -1555,7 +1555,7 @@ public sealed partial class MainWindow : Window
             _accountsRevision = null;
             ApplicationKeyBox.Password = "";
             LoadSettings(reloadAccount: true);
-        }, syncFolder ? "Your Backblaze B2 bucket is connected." : "This B2 account is ready for cloud transfers.");
+        }, syncFolder ? "Your Backblaze B2 bucket is connected." : "This B2 account is ready for virtual drives and transfers.");
     }
 
     private async void Preference_Toggled(object sender, RoutedEventArgs args)

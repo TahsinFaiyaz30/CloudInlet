@@ -188,7 +188,23 @@ public sealed partial class ClientController
     }
     public IReadOnlyList<(string Id, string Name)> CustomAccounts(string id)
     {
-        lock (_connectorVaultGate) return ReadAccounts(id).Select(a => (a.Id, a.Name)).ToArray();
+        lock (_connectorVaultGate)
+            return ReadAccounts(id).Select(a => (a.Id, id == "b2" ? B2AccountName(a) : a.Name)).ToArray();
+    }
+    private string B2AccountName(ConnectorAccount account)
+    {
+        // Older transfer connections used "account ID · last six key ID characters".
+        // Use known mount names without changing the vault or assuming the key is
+        // restricted to those buckets. Explicit account aliases still take priority.
+        if (string.IsNullOrEmpty(account.PhysicalAccountId)) return account.Name;
+        var prefix = account.PhysicalAccountId + " · ";
+        if (!account.Name.StartsWith(prefix, StringComparison.Ordinal) ||
+            account.Name.Length - prefix.Length is < 1 or > 6) return account.Name;
+        var suffix = account.Name[prefix.Length..];
+        var locations = VirtualDrives.Select(d => d.Location)
+            .Where(l => l.Provider == "b2" && l.AccountId == account.Id)
+            .Select(l => l.DisplayName).Distinct().Take(2).ToArray();
+        return locations.Length == 0 ? $"Key ending in {suffix}" : $"{string.Join(", ", locations)} · …{suffix}";
     }
     internal IReadOnlyList<(string Id, string Name)> ServiceAccounts(ConnectorManifest manifest) => AvailableAccounts(manifest)
         .Select(a => (a.Id, Name: AccountLabel(manifest.Id, a.Id, a.Name)))
@@ -210,24 +226,63 @@ public sealed partial class ClientController
         SaveAccount(id, account);
         AccountsChanged();
     }
-    internal async Task SaveB2TransferAccountAsync(string? existingId, string keyId, string key, CancellationToken token)
+    internal string SavedB2BucketName(string account)
+    {
+        lock (_connectorVaultGate)
+            return ReadAccounts("b2").SingleOrDefault(a => a.Id == account && a.PreferredContainerId is not null)?.Name ?? "";
+    }
+
+    internal TransferLocation? PreferredDriveRoot(string provider, string account, IReadOnlyList<TransferLocation> roots)
+    {
+        string? preferred;
+        lock (_connectorVaultGate)
+            preferred = ReadAccounts(provider).SingleOrDefault(a => a.Id == account)?.PreferredContainerId;
+        return preferred is null ? null : roots.FirstOrDefault(root => root.Provider == provider &&
+            root.AccountId == account && root.ContainerId == preferred);
+    }
+
+    internal async Task SaveB2TransferAccountAsync(string? existingId, string keyId, string key, CancellationToken token,
+        string bucketName = "")
     {
         var fields = new Dictionary<string, string> { ["keyId"] = keyId, ["applicationKey"] = key };
-        if (existingId is null) { await ConnectCustomAccountAsync("b2", fields, token); return; }
         await _accountEdit.WaitAsync(token);
         try
         {
-            var setup = (IConnectorAccountSetup)Connectors.Provider("b2");
+            var connector = Connectors.Provider("b2");
+            var setup = (IConnectorAccountSetup)connector;
             var verified = await setup.ConnectAsync(fields, new("", _transferBandwidth) { CreateHttpHandler = _connectorTransport }, token);
-            lock (_connectorVaultGate)
+            if (existingId is not null)
             {
-                var saved = ReadAccounts("b2").Single(a => a.Id == existingId);
+                ConnectorAccount saved;
+                lock (_connectorVaultGate) saved = ReadAccounts("b2").Single(a => a.Id == existingId);
                 if (saved.PhysicalAccountId != verified.PhysicalAccountId || string.IsNullOrWhiteSpace(verified.PhysicalAccountId))
                     throw new IOException("This key belongs to a different account. Use Add another account.");
                 if (saved.Id != verified.Id && ConnectorFormat.VersionOf(Connectors.Snapshot.Installed["b2"].Current.Manifest.Version) < new Version(1, 0, 4))
                     throw new IOException("Update the B2 connector to rotate the key for this saved transfer account.");
+            }
+
+            // Resolve the bucket before modifying the vault. A transfer-only key
+            // needs no backup permissions, local folder or registered sync root.
+            using var session = (IBackupSession)await connector.OpenAsync(new(verified.Id, _transferBandwidth, verified.Credential)
+                { CreateHttpHandler = _connectorTransport }, token);
+            var buckets = await session.ListBucketsAsync(token);
+            bucketName = bucketName.Trim();
+            var selected = bucketName.Length > 0
+                ? buckets.SingleOrDefault(b => b.Name == bucketName)
+                    ?? throw new IOException("This application key cannot access that bucket. Check the bucket name or leave it blank.")
+                : buckets.Count == 1 ? buckets[0] : null;
+            var label = selected?.Name ?? (buckets.Count switch
+            {
+                0 => "B2 key ending in " + keyId[^Math.Min(6, keyId.Length)..],
+                2 => $"{buckets[0].Name}, {buckets[1].Name}",
+                _ => $"{buckets[0].Name} and {buckets.Count - 1} more"
+            });
+            lock (_connectorVaultGate)
+            {
                 token.ThrowIfCancellationRequested();
-                SaveAccount("b2", verified with { Id = saved.Id, Name = saved.Name });
+                if (existingId is not null && !ReadAccounts("b2").Any(a => a.Id == existingId))
+                    throw new IOException("This account was disconnected. Add it again.");
+                SaveAccount("b2", verified with { Id = existingId ?? verified.Id, Name = label, PreferredContainerId = selected?.Id });
             }
             AccountsChanged();
         }
@@ -248,7 +303,7 @@ public sealed partial class ClientController
             {
                 var current = ReadAccounts(id).SingleOrDefault(a => a.Id == account);
                 if (current != saved) throw new IOException("This connection changed. Open the account again.");
-                var refreshed = new ConnectorAccount(account, saved?.Name ?? account, value) { PhysicalAccountId = saved?.PhysicalAccountId };
+                var refreshed = saved is null ? new ConnectorAccount(account, account, value) : saved with { Credential = value };
                 SaveAccount(id, refreshed);
                 saved = refreshed;
             }

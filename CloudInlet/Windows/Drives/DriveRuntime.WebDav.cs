@@ -197,7 +197,7 @@ internal sealed partial class DriveRuntime
         var href = service ? "/" : "/" + _share + "/" +
             string.Join("/", entry.RelativePath.Split('/').Select(Uri.EscapeDataString)) +
             (entry.IsFolder && entry != _drive.Root ? "/" : "");
-        var name = entry == _drive.Root ? "CloudInlet" : ConnectorDrive.Name(entry.RelativePath);
+        var name = service ? "CloudInlet" : entry == _drive.Root ? _drive.Label : ConnectorDrive.Name(entry.RelativePath);
         var meta = Metadata(entry);
         var props = new XElement(Dav + "prop",
             new XElement(Dav + "displayname", name),

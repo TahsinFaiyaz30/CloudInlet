@@ -41,7 +41,7 @@ public sealed class ConnectorDriveTests
         public int Validations;
         public int Pages;
         public readonly System.Collections.Concurrent.ConcurrentBag<(string, long, long)> Requests = [];
-        public TransferLocation Location { get; } = new("example", account, "bucket", "", "", "Example");
+        public TransferLocation Location { get; init; } = new("example", account, "bucket", "", "", "Example");
         public Func<string?, TransferDiscoveryPage> Page = cursor => cursor is null
             ? new([FileEntry("Docs/Report.txt"), FileEntry("aux.csv"), FileEntry("../escape"),
                 FileEntry(".cloudinlet/trash/private"), FileEntry("hidden:stream")], "next")
@@ -64,6 +64,17 @@ public sealed class ConnectorDriveTests
 
     private const ConnectorCapabilities Read = ConnectorCapabilities.Browse | ConnectorCapabilities.Read;
     private const ConnectorCapabilities Full = Read | ConnectorDrive.WriteCapabilities | ConnectorCapabilities.DeleteExactVersion;
+
+    [TestMethod]
+    public void DriveLabelsUseTheSelectedRootAndFolderAcrossConnectors()
+    {
+        var location = new TransferLocation("example", "private-account", "private-container", "", "", "team-photos");
+        Assert.AreEqual("team-photos", ConnectorDrive.DisplayLabel(location));
+        Assert.AreEqual("team-photos · Archive", ConnectorDrive.DisplayLabel(location with { Path = "2026/Archive/" }));
+        Assert.AreEqual("team-photos", ConnectorDrive.DisplayLabel(location with { Path = "team-photos/" }));
+        Assert.AreEqual("CloudInlet", ConnectorDrive.DisplayLabel(location with { DisplayName = "\n<>:\u202e" }));
+        Assert.AreEqual("Photos & Docs", ConnectorDrive.DisplayLabel(location with { DisplayName = " Photos & Docs " }));
+    }
 
     [TestMethod]
     public async Task StartupChecksOnlyTheFirstDirectoryPage()
@@ -148,7 +159,11 @@ public sealed class ConnectorDriveTests
             Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
         }
         var root = await http.SendAsync(new(new("PROPFIND"), "/"));
-        Assert.IsFalse((await root.Content.ReadAsStringAsync()).Contains(http.BaseAddress!.AbsolutePath));
+        var serviceXml = await root.Content.ReadAsStringAsync();
+        Assert.IsFalse(serviceXml.Contains(http.BaseAddress!.AbsolutePath));
+        Assert.IsFalse(serviceXml.Contains("Example"));
+        using var mounted = await http.SendAsync(new(new("PROPFIND"), "") { Headers = { { "Depth", "0" } } });
+        StringAssert.Contains(await mounted.Content.ReadAsStringAsync(), ">Example<");
         Assert.AreEqual(HttpStatusCode.NotFound, (await http.GetAsync("/other/Top.txt")).StatusCode);
         Assert.IsFalse((await http.GetAsync("Docs%2FReport.txt")).IsSuccessStatusCode);
         Assert.AreEqual(0, endpoint.Pages);
@@ -306,6 +321,24 @@ public sealed class ConnectorDriveTests
             Assert.IsTrue(SpinWait.SpinUntil(() => DriveRuntime.IsAvailable(letter), TimeSpan.FromSeconds(5)));
         }
         finally { folder.Delete(true); }
+    }
+
+    [TestMethod]
+    [Timeout(90000)]
+    public async Task NativeExplorerNamesTheSelectedLocationWhenReusingALetter()
+    {
+        var letter = "ZYXWVUTSRQPONMLKJIHGFED".FirstOrDefault(DriveRuntime.IsAvailable);
+        if (letter == default) Assert.Inconclusive("This session has no free drive letters.");
+        foreach (var name in new[] { "Team photos", "Project B" })
+        {
+            var endpoint = new Endpoint { Location = new("example", "one", "bucket", "", "", name) };
+            await using var host = await DriveRuntime.MountAsync(letter, new(endpoint, Read), default);
+            Assert.AreEqual(DriveType.Network, new DriveInfo(letter + @":\").DriveType);
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
+            string display = shell.NameSpace(17).ParseName(letter + ":").Name;
+            Assert.IsTrue(display.Contains(name) && !display.Contains("CloudInlet-"), "Explorer must show the location without the private mapping name.");
+            Assert.IsTrue(host.Connected);
+        }
     }
 
     [TestMethod]

@@ -171,7 +171,11 @@ public sealed partial class MainWindow
             var path = defaultPath;
             for (int i = 2; Directory.Exists(path) || _controller.BackupProfiles.Any(p => p.Settings.IsConfigured &&
                 p.Settings.RootPath.Equals(path, StringComparison.OrdinalIgnoreCase)); i++) path = defaultPath + " (" + i + ")";
-            _newBackup = new AppSettings { RootPath = path };
+            _newBackup = new AppSettings
+            {
+                RootPath = path,
+                BucketName = transferAccount is null ? "" : _controller.SavedB2BucketName(transferAccount)
+            };
         }
         ApplicationKeyBox.Password = "";
         LoadSettings(reloadAccount: true);
@@ -182,9 +186,15 @@ public sealed partial class MainWindow
 
     private void UseBackupFolder_Changed(object sender, RoutedEventArgs args)
     {
-        if (ConnectionOptions is null || BucketNameBox is null) return;
+        if (BackupLocationSection is null || BucketNameBox is null) return;
         var sync = UseBackupFolder.IsChecked == true;
-        ConnectionOptions.Visibility = BucketNameBox.Visibility = sync ? Visibility.Visible : Visibility.Collapsed;
+        BucketNameBox.Header = sync ? "Bucket name" : "Bucket name (optional)";
+        BucketNameBox.PlaceholderText = sync ? "Your private B2 bucket" : "Choose a bucket later";
+        AccountDescription.Text = !sync
+            ? "Choose a default bucket for virtual drives or leave it blank. You can still use other buckets this key can access."
+            : EditorSettings.IsConfigured ? "Replace your application key or review connection options." : "Enter your private bucket and application key.";
+        BackupLocationSection.Visibility = sync ? Visibility.Visible : Visibility.Collapsed;
+        ArrangeSettingsDetailGrid(AccountSectionsGrid);
     }
 
     private void AddB2Account_Click(object sender, RoutedEventArgs args) => EditB2Profile(null);

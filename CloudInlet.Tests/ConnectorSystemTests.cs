@@ -686,11 +686,71 @@ public sealed class ConnectorSystemTests
             connectors: manager, connectorTransport: () => new B2AccountTransport(accounts));
         await host.SaveB2TransferAccountAsync(null, "old", "fixture", default);
         var id = host.CustomAccounts("b2").Single().Id;
+        Assert.AreEqual("bucket", host.SavedB2BucketName(id));
+        Assert.AreEqual("bucket", host.CustomAccounts("b2").Single().Name);
+        host.UpdateAccountLabel("b2", id, "My photos", true);
         await host.SaveB2TransferAccountAsync(id, "new", "fixture", default);
         await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveB2TransferAccountAsync(id, "other", "fixture", default));
         Assert.AreEqual(id, host.CustomAccounts("b2").Single().Id);
+        Assert.AreEqual("My photos", host.AccountLabel("b2", id, ""));
         Assert.AreEqual("bucket", (await host.GetTransferRootsAsync("b2", id, default)).Single().ContainerId);
         Assert.IsFalse(host.Settings.IsConfigured);
+    }
+
+    [TestMethod]
+    public async Task ExistingUnsyncedAccountShowsItsSavedDriveWithoutReconnecting()
+    {
+        var manager = Manager();
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [Pack<B2Connector>("b2", "1.0.4")]));
+        using var server = new B2TransferEndpointTests.Server("original-id", "personal-photos");
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        string id;
+        await using (var host = new ClientController(storage, manageStartup: false,
+            connectors: manager, connectorTransport: () => new B2TransferEndpointTests.Handler(server)))
+        {
+            await host.ConnectCustomAccountAsync("b2", new Dictionary<string, string>
+                { ["keyId"] = "fixture-123456", ["applicationKey"] = "fixture" }, default);
+            (id, var name) = host.CustomAccounts("b2").Single();
+            Assert.AreEqual("Key ending in 123456", name);
+            var location = (await host.GetTransferRootsAsync("b2", id, default)).Single();
+            ClientController.WriteDrivePlans(Path.Combine(storage.DirectoryPath, "virtual-drives.dat"), [new('X', location, false)]);
+        }
+        await using var offline = new ClientController(storage, manageStartup: false, connectors: manager,
+            connectorTransport: () => throw new AssertFailedException("Names must be available offline."));
+        Assert.AreEqual((id, "personal-photos · …123456"), offline.CustomAccounts("b2").Single());
+        Assert.AreEqual("", offline.SavedB2BucketName(id), "A previous mount does not establish a default bucket.");
+    }
+
+    [TestMethod]
+    public async Task UnsyncedBucketIsValidatedAndRememberedWithoutRestrictingOtherDriveRoots()
+    {
+        var manager = Manager();
+        await manager.InstallAsync(manager.Plan(["b2"], imports: [Pack<B2Connector>("b2", "1.0.4")]));
+        using var server = new B2TransferEndpointTests.Server("first", "work", "home");
+        var accounts = new Dictionary<string, B2TransferEndpointTests.Server> { ["test"] = server };
+        var storage = new ClientStorage(Path.Combine(_root, "state"));
+        ClientController Open() => new(storage, manageStartup: false, connectors: manager,
+            connectorTransport: () => new B2AccountTransport(accounts));
+        string id;
+        await using (var host = Open())
+        {
+            await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveB2TransferAccountAsync(null, "test", "fixture", default, "unknown"));
+            Assert.AreEqual(0, host.CustomAccounts("b2").Count);
+            await host.SaveB2TransferAccountAsync(null, "test", "fixture", default);
+            (id, var label) = host.CustomAccounts("b2").Single();
+            Assert.AreEqual("work, home", label);
+            Assert.AreEqual("", host.SavedB2BucketName(id));
+            await host.SaveB2TransferAccountAsync(id, "test", "fixture", default, " home ");
+            await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveB2TransferAccountAsync(id, "test", "fixture", default, "unknown"));
+        }
+        await using var reopened = Open();
+        Assert.AreEqual("home", reopened.SavedB2BucketName(id));
+        var roots = await reopened.GetTransferRootsAsync("b2", id, default);
+        Assert.AreEqual(2, roots.Count);
+        Assert.AreEqual("home", reopened.PreferredDriveRoot("b2", id, roots)?.ContainerId);
+        Assert.IsNull(reopened.PreferredDriveRoot("b2", id, [roots[0]]));
+        Assert.IsNull(reopened.PreferredDriveRoot("b2", id, [roots[1] with { AccountId = "other" }]));
+        Assert.IsFalse(reopened.Settings.IsConfigured);
     }
 
     private sealed class B2AccountTransport(IReadOnlyDictionary<string, B2TransferEndpointTests.Server> accounts) : HttpMessageHandler

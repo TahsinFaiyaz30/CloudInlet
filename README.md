@@ -73,9 +73,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 
 Starting in 1.5.0, CloudInlet uses the built-in Windows network drive support. If you used a read-only drive in 1.4.4, mount it once in this version and choose the access you want. CloudInlet no longer requires WinFsp.
 
-1. Connect an account in **Cloud services**. Go to **Storage → Virtual drives → Mount drive** and choose a free letter, an account and a folder or storage root.
-2. Leave **Allow changes in File Explorer** checked to edit cloud files. Turn it off to limit this drive to browsing, opening and copying files out. Available operations depend on the connector and account permissions.
-3. Choose **Mount drive**, then **Open**. Repeat with another letter for additional folders or accounts.
+1. Connect an account in **Cloud services**. For Backblaze B2, clear **Sync a folder on this PC** to skip local backup setup. Enter a bucket name to preselect it for new drives or leave it blank. CloudInlet selects the only accessible bucket automatically when there is just one.
+2. Go to **Storage → Virtual drives → Mount drive** and choose a free letter, an account and a folder or storage root. You can choose any bucket accessible to the account.
+3. Leave **Allow changes in File Explorer** checked to edit cloud files. Turn it off to limit this drive to browsing, opening and copying files out. Available operations depend on the connector and account permissions.
+4. Choose **Mount drive**, then **Open**. Find the drive under **This PC → Network locations** by the name of the storage root and any selected subfolder. Repeat with another letter for additional folders or accounts.
 
 File Explorer shows a network drive while CloudInlet runs, including in the system tray. Close open files before quitting. CloudInlet disconnects drives on quit and reconnects them when it starts. If a letter is occupied, free it and choose **Retry**, or **Remove** the saved entry and choose another letter. **Eject** disconnects the drive and forgets its startup setting. Cloud files stay in place.
 

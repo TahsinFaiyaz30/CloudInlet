@@ -70,6 +70,8 @@ public sealed record ConnectorAccount(string Id, string Name, string Credential)
 {
     /// <summary>Physical account shared by independently scoped credentials, when the provider supports them.</summary>
     public string? PhysicalAccountId { get; init; }
+    /// <summary>Optional picker hint. Only applies if the container is still returned by this account.</summary>
+    public string? PreferredContainerId { get; init; }
 }
 
 /// <summary>Optional interactive account setup. The host renders the fields and protects the resulting opaque credential.</summary>
