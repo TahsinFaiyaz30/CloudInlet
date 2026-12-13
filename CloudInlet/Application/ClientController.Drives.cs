@@ -38,7 +38,7 @@ public sealed partial class ClientController
     {
         foreach (var drive in _driveSelections.Values)
             if (drive.Location.Provider == provider && drive.Location.AccountId == account)
-                throw new IOException($"Eject {drive.Letter}: in Files before disconnecting this account.");
+                throw new IOException($"Eject {drive.Letter}: in Storage before disconnecting this account.");
     }
 
     private static void ValidateDrivePlan(DrivePlan plan)
@@ -93,7 +93,7 @@ public sealed partial class ClientController
                 if (_lifetime.IsCancellationRequested) break;
                 try { await RetryDriveAsync(drive.Letter, _lifetime.Token); }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { break; }
-                catch (Exception) { /* RetryDriveAsync leaves the cause and reconnect action in Files. */ }
+                catch (Exception) { /* RetryDriveAsync leaves the cause and reconnect action in Storage. */ }
             }
         });
     }

@@ -73,7 +73,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 
 Starting in 1.5.0, CloudInlet uses the built-in Windows network drive support. If you used a read-only drive in 1.4.4, mount it once in this version and choose the access you want. CloudInlet no longer requires WinFsp.
 
-1. Connect an account in **Cloud services**. Go to **Files → Virtual drives → Mount drive** and choose a free letter, an account and a folder or storage root.
+1. Connect an account in **Cloud services**. Go to **Storage → Virtual drives → Mount drive** and choose a free letter, an account and a folder or storage root.
 2. Leave **Allow changes in File Explorer** checked to edit cloud files. Turn it off to limit this drive to browsing, opening and copying files out. Available operations depend on the connector and account permissions.
 3. Choose **Mount drive**, then **Open**. Repeat with another letter for additional folders or accounts.
 
@@ -81,7 +81,7 @@ File Explorer shows a network drive while CloudInlet runs, including in the syst
 
 Drives operate independently of folder backup and CloudInlet Web. Changes go to cloud storage, including deletions. The connector determines whether deleted files can be recovered. B2 uses the cloud Trash preference for a drive with a Trash binding. A move can involve several storage operations. If interrupted, check both locations before retrying.
 
-Drives require an internet connection and the built-in [Windows WebClient redirector](https://learn.microsoft.com/en-us/iis/publish/using-webdav/using-the-webdav-redirector). Microsoft has [deprecated WebClient](https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features), so it may be unavailable on some systems. Windows limits file transfers to 50,000,000 bytes by default and limits the size of directory listings. Use **Files → Tools → Copy or move files** for larger items. CloudInlet leaves these system settings alone. Windows may cache files, and previews or indexing can incur provider charges. CloudInlet uses a temporary file during an Explorer upload and deletes it when the write closes.
+Drives require an internet connection and the built-in [Windows WebClient redirector](https://learn.microsoft.com/en-us/iis/publish/using-webdav/using-the-webdav-redirector). Microsoft has [deprecated WebClient](https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features), so it may be unavailable on some systems. Windows limits file transfers to 50,000,000 bytes by default and limits the size of directory listings. Use **Activity → New cloud transfer** for larger items. CloudInlet leaves these system settings alone. Windows may cache files, and previews or indexing can incur provider charges. CloudInlet uses a temporary file during an Explorer upload and deletes it when the write closes.
 
 ## Connect B2
 
@@ -99,7 +99,7 @@ For OneDrive, open **Folder backup → Transfer between clouds** or **Import fil
 
 Right-click the notification icon for a Fluent menu with **Open CloudInlet**, **Open folder**, **Pause/Resume syncing**, **Settings**, and **Quit CloudInlet**. The activity window and menu request foreground input when opened by the user, support keyboard focus, and dismiss when another window becomes active. The icon moves during active file work; periodic checking, up-to-date, paused, offline, and attention states have distinct still badges. Windows' reduced-motion and high-contrast preferences suppress animation.
 
-Activity rows offer **Open folder** when their local folder is available. **View in cloud** opens that exact file's retained B2 versions in CloudInlet's Files page. Actions retain the event's backup root, bucket, and prefix and are hidden when those no longer match. Old history without saved location identity remains readable without guessing a destination.
+Activity rows offer **Open folder** when their local folder is available. **View in cloud** opens that exact file's retained B2 versions under **Storage → Backed-up files**. Actions retain the event's backup root, bucket, and prefix and are hidden when those no longer match. Old history without saved location identity remains readable without guessing a destination.
 
 ## Choose exclusions
 

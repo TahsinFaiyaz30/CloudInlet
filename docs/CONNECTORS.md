@@ -20,7 +20,7 @@ SDK 1.4.1 adds optional `IWebLiveConnector.SetupAdvice` for the CloudInlet Web p
 
 ## Virtual drives
 
-**Files → Virtual drives → Mount drive** uses accounts from installed connectors with both `Browse` and `Read`. The app maps a temporary Windows network drive through a private loopback WebDAV endpoint. It owns the letter, local access checks and connection lifetime. Each mount uses an existing connector account and a selected `TransferLocation`. No connector-specific drive code, backup registration or Web deployment is required.
+**Storage → Virtual drives → Mount drive** uses accounts from installed connectors with both `Browse` and `Read`. The app maps a temporary Windows network drive through a private loopback WebDAV endpoint. It owns the letter, local access checks and connection lifetime. Each mount uses an existing connector account and a selected `TransferLocation`. No connector-specific drive code, backup registration or Web deployment is required.
 
 Implement `ITransferEndpoint.ListDirectoryAsync(parent, cursor, token)` to return the immediate files and folders of one directory, using the selected location as the root when `parent` is null. Keep every `RelativePath` relative to that location, including ancestor names. Return stable folder IDs, unique file IDs, immutable versions, file sizes and a fresh cursor until the final page. Older endpoints fall back to filtered paged discovery. B2 uses a delimiter and OneDrive uses Graph child listings. Each file read opens the requested byte range via `OpenSource`. Validate versions on every read and honor cancellation during eject.
 

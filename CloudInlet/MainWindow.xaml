@@ -253,8 +253,8 @@
                 <NavigationViewItem Content="Folder backup"  Tag="backup" Style="{StaticResource CloudInletNavigationItemStyle}">
                     <NavigationViewItem.Icon><IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=24}" Width="24" Height="24" Tag="folder" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Files"  Tag="files" Style="{StaticResource CloudInletNavigationItemStyle}">
-                    <NavigationViewItem.Icon><IconSourceElement IconSource="{views:FluentIcon Kind=document, Size=24}" Width="24" Height="24" Tag="document" /></NavigationViewItem.Icon>
+                <NavigationViewItem Content="Storage" Tag="files" Style="{StaticResource CloudInletNavigationItemStyle}">
+                    <NavigationViewItem.Icon><IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=24}" Width="24" Height="24" Tag="storage" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="ServicesNavigationItem" Content="Cloud services" Tag="services" Style="{StaticResource CloudInletNavigationItemStyle}">
                     <NavigationViewItem.Icon><IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}"  Width="24" Height="24" Tag="cloud" /></NavigationViewItem.Icon>
@@ -303,11 +303,10 @@
                             <Grid x:Name="FileSections" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                                   Visibility="Collapsed" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                   BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10"
-                                  Padding="3" ColumnSpacing="2" AutomationProperties.Name="Files views">
+                                  Padding="3" ColumnSpacing="2" AutomationProperties.Name="Storage views">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="146*" />
                                     <ColumnDefinition Width="136*" />
-                                    <ColumnDefinition Width="94*" />
                                 </Grid.ColumnDefinitions>
                                 <Border x:Name="FileSelection" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
@@ -328,15 +327,7 @@
                                         <TextBlock Grid.Column="1" Text="Virtual drives" TextWrapping="Wrap" VerticalAlignment="Center" />
                                     </Grid>
                                 </RadioButton>
-                                <RadioButton x:Name="FileToolsTab" Grid.Column="2" Style="{StaticResource FilesViewButton}"
-                                             GroupName="FilesView" Checked="FileSection_Checked" AutomationProperties.Name="Tools">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xE90F;" FontSize="17" />
-                                        <TextBlock Grid.Column="1" Text="Tools" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    </Grid>
-                                </RadioButton>
-                                <!-- A single indicator moves between the three columns, including keyboard and search selection. -->
+                                <!-- One indicator follows both tabs, including keyboard and search selection. -->
                                 <Border x:Name="FileSelectionPill" Width="16" Height="3" CornerRadius="2"
                                         HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"
                                         Background="{ThemeResource AccentFillColorDefaultBrush}">
@@ -591,9 +582,9 @@
                                                            Style="{StaticResource CloudInletCategoryStyle}" Click="CloudTransfer_Click">
                                         <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=24}"  Width="24" Height="24" Tag="sync" /></settings:SettingsCard.HeaderIcon>
                                     </settings:SettingsCard>
-                                    <settings:SettingsCard Header="Your files" Description="Open folders, manage space, and restore versions."
+                                    <settings:SettingsCard Header="Storage" Description="Manage backed-up files and mount virtual drives."
                                                            Style="{StaticResource CloudInletCategoryStyle}" Tag="files" Click="QuickNavigate_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=document, Size=24}"  Width="24" Height="24" Tag="document" /></settings:SettingsCard.HeaderIcon>
+                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=24}" Width="24" Height="24" Tag="storage" /></settings:SettingsCard.HeaderIcon>
                                     </settings:SettingsCard>
                                     <settings:SettingsCard Header="Cloud services" Description="Connect an installed service or find a connector."
                                                            Style="{StaticResource CloudInletCategoryStyle}" Tag="services" Click="QuickNavigate_Click">
@@ -786,43 +777,6 @@
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
                         <StackPanel x:Name="FilesContent" Style="{StaticResource CloudInletPageContentStyle}" Spacing="16">
-                            <StackPanel x:Name="FileToolsSection" Spacing="20" Visibility="Collapsed">
-                                <StackPanel Spacing="4">
-                                    <settings:SettingsCard Header="Copy or move files" IsClickEnabled="True" Click="CloudTransfer_Click"
-                                                           Description="Choose a source and destination on this PC or in your cloud accounts.">
-                                        <settings:SettingsCard.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}" Width="24" Height="24" Tag="cloud" />
-                                        </settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                    <settings:SettingsCard x:Name="FileToolsSharing" Header="Create a share link" Visibility="Collapsed"
-                                                           Description="Choose files or a folder, then set who can use the link and when it expires.">
-                                        <settings:SettingsCard.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=link, Size=24}" Width="24" Height="24" Tag="link" />
-                                        </settings:SettingsCard.HeaderIcon>
-                                        <DropDownButton Content="Choose" AutomationProperties.Name="Choose what to share">
-                                            <DropDownButton.Flyout>
-                                                <MenuFlyout>
-                                                    <MenuFlyoutItem Text="Files…" Click="FileToolsShare_Click" Tag="files">
-                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
-                                                    </MenuFlyoutItem>
-                                                    <MenuFlyoutItem Text="Folder…" Click="FileToolsShare_Click" Tag="folder">
-                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
-                                                    </MenuFlyoutItem>
-                                                </MenuFlyout>
-                                            </DropDownButton.Flyout>
-                                        </DropDownButton>
-                                    </settings:SettingsCard>
-                                </StackPanel>
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Cleanup" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                    <settings:SettingsCard Header="Purge cloud files" IsClickEnabled="True" Click="CloudPurge_Click"
-                                                           Description="Choose a cloud location and preview matching files before deleting them.">
-                                        <settings:SettingsCard.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=delete, Size=24}" Width="24" Height="24" Tag="delete" />
-                                        </settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                </StackPanel>
-                            </StackPanel>
                             <StackPanel x:Name="DrivesSection" Spacing="12" Visibility="Collapsed">
                                 <StackPanel x:Name="DriveProgress" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
                                     <ProgressRing x:Name="DriveSpinner" IsActive="False" Width="18" Height="18" />

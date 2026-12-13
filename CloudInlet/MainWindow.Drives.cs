@@ -26,7 +26,7 @@ public sealed partial class MainWindow
                 {
                     XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme,
                     Title = "Connect a cloud account",
-                    Content = "To mount a drive, connect an account that supports browsing and opening files. Then return to Files to choose a drive letter.",
+                    Content = "To mount a drive, connect an account that supports browsing and opening files. Then return to Storage to choose a drive letter.",
                     PrimaryButtonText = "Open cloud services", CloseButtonText = "Cancel"
                 };
                 if (await ShowModalAsync(connect) == ContentDialogResult.Primary) RequestNavigationRoute("services");
@@ -73,7 +73,7 @@ public sealed partial class MainWindow
             var panel = new StackPanel { Spacing = 16 };
             panel.Children.Add(picker.Surface);
             panel.Children.Add(options);
-            panel.Children.Add(SourceImportDialog.Text("Windows limits drive transfers to 50 MB by default. For larger files, choose Copy or move files in Tools.", true));
+            panel.Children.Add(SourceImportDialog.Text("Windows limits drive transfers to 50 MB by default. For larger files, go to Activity and choose New cloud transfer.", true));
             SourceImportDialog.ConfigureLayout(dialog, 640);
             dialog.Content = SourceImportDialog.ScrollContent(panel, preferredWidth: 568);
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking ||

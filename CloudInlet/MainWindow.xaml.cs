@@ -481,7 +481,6 @@ public sealed partial class MainWindow : Window
         AppearanceCategory.Description = settings.Theme == "System" ? "Use your Windows theme." : $"{settings.Theme} theme";
         OpenFolderButton.IsEnabled = _viewModel.IsConfigured;
         OpenBackupWebButton.Visibility = SelectedFileWebButton.Visibility = _controller.Web.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
-        FileToolsSharing.Visibility = SelectedFileWebButton.Visibility;
         OpenFolderButton.Visibility = _viewModel.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         SyncNowButton.Visibility = _viewModel.IsConfigured && snapshot.State is not (ClientState.Syncing or ClientState.Connecting or ClientState.Attention) ? Visibility.Visible : Visibility.Collapsed;
         DashboardPauseButton.Visibility = canPauseTransfers && (snapshot.State != ClientState.Attention || _viewModel.IsTransferPauseActive) ? Visibility.Visible : Visibility.Collapsed;
@@ -594,7 +593,7 @@ public sealed partial class MainWindow : Window
         {
             "activity" => "Activity",
             "backup" => "Folder backup",
-            "files" => "Files",
+            "files" => "Storage",
             "services" => "Cloud services",
             "web" => "CloudInlet Web",
             "settings" => _settingsRoute switch
@@ -1135,39 +1134,18 @@ public sealed partial class MainWindow : Window
 
     private void FileSection_Checked(object sender, RoutedEventArgs args)
     {
-        if (FilesPage is null || DrivesSection is null || BackedUpFilesSection is null || FileToolsSection is null ||
+        if (FilesPage is null || DrivesSection is null || BackedUpFilesSection is null ||
             sender is not RadioButton tab) return;
         Grid.SetColumn(FileSelection, Grid.GetColumn(tab));
         Grid.SetColumn(FileSelectionPill, Grid.GetColumn(tab));
-        var section = tab == VirtualDrivesTab ? DrivesSection : tab == FileToolsTab ? FileToolsSection : BackedUpFilesSection;
+        var section = tab == VirtualDrivesTab ? DrivesSection : BackedUpFilesSection;
         DrivesSection.Visibility = section == DrivesSection ? Visibility.Visible : Visibility.Collapsed;
-        FileToolsSection.Visibility = section == FileToolsSection ? Visibility.Visible : Visibility.Collapsed;
         BackedUpFilesSection.Visibility = section == BackedUpFilesSection ? Visibility.Visible : Visibility.Collapsed;
         if (section == DrivesSection && _viewModel.Preview is null) RenderMountedDrives();
         if (_currentPage != "files") return;
         UpdatePageHeader();
         FilesPage.ChangeView(null, 0, null, true);
         FluentIconMotion.PlayEntrance(RootGrid, section);
-    }
-
-    private async void FileToolsShare_Click(object sender, RoutedEventArgs args)
-    {
-        if (_closed || _busy || _viewModel.Preview is not null || !_controller.Web.IsConfigured) return;
-        try
-        {
-            var token = ConnectorToken;
-            string[] paths;
-            if (sender is MenuFlyoutItem { Tag: "folder" })
-            {
-                var folder = await DesktopPickers.PickFolderAsync(PickerOwner, "Share folder", token);
-                paths = folder is null ? [] : [folder];
-            }
-            else paths = (await DesktopPickers.PickFilesAsync(PickerOwner, "Share files", cancellationToken: token)).ToArray();
-            if (!_closed && paths.Length > 0 && CurrentRoute == "files" && FileToolsTab.IsChecked == true)
-                await ShowExplorerShareAsync(paths);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error) { if (!_closed) ShowError(error); }
     }
 
     private void UpdateFileStorageSummary()
@@ -2167,7 +2145,7 @@ public sealed partial class MainWindow : Window
         FooterStatus.Text = message;
         SettingsPage.IsEnabled = FilesPage.IsEnabled = !busy;
         FileSections.IsHitTestVisible = !busy;
-        BackedUpFilesTab.IsEnabled = VirtualDrivesTab.IsEnabled = FileToolsTab.IsEnabled = !busy;
+        BackedUpFilesTab.IsEnabled = VirtualDrivesTab.IsEnabled = !busy;
         MountDriveButton.IsEnabled = !busy && DriveProgress.Visibility != Visibility.Visible && _controller.DriveSettingsError is null;
         CustomBackupSourceBox.IsEnabled = CustomBackupNameBox.IsEnabled = !busy;
         SyncNowButton.IsEnabled = !busy && _controller.Settings.IsConfigured;

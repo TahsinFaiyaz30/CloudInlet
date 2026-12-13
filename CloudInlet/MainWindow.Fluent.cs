@@ -53,12 +53,11 @@ public sealed partial class MainWindow
     private static readonly NavigationDestination[] NavigationDestinations =
     [
         new("Home", "overview", "overview status sync pause recent"),
-        new("Activity", "activity", "transfer queue progress history speed copy move resume cancel"),
-        new("Folder backup", "backup", "desktop documents pictures downloads folders custom import"),
-        new("Files", "files", "explorer storage versions restore download pin free space"),
-        new("Virtual drives", "files/drives", "files explorer mount eject disk letter accounts"),
-        new("Tools", "files/tools", "files move copy cloud transfer cleanup purge share"),
-        new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices sharing"),
+        new("Activity", "activity", "transfer queue progress history speed copy move files resume cancel"),
+        new("Folder backup", "backup", "desktop documents pictures downloads folders custom import cleanup purge"),
+        new("Storage", "files", "backed-up files explorer versions restore download pin free space"),
+        new("Virtual drives", "files/drives", "storage files explorer mount eject disk letter accounts"),
+        new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices share sharing"),
         new("Cloud services", "services", "providers connect accounts install connectors catalog packages source publisher private"),
         new("Files and storage", "settings/sync", "on demand exclusions exclude filters storage sense disk"),
         new("Transfers and power", "settings/network", "network bandwidth upload download limits speed concurrency metered battery"),
@@ -78,7 +77,8 @@ public sealed partial class MainWindow
         }, m.Id + " cloud service account " + m.Publisher));
         return NavigationDestinations.Concat(services).Where(item => words.All(word =>
             (item.Title + " " + item.Keywords).Contains(word, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(item => item.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase));
+            .OrderByDescending(item => item.Route == "files" && query.Trim().Equals("files", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(item => item.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
     private void QuickNavigate_Click(object sender, RoutedEventArgs args)
@@ -212,7 +212,7 @@ public sealed partial class MainWindow
         {
             // Reserve the drive action on all views so switching never shifts the tabs.
             var scale = Math.Max(1, _uiSettings.TextScaleFactor);
-            FileSections.Width = Math.Min(width, Math.Ceiling(388 * scale));
+            FileSections.Width = Math.Min(width, Math.Ceiling(292 * scale));
             var below = width < titleWidth + FileSections.Width + 2 * PageTitleRow.ColumnSpacing +
                 Math.Max(130 * scale, action.DesiredSize.Width);
             Grid.SetRow(FileSections, below ? stack ? 2 : 1 : 0);

@@ -19,6 +19,13 @@ public sealed partial class MainWindow
         ApplyTheme(theme);
         Refresh();
         RequestNavigationRoute("files");
+        if (PageTitle.Text != "Storage" || Navigation.SelectedItem is not NavigationViewItem { Content: "Storage" } ||
+            !FileSections.Children.OfType<RadioButton>().SequenceEqual([BackedUpFilesTab, VirtualDrivesTab]))
+            throw new InvalidOperationException("Storage should contain only Backed-up files and Virtual drives.");
+        if (FindDestinations("Files").FirstOrDefault()?.Route != "files" ||
+            FindDestinations("Storage").FirstOrDefault()?.Route != "files" ||
+            FindDestinations("Virtual drives").FirstOrDefault()?.Route != "files/drives")
+            throw new InvalidOperationException("Search must find both Storage views, including the former Files name.");
         foreach (var width in new[] { 1066, 760 })
         {
             AppWindow.Resize(new SizeInt32(width, 680));
@@ -58,7 +65,7 @@ public sealed partial class MainWindow
             if (PageTitleRow.ActualWidth >= 560 && _uiSettings.TextScaleFactor <= 1.01 &&
                 (Math.Abs(switchBounds.Y + switchBounds.Height / 2 - mountBounds.Y - mountBounds.Height / 2) > 2 ||
                     switchBounds.Right > mountBounds.Left))
-                throw new InvalidOperationException("Files, the view switch and the mount action should fit in one header.");
+                throw new InvalidOperationException("Storage, the view switch and the mount action should fit in one header.");
             var buttons = MountedDrivesPanel.Children.OfType<CommunityToolkit.WinUI.Controls.SettingsCard>()
                 .SelectMany(card => ((StackPanel)card.Content).Children.OfType<Button>()).ToArray();
             if (buttons.Length != 4) throw new InvalidOperationException("Each drive needs Open and Eject.");
@@ -77,23 +84,9 @@ public sealed partial class MainWindow
             ]);
             await Task.Delay(350);
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"drive-retry-{width}-{theme}.png"));
-            FileToolsTab.IsChecked = true;
-            await Task.Delay(400);
-            CheckTabIndicator(FileToolsTab);
-            if (!FindDestinations("Tools").Any(d => d.Title == "Tools" && d.Route == "files/tools"))
-                throw new InvalidOperationException("Tools must be reachable through the application search.");
-            if (DrivesSection.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
-                BackedUpFilesSection.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
-                MountDriveButton.Visibility == Microsoft.UI.Xaml.Visibility.Visible ||
-                FileToolsSection.Visibility != Microsoft.UI.Xaml.Visibility.Visible)
-                throw new InvalidOperationException("Tools must be independent of both the selected file and the drive.");
-            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"tools-{width}-{theme}.png"));
-            // Check the additional row's geometry without connecting a real workspace.
-            FileToolsSharing.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
-            await Task.Delay(200);
-            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"tools-web-{width}-{theme}.png"));
-            FileToolsSharing.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
             BackedUpFilesTab.IsChecked = true;
+            await Task.Delay(400);
+            CheckTabIndicator(BackedUpFilesTab);
             if (FilePathBox.Text != @"Documents\Report.docx")
                 throw new InvalidOperationException("Switching to other views must keep the selected file.");
         }
@@ -103,7 +96,7 @@ public sealed partial class MainWindow
             var pill = FileSelectionPill.TransformToVisual(selected).TransformPoint(new(FileSelectionPill.ActualWidth / 2, FileSelectionPill.ActualHeight));
             if (selected.IsChecked != true || FileSelectionPill.ActualWidth <= 0 ||
                 Math.Abs(pill.X - selected.ActualWidth / 2) > 1 || Math.Abs(pill.Y - selected.ActualHeight) > 1)
-                throw new InvalidOperationException("The Files indicator must sit under the center of the selected tab.");
+                throw new InvalidOperationException("The Storage indicator must sit under the center of the selected tab.");
         }
     }
 }
