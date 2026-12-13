@@ -33,6 +33,16 @@ public sealed partial class OneDriveTransferEndpoint : ITransferEndpoint, ITrans
             Join(Location.Path, item.Name))).ToArray(), page.NextLink);
     }
 
+    public async Task<TransferDiscoveryPage> ListDirectoryAsync(TransferEntry? parent, string? cursor, CancellationToken token)
+    {
+        var page = await _client.ListChildrenPageAsync(Location.ContainerId, parent?.Id ?? Location.FolderId, cursor, token);
+        return new(page.Items.Select(item => {
+            ValidateName(item.Name);
+            return new TransferEntry(item.Id, Join(parent?.RelativePath ?? "", item.Name), item.ETag,
+                item.IsFolder ? 0 : item.Size, item.ModifiedUtc, item.Sha1, item.IsFolder);
+        }).ToArray(), page.NextLink);
+    }
+
     private sealed record DiscoveryFolder(string Id, string Path);
     private sealed record DiscoveryCursor(string DriveId, string RootId, DiscoveryFolder Current, string? NextLink,
         List<DiscoveryFolder> Pending, int ReplayGeneration = 0);

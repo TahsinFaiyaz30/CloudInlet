@@ -371,6 +371,33 @@ public sealed class B2TransferEndpointTests
     }
 
     [TestMethod]
+    public async Task MountListsOneB2DirectoryAtATimeWithinTheSelectedPrefix()
+    {
+        using var server = new Server();
+        var prefixes = new List<string>();
+        server.ListOverride = body =>
+        {
+            Assert.AreEqual("/", body.GetProperty("delimiter").GetString());
+            var prefix = body.GetProperty("prefix").GetString()!;
+            prefixes.Add(prefix);
+            object[] files = prefix == "dest/"
+                ? [new { action = "folder", fileName = "dest/docs/" }, Metadata("a", "dest/a.bin", 127, PatternHash(127), new())]
+                : [Metadata("b", "dest/docs/b.bin", 127, PatternHash(127), new())];
+            return Json(new { files, nextFileName = (string?)null });
+        };
+        using var store = await ConnectAsync(server);
+        var endpoint = new B2TransferEndpoint(store, Location);
+        var root = await endpoint.ListDirectoryAsync(null, null, default);
+        Assert.AreEqual(1, prefixes.Count);
+        Assert.AreEqual("a.bin", root.Entries.Single(x => !x.IsFolder).RelativePath);
+        var child = await endpoint.ListDirectoryAsync(root.Entries.Single(x => x.IsFolder), null, default);
+        CollectionAssert.AreEqual(new[] { "dest/", "dest/docs/" }, prefixes);
+        var entry = child.Entries.Single();
+        Assert.AreEqual("docs/b.bin", entry.RelativePath);
+        Assert.AreEqual("b", endpoint.OpenSource(entry).Entry.Version);
+    }
+
+    [TestMethod]
     public async Task DiscoveryResumesSavedCursorAndFolderBrowserUsesProviderDelimiter()
     {
         using var server = new Server();

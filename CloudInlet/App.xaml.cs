@@ -387,6 +387,7 @@ public partial class App : Microsoft.UI.Xaml.Application
                     await MainWindow.ValidateSyncActivityAsync(_trayWindow, output, smokeTheme == "Light" ? ElementTheme.Light : ElementTheme.Dark);
                     await ApprovalWindow.ValidateAsync(MainWindow, output, smokeTheme ?? "Dark");
                 }
+                else if (commandLine.Contains("--ui-smoke-drives")) await MainWindow.RunDriveUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-web")) await MainWindow.RunWebWorkspaceUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-connectors")) await MainWindow.RunConnectorUiValidationAsync(output);
                 else if (commandLine.Contains("--ui-smoke-updates")) await MainWindow.RunUpdateOnlyUiValidationAsync(output);

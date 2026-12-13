@@ -45,7 +45,7 @@ public sealed partial class ClientController
             _cloudTransferEngine = new(journal,
                 OpenTransferEndpointsAsync, Math.Max(limits.Uploads, limits.Downloads));
             _cloudTransferEngine.ForgetActivity = _storage.ForgetTransferActivity;
-            _cloudTransferEngine.OpenDiscardDestination = OpenDiscardDestinationAsync;
+            _cloudTransferEngine.OpenDiscardDestination = OpenTransferEndpointAsync;
             _cloudTransferEngine.Changed += CloudTransferChanged;
             _cloudTransferEngine.Activity += AddActivity;
             var autoPaused = _storage.LoadPolicyPausedCloudTransfers().Where(id => _cloudTransferEngine.Snapshots()
@@ -111,7 +111,7 @@ public sealed partial class ClientController
         return (session, session as IDisposable);
     }
 
-    private async Task<(ITransferEndpoint Endpoint, IDisposable? Owner)> OpenDiscardDestinationAsync(TransferLocation location, CancellationToken token)
+    private async Task<(ITransferEndpoint Endpoint, IDisposable? Owner)> OpenTransferEndpointAsync(TransferLocation location, CancellationToken token)
     {
         var (session, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, token);
         try { return (session?.OpenEndpoint(location) ?? new LocalTransferEndpoint(location), owner); }

@@ -688,6 +688,27 @@
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
                         <StackPanel x:Name="FilesContent" Style="{StaticResource CloudInletPageContentStyle}">
+                            <StackPanel Spacing="4">
+                                <settings:SettingsCard Header="Virtual drives"
+                                    Description="Browse cloud storage in File Explorer. Drives are read-only and disconnect when you quit CloudInlet.">
+                                    <settings:SettingsCard.HeaderIcon>
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=24}" Width="24" Height="24" Tag="storage" />
+                                    </settings:SettingsCard.HeaderIcon>
+                                    <Button x:Name="MountDriveButton" Click="MountDrive_Click" MinHeight="34">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=add, Size=16}" Width="16" Height="16" Tag="add" />
+                                            <TextBlock Text="Mount drive" />
+                                        </StackPanel>
+                                    </Button>
+                                </settings:SettingsCard>
+                                <StackPanel x:Name="DriveProgress" Orientation="Horizontal" Spacing="10"
+                                    Visibility="Collapsed" Margin="16,8">
+                                    <ProgressRing x:Name="DriveSpinner" IsActive="False" Width="18" Height="18" />
+                                    <TextBlock x:Name="DriveProgressText" VerticalAlignment="Center" />
+                                    <Button x:Name="CancelDriveButton" Content="Cancel" Click="CancelMount_Click" />
+                                </StackPanel>
+                                <StackPanel x:Name="MountedDrivesPanel" Spacing="4" Loaded="MountedDrives_Loaded" />
+                            </StackPanel>
                             <Border
                                 CornerRadius="8"
                                 Padding="24"

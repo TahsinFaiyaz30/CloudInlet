@@ -36,6 +36,7 @@ The Windows app can publish version-specific, temporary file permissions from a 
 - Notification area icon and activity flyout with live per-file uploads/downloads, waiting counts, recent history, pause/resume, quick settings, and full settings. Activity includes All activity, In progress, Queued, and History filters.
 - Native Windows notifications with action buttons for reviewing problems, retrying sync, opening folders, and downloading or installing the matching update. Notification categories, completion summaries, and sound are configurable under Settings → Notifications.
 - Files On-Demand, native Explorer status, download progress, always-available files, and freeing local space.
+- Optional read-only virtual drives for connected accounts. Choose a different drive letter for each storage location.
 - Windows Storage Sense integration for eligible clean, unpinned cloud content. Windows owns cache retention; configure it through **Settings → Files and storage → Windows Storage Sense**.
 - Backup for Desktop, Documents, Pictures, Music, Videos, Downloads, Favorites, Contacts, Saved Games, Links, Searches, and 3D Objects where Windows makes them available. Choose the current Windows folder, its matching folder in another cloud account, or a browsed folder. Copy, verified move, and turning on without importing are explicit choices before changing the real Windows default location.
 - Custom personal folder backup in its existing location, with its own native sync root. No symlinks or mounted drives.
@@ -67,6 +68,12 @@ For a per-user installation, run **`Install.ps1` from the extracted release fold
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 ```
+
+## Browse a cloud location as a drive
+
+Install the [WinFsp runtime](https://winfsp.dev/rel/) on Windows. In **Cloud services**, connect an account that supports browsing and reading files. Open **Files → Mount drive**, choose an available letter, select the account and its root or a folder, then choose **Mount drive**. Repeat for other locations. **Open** launches File Explorer. Use **Eject** before disconnecting an account.
+
+Drives last until you eject them or quit CloudInlet. You can open files and copy them out. Save edits to another location. CloudInlet requests data as applications read it, so an internet connection is required. File previews, indexing and antivirus scans may also request data and incur provider charges. Windows and applications can cache what they read. Drive mounts operate independently of folder backup and CloudInlet Web.
 
 ## Connect B2
 
@@ -106,7 +113,7 @@ Private unfinished download parts older than seven days are removed during perio
 
 Deleting a synced file hides the current B2 name while retaining older versions. The bucket owner's B2 lifecycle policies determine how long those versions remain. Changes made on multiple computers are reconciled periodically; conflicting edits are preserved as separate files. CloudInlet is a personal-folder backup/sync client, not a Windows disk image or a consistent snapshot of locked application/registry state.
 
-Microsoft's **Windows Backup** app remains tied to Microsoft accounts and OneDrive. CloudInlet uses the documented Windows folder defaults and Cloud Files integration; it does not replace Microsoft's Windows Backup service. Files On-Demand supports eligible NTFS folders, not a virtual-drive or read-only mode.
+Microsoft's **Windows Backup** app remains tied to Microsoft accounts and OneDrive. CloudInlet uses the documented Windows folder defaults and Cloud Files integration. Files On-Demand supports eligible NTFS folders. The optional read-only drive feature uses WinFsp separately.
 
 ## Build and verify
 

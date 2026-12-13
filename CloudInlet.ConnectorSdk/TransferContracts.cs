@@ -47,6 +47,11 @@ public interface ITransferEndpoint
     TransferLocation Location { get; }
     Task<TransferFolderPage> BrowseFoldersAsync(string? cursor = null, CancellationToken cancellationToken = default);
     Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default);
+    /// <summary>Optional fast path for a mounted directory. Return direct children,
+    /// with paths still relative to Location. The root has no parent entry.
+    /// Older connectors fall back to paged discovery, filtered by the host.</summary>
+    Task<TransferDiscoveryPage> ListDirectoryAsync(TransferEntry? parent, string? cursor, CancellationToken token) =>
+        DiscoverAsync(cursor, token);
     Task<TransferDiscoveryPage> DiscoverAsync(string? cursor, IReadOnlyList<string> exclusions, CancellationToken cancellationToken = default) =>
         DiscoverAsync(cursor, cancellationToken);
     /// <summary>The destination subtree can be skipped during traversal. The host also filters every returned entry.</summary>

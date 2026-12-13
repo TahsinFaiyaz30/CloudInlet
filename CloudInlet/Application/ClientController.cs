@@ -1088,6 +1088,7 @@ public sealed partial class ClientController : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _lifetime.Cancel();
+        await EjectAllDrivesAsync();
         await _reconnectLoop;
         await CloseConnectorRootsAsync();
         if (_cloudTransferEngine is not null) await _cloudTransferEngine.DisposeAsync();

@@ -251,6 +251,28 @@ public sealed class OneDriveTransferTests
     }
 
     [TestMethod]
+    public async Task MountListsOnlyTheSelectedGraphParentAndPreservesVersionIdentity()
+    {
+        var paths = new List<string>();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            paths.Add(path);
+            return Task.FromResult(Json(new { value = new[] { path.EndsWith("/folder/children")
+                ? Item("nested", "nested.txt", 7, "v2", false)
+                : Item("folder", "Folder", 0, "v1", true) } }));
+        }));
+        var endpoint = new OneDriveTransferEndpoint(Client(http), Location);
+        var root = await endpoint.ListDirectoryAsync(null, null, default);
+        Assert.IsTrue(paths.Single().EndsWith("/root/children"));
+        var child = await endpoint.ListDirectoryAsync(root.Entries.Single(), null, default);
+        Assert.AreEqual(2, paths.Count);
+        Assert.IsTrue(paths[1].EndsWith("/folder/children"));
+        Assert.AreEqual("Folder/nested.txt", child.Entries.Single().RelativePath);
+        Assert.AreEqual("v2", child.Entries.Single().Version);
+    }
+
+    [TestMethod]
     public async Task SavedOneDrivePagesContinueAtCurrentFolderWithoutRescanningRoot()
     {
         var paths = new List<string>();

@@ -147,6 +147,7 @@ public sealed partial class ClientController
 
     internal void ForgetServiceAccount(string provider, string account)
     {
+        EnsureDrivesClosed(provider, account);
         if (provider == "b2" && FindBackupProfile(account)?.Settings.IsConfigured == true)
             throw new IOException("Use Disconnect on this account to choose what happens to its local files.");
         if (CloudTransferJobs.Any(j => (j.Plan.IsFolderBackup || j.State is not (TransferJobState.Completed or TransferJobState.Cancelled)) &&

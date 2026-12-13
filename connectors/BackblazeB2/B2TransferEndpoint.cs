@@ -41,6 +41,16 @@ public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderClean
             new TransferFolder(f.Key, f.Key[_prefix.Length..].TrimEnd('/'), f.Key)).ToArray(), page.Next);
     }
 
+    public async Task<TransferDiscoveryPage> ListDirectoryAsync(TransferEntry? parent, string? cursor, CancellationToken token)
+    {
+        var folder = parent is null ? _prefix : _prefix + Sync.ConnectorPaths.ValidateRelative(parent.RelativePath) + "/";
+        var page = await _store.ListTransferPageAsync(Location.ContainerId, _store.TransferListingPrefix(folder), cursor, true, token).ConfigureAwait(false);
+        var entries = page.Files.Where(f => f.Key != folder && f.Key.StartsWith(folder, StringComparison.Ordinal))
+            .Select(f => new TransferEntry(f.Action == "folder" ? f.Key : f.FileId, f.Key[_prefix.Length..].TrimEnd('/'),
+                f.FileId, f.Size, f.ModifiedUtc, f.Sha1, f.Key.EndsWith('/'))).ToArray();
+        return new(entries, page.Next);
+    }
+
     public async Task<TransferDiscoveryPage> DiscoverAsync(string? cursor = null, CancellationToken cancellationToken = default)
     {
         var page = await _store.ListTransferPageAsync(Location.ContainerId, _store.TransferListingPrefix(_prefix), cursor, false, cancellationToken).ConfigureAwait(false);

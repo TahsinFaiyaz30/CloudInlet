@@ -44,6 +44,7 @@ public sealed partial class ClientController
         try
         {
             if (!Settings.IsConfigured) throw new IOException("No B2 account is connected.");
+            (_accountOwner ?? this).EnsureDrivesClosed(WindowsBackupConnector, BackupAccountId);
             _storage.SaveAccountDisconnectIntent(new(mode, Settings.AccountId, Settings.BucketId, Settings.RootPath));
             _pendingDisconnectMode = mode;
             var cloudJobs = CloudTransferJobs.Where(job => (UsesBackupAccount(job.Plan.Source) || UsesBackupAccount(job.Plan.Destination)) &&
