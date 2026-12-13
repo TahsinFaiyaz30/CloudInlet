@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "sdk": {
     "min": "1.4.1",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Fixes web setup rejecting standard Backblaze keys with bucket lifecycle permissions. Setup explains when your existing web key can be reused and names any unsupported permissions.",
+  "releaseNotes": "Sends reviewed sync deletions to Cloud Trash using a verified copy within B2 when permanent deletion is off. CloudInlet 1.4.4 can show Trash in Explorer and list one cloud directory at a time on a read-only drive. The Trash copy and retained versions use bucket storage.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",
