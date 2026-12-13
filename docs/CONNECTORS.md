@@ -20,6 +20,8 @@ SDK 1.4.1 adds optional `IWebLiveConnector.SetupAdvice` for the CloudInlet Web p
 
 ## Read-only virtual drives
 
+[WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos
+
 **Files → Mount drive** uses accounts from installed connectors with both `Browse` and `Read`. The host owns the Windows drive letter, access checks and lifetime. Each mount opens one endpoint for the selected `TransferLocation` and calls only listing and source read methods. The optional [WinFsp runtime](https://winfsp.dev/rel/) is a Windows host dependency. Connector authors do not need to package a driver.
 
 Implement `ITransferEndpoint.ListDirectoryAsync(parent, cursor, token)` to return the immediate files and folders of one directory, using the selected location as the root when `parent` is null. Keep every `RelativePath` relative to that location, including ancestor names. Return stable folder IDs, unique file IDs, immutable versions, file sizes and a fresh cursor until the final page. Older endpoints fall back to filtered paged discovery. B2 uses a delimiter and OneDrive uses Graph child listings. Each file read opens the requested byte range via `OpenSource`. Validate versions on every read and honor cancellation during eject.

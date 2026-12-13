@@ -2,6 +2,12 @@
 
 CloudInlet includes Windows Community Toolkit, Microsoft .NET and Windows App SDK components, Microsoft.Data.Sqlite, and SQLitePCLRaw. The self-contained release retains upstream license and notice files in `App/Licenses/<package>/<version>/`, including runtime notices, toolkit third-party notices, and the Apache 2.0 license for SQLitePCLRaw. `App/Licenses/packages.json` records the resolved dependency versions, copyright declarations, upstream license metadata, and retained file hashes. The toolkit license also follows here for convenient reading.
 
+## Virtual drives
+
+[WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos
+
+CloudInlet uses the winfsp.net 2.2.26323 managed binding. The Windows driver is installed separately. The [upstream source and build instructions](https://github.com/winfsp/winfsp/tree/ada6de157df4fa99f5a866b6ac7af66918d6d838) correspond to WinFsp 2.2. See `Licenses/winfsp.net/2.2.26323/License.txt` for the GPLv3 license and special exception.
+
 ## Windows Community Toolkit
 
 Copyright © .NET Foundation and Contributors

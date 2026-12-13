@@ -71,6 +71,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 
 ## Browse a cloud location as a drive
 
+[WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos
+
 Install the [WinFsp runtime](https://winfsp.dev/rel/) on Windows. In **Cloud services**, connect an account that supports browsing and reading files. Open **Files → Mount drive**, choose an available letter, select the account and its root or a folder, then choose **Mount drive**. Repeat for other locations. **Open** launches File Explorer. Use **Eject** before disconnecting an account.
 
 Drives last until you eject them or quit CloudInlet. You can open files and copy them out. Save edits to another location. CloudInlet requests data as applications read it, so an internet connection is required. File previews, indexing and antivirus scans may also request data and incur provider charges. Windows and applications can cache what they read. Drive mounts operate independently of folder backup and CloudInlet Web.

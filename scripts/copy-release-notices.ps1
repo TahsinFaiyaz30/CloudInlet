@@ -11,6 +11,7 @@ $licenseRoot = Join-Path $appRoot 'Licenses'
 New-Item -ItemType Directory -Path $licenseRoot -Force | Out-Null
 $records = [Collections.Generic.List[object]]::new()
 $pinnedNotices = @{
+    'WinFsp-2.2-LICENSE.txt' = '68AE2FA9D8E6110EBDC9A236BEECF118E279F8A26530DAF09C9E682C231F7879'
     'Apache-2.0.txt' = 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'
     'CsWinRT-2.2.0-LICENSE.txt' = '9906940F61B1F0B533FA7D99BAF55178B2808FBE113EA51DFBFAD8572CCD5F2B'
 }
@@ -94,6 +95,11 @@ foreach ($identity in @($noticeIdentities | Sort-Object)) {
                 else { 'https://github.com/ericsink/SQLitePCL.raw/blob/v2.1.6/LICENSE.TXT' }
             $files.Add((Copy-Notice $fallback (Join-Path $identity 'LICENSE.txt') $attribution))
         }
+    }
+    if ($identity -like 'winfsp.net/*') {
+        if ($identity -ne 'winfsp.net/2.2.26323') { throw 'Review the WinFsp notice before publishing a changed version.' }
+        $upstream = 'https://github.com/winfsp/winfsp/blob/ada6de157df4fa99f5a866b6ac7af66918d6d838/License.txt'
+        $files.Add((Copy-Notice (Join-Path $PSScriptRoot '../packaging/licenses/WinFsp-2.2-LICENSE.txt') (Join-Path $identity 'License.txt') $upstream))
     }
     if ($identity -like 'Microsoft.Windows.SDK.NET.Ref/*') {
         $projectionVersion = (Get-Item -LiteralPath (Join-Path $appRoot 'WinRT.Runtime.dll')).VersionInfo.ProductVersion

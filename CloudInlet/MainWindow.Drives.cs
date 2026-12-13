@@ -12,6 +12,16 @@ public sealed partial class MainWindow
 {
     private CancellationTokenSource? _mountOperation;
 
+    private static TextBlock DriveCredit()
+    {
+        var credit = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        var link = new Microsoft.UI.Xaml.Documents.Hyperlink { NavigateUri = new Uri("https://github.com/winfsp/winfsp") };
+        link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "WinFsp - Windows File System Proxy" });
+        credit.Inlines.Add(link);
+        credit.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = ", Copyright (C) Bill Zissimopoulos" });
+        return credit;
+    }
+
     private async void MountDrive_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _viewModel.Preview is not null || _mountOperation is not null) return;
@@ -19,11 +29,14 @@ public sealed partial class MainWindow
         {
             if (!ClientController.HasDriveRuntime)
             {
+                var details = new StackPanel { Spacing = 12 };
+                details.Children.Add(SourceImportDialog.Text("CloudInlet uses the WinFsp filesystem driver to show cloud storage as a Windows drive. Install the WinFsp runtime, then choose Mount drive again. Your existing backups work without it."));
+                details.Children.Add(DriveCredit());
                 var setup = new ContentDialog
                 {
                     XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme,
                     Title = "Set up virtual drives", PrimaryButtonText = "Get WinFsp", CloseButtonText = "Close",
-                    Content = SourceImportDialog.Text("CloudInlet uses the WinFsp filesystem driver to show cloud storage as a Windows drive. Install the WinFsp runtime, then choose Mount drive again. Your existing backups work without it.")
+                    Content = details
                 };
                 if (await ShowModalAsync(setup) == ContentDialogResult.Primary)
                     Process.Start(new ProcessStartInfo("https://winfsp.dev/rel/") { UseShellExecute = true });
@@ -51,6 +64,7 @@ public sealed partial class MainWindow
             panel.Children.Add(SourceImportDialog.Text("Choose an account and a folder. File Explorer reads files on demand. Connect more accounts in Cloud services."));
             panel.Children.Add(letterBox);
             panel.Children.Add(picker.Surface);
+            panel.Children.Add(DriveCredit());
             dialog.Content = panel;
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking ||
                 picker.Location is not { } selected || letterBox.SelectedItem is not string letter) return;
