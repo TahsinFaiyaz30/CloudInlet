@@ -209,6 +209,18 @@ public sealed partial class MainWindow
         ActivityList.ScrollIntoView(row);
         await Task.Delay(80);
         RootGrid.UpdateLayout();
+        // A large jump initially uses estimated row heights. Wait for WinUI to
+        // realize the requested item and scroll again using its measured bounds.
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        while (!IsActivityRowVisible(row) && timeout.Elapsed < TimeSpan.FromSeconds(3))
+        {
+            ActivityList.ScrollIntoView(row, ScrollIntoViewAlignment.Leading);
+            await Task.Delay(100);
+            RootGrid.UpdateLayout();
+        }
+        if (!IsActivityRowVisible(row) && _activityActionValidationPath is { } log)
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(Path.GetDirectoryName(log)!, "activity-scroll-failure.png"));
+        AssertVisibleActivityRow(row);
     }
 
     private async Task ValidateActivityActionAvailabilityTransitionAsync(ActivityItem row)
