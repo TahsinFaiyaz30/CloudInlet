@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.4",
+  "previousTag": "v1.4.3",
+  "summary": "Browse connected cloud accounts as read-only drives in File Explorer. Recover synced deletions from B2 Cloud Trash and keep a pairing code active when a browser cancels.",
+  "categories": [
+    {
+      "title": "Cloud storage in Explorer",
+      "items": [
+        {
+          "text": "In Files, choose Mount drive to give an account or folder its own drive letter. Open files and copy them out while CloudInlet is running. Mount several locations at once and eject them independently. Virtual drives require the separate WinFsp runtime.",
+          "commits": ["0c08d949f5178f5862aeac2911d14ebce31a69d6", "c60ba481781781c1913cba9e392547e994b7308c"]
+        },
+        {
+          "text": "The updated B2 and OneDrive connectors list one directory at a time. CloudInlet checks file versions during reads and keeps drive accounts separate from folder backup.",
+          "commits": ["0c08d949f5178f5862aeac2911d14ebce31a69d6", "be1a6bcc5d40777ba7996a3cce63cd6a424f8b67"]
+        }
+      ]
+    },
+    {
+      "title": "Sync and recovery",
+      "items": [
+        {
+          "text": "With permanent deletion off, the updated B2 connector verifies a copy in Cloud Trash before removing the original. Browse deleted items from Trash in the Windows backup folder. An interrupted move can resume when the PC reconnects.",
+          "commits": ["794034f2103b319c3f7dc56c039f3d22e9634594", "be1a6bcc5d40777ba7996a3cce63cd6a424f8b67"]
+        },
+        {
+          "text": "When you choose Free up space during an upload, CloudInlet keeps edited data on the PC until verification finishes. It releases the upload handle before retrying the request and retries brief Windows file lock conflicts.",
+          "commits": ["7c3826f03eaf6832bc166ffd427e1c485f9f4c5d"]
+        }
+      ]
+    },
+    {
+      "title": "Pairing and desktop windows",
+      "items": [
+        {
+          "text": "Cancelling on one browser removes just that request. The PC keeps the code and original expiry. The first request opens with details visible. When another arrives, the list folds up for comparison and remembers your choices across refreshes.",
+          "commits": ["2948248641d366fdcc7a9cf5b3580c5aab9f9ab3", "ef572c1d515b56c277a83f953c48c23541fac320"]
+        },
+        {
+          "text": "The Quit and Review changes windows use the tray's borderless frame and Mica Alt background. Their size follows the content, eliminating the bright outer border.",
+          "commits": ["ef572c1d515b56c277a83f953c48c23541fac320"]
+        }
+      ]
+    },
+    {
+      "title": "Desktop validation",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "The Activity layout check follows the final row as Windows measures transfer cards and history rows of different heights.",
+          "commits": ["0a831dde7cccad53665acd5cc7098d76cac29d72"]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update installed connectors in Settings → Updates and about. B2 1.0.11 adds Cloud Trash. B2 1.0.11 and OneDrive 1.0.5 support direct folder listings. Restart CloudInlet when prompted.",
+    "Only virtual drives need [WinFsp](https://winfsp.dev/rel/). [WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos. Save edits outside a mounted drive.",
+    "Trash copies and older versions count toward B2 storage. Bucket lifecycle rules still apply. Use the updated CloudInlet Web Trash to restore or permanently remove items. The desktop can send items to Trash independently."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build completed with zero warnings. Of 1,411 non-live-provider tests, 1,410 passed and the native drive mount test skipped because WinFsp was absent. The release scripts passed 153 assertions.",
+      "Isolated tests covered read-only access, separate accounts, paged listings, interrupted B2 Trash moves and Windows Trash placeholders. Live cloud accounts and an installed WinFsp driver were outside this validation."
+    ],
+    "links": [
+      {"label": "Drive tests", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/0c08d949f5178f5862aeac2911d14ebce31a69d6/CloudInlet.Tests/ReadOnlyCloudDriveTests.cs"},
+      {"label": "B2 recovery tests", "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/794034f2103b319c3f7dc56c039f3d22e9634594/CloudInlet.Tests/B2TransportTests.cs"}
+    ]
+  }
+}
