@@ -24,7 +24,11 @@ public sealed partial class MainWindow
             while (!condition())
             {
                 if (timer.Elapsed > TimeSpan.FromSeconds(15))
+                {
+                    // Only record the source expression. Provider messages may contain account information.
+                    await File.WriteAllTextAsync(Path.Combine(output, $"timeout-{theme}.txt"), stage ?? "Unknown step");
                     throw new TimeoutException($"Connector UI did not reach {stage}. {_connectorMessage}");
+                }
                 await Task.Delay(40);
             }
         }
@@ -33,14 +37,26 @@ public sealed partial class MainWindow
         Button? Action(DependencyObject parent, string label) => FindDescendant<Button>(parent, b => ButtonText(b) == label && b.IsEnabled);
         async Task SelectOptionAsync(string service, string option)
         {
-            var more = FindDescendant<Button>(AvailableServiceRows, b => AutomationProperties.GetName(b) == "More options for " + service)
-                ?? throw new InvalidOperationException($"Missing options for {service}.");
-            var menu = (MenuFlyout)more.Flyout;
-            more.StartBringIntoView();
-            await Until(() => more.IsLoaded && more.ActualWidth > 0);
-            menu.ShowAt(more);
-            await Until(() => menu.IsOpen);
-            Invoke(menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == option));
+            // Closing a modal or changing the filter can replace the service row.
+            // Wait for a live flyout anchored to the current row before invoking an action once.
+            MenuFlyoutItem? command = null;
+            var nextOpen = DateTime.MinValue;
+            await Until(() =>
+            {
+                if (_connectorBusy || _activeDialog is not null) return false;
+                var more = FindDescendant<Button>(AvailableServiceRows, b =>
+                    AutomationProperties.GetName(b) == "More options for " + service);
+                if (more is not { IsLoaded: true, IsEnabled: true, ActualWidth: > 0, Flyout: MenuFlyout menu }) return false;
+                if (!menu.IsOpen && DateTime.UtcNow >= nextOpen)
+                {
+                    more.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                    menu.ShowAt(more);
+                    nextOpen = DateTime.UtcNow.AddMilliseconds(500);
+                }
+                command = menu.Items.OfType<MenuFlyoutItem>().SingleOrDefault(item => item.Text == option);
+                return menu.IsOpen && command is { IsLoaded: true, IsEnabled: true };
+            }, "Open " + service + " menu for " + option);
+            Invoke(command!);
         }
         async Task CheckPickerAsync(string side, bool hasB2)
         {
@@ -96,7 +112,7 @@ public sealed partial class MainWindow
         await UiSmokeCapture.SaveAsync(_activeDialog!, Path.Combine(output, "publisher-review.png"));
         Invoke(Action(_activeDialog!, "Install")!);
         await Until(() => !_connectorBusy && Manager.Snapshot.Installed.ContainsKey("b2"));
-        await Until(() => AvailableServiceRows.Children.Count == 1 && Action(AvailableServiceRows, "Connect") is not null);
+        await Until(() => AvailableServiceRows.Children.Count == 1 && Action(AvailableServiceRows, "Connect account") is not null);
         await CheckPickerAsync("source", true);
         await CheckPickerAsync("destination", true);
         await SelectOptionAsync("Backblaze B2", "Connector details");
