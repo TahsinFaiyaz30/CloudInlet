@@ -63,7 +63,8 @@ public sealed partial class MainWindow
     internal async Task<ClientPreview> ShowActivityPreviewAsync(ElementTheme theme)
     {
         PresentActivitySample(theme);
-        AppWindow.Title = AppTitleBar.Title = "CloudInlet · Test preview";
+        AppWindow.Title = AppTitleBar.Title = Environment.GetCommandLineArgs().Contains("--backup-preview")
+            ? "CloudInlet · Folder backup preview" : "CloudInlet · Test preview";
         AppWindow.Show();
         Activate();
         await InitialNavigationReady.WaitAsync(TimeSpan.FromSeconds(30));

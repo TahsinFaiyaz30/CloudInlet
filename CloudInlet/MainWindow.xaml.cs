@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window
     private const double PageColumnWidth = 1240;
     private string _statusStyleKey = "";
     private readonly StatusIconMotion _statusMotion, _activityMotion;
-    private readonly SelectionPillMotion _tabMotion, _backupMotion, _sidebarMotion;
+    private readonly SelectionPillMotion _tabMotion, _sidebarMotion;
     private readonly ClientViewModel _viewModel;
     private readonly Dictionary<string, ToggleSwitch> _backupSwitches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TextBlock> _backupPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -105,7 +105,6 @@ public sealed partial class MainWindow : Window
         _pendingInitialRoute = ReadInitialNavigationRoute();
         InitializeComponent();
         _tabMotion = new(FileSelectionPill);
-        _backupMotion = new(BackupSelectionPill);
         _sidebarMotion = new(SidebarPill);
         _statusMotion = new(OverviewStatusIcon, OverviewPreviousStatusIcon);
         _activityMotion = new(ActivityStatusIcon, ActivityPreviousStatusIcon);
@@ -162,7 +161,6 @@ public sealed partial class MainWindow : Window
             _closed = true;
             _uiSettings.AnimationsEnabledChanged -= SelectionAnimationsChanged;
             _tabMotion.Stop();
-            _backupMotion.Stop();
             _sidebarMotion.Stop();
             _workspaceView?.Dispose();
             _statusMotion.Dispose();
@@ -623,8 +621,7 @@ public sealed partial class MainWindow : Window
         };
         PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
         CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
-        if (_currentPage != "backup") _backupMotion.Stop();
-        BackupSections.Visibility = AddBackupAction.Visibility = _currentPage == "backup" ? Visibility.Visible : Visibility.Collapsed;
+        AddBackupAction.Visibility = _currentPage == "backup" ? Visibility.Visible : Visibility.Collapsed;
         if (_currentPage != "files") _tabMotion.Stop();
         FileSections.Visibility = _currentPage == "files" ? Visibility.Visible : Visibility.Collapsed;
         MountDriveButton.Visibility = _currentPage == "files" && VirtualDrivesTab.IsChecked == true
@@ -729,7 +726,6 @@ public sealed partial class MainWindow : Window
         ArrangeTiles(BackupRows, 1);
         ArrangeTiles(MoreBackupRows, 1);
         ArrangeTiles(CustomBackupRows, 1);
-        ArrangeTiles(BackupJobChoices, actionColumns);
         ArrangeTiles(BackupRelatedActions, actionColumns);
         ArrangeTiles(CloudImportRows, actionColumns);
         UpdateFolderCardLayouts();
@@ -781,6 +777,12 @@ public sealed partial class MainWindow : Window
             state.Children.Add(path);
             actions.Children.Add(state);
             actions.Children.Add(toggle);
+            var commands = CreateFolderCommands(name, () => location.Text, () =>
+            {
+                if (toggle.IsEnabled && toggle.IsOn && _viewModel.Preview is null) toggle.IsOn = false;
+            });
+            _folderCommands.Add(name, commands);
+            actions.Children.Add(commands);
             var folderIcon = GetKnownFolderVisual(name, IconPixels(40));
             var card = new SettingsCard
             {
@@ -788,8 +790,7 @@ public sealed partial class MainWindow : Window
                 Description = location,
                 HeaderIcon = folderIcon is not null ? new ImageIcon { Source = folderIcon, Width = 32, Height = 32, Tag = "folder" } : FluentIcons.FromGlyph(glyph, 32),
                 Content = actions,
-                MinHeight = 62,
-                Padding = new Thickness(16, 9, 16, 9)
+                Style = (Style)RootGrid.Resources["BackupListRow"]
             };
             card.Resources["SettingsCardHeaderIconMaxSize"] = 40d;
             card.Resources["SettingsCardWrapThreshold"] = 0d;
@@ -848,7 +849,8 @@ public sealed partial class MainWindow : Window
             {
                 var backup = BackupSettings.Backups.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 var card = _backupCards[name];
-                var primary = CommonBackups.Contains(name) || backup is not null;
+                var primary = CommonBackups.Contains(name) || backup is not null ||
+                    _backupJobs.ContainsKey(name) || _backupResultWarnings.ContainsKey(name);
                 if (primary != BackupRows.Children.Contains(card))
                 {
                     // Remove from the owning collection before promoting an
@@ -875,8 +877,9 @@ public sealed partial class MainWindow : Window
                 caption.Text = pending?.Status ?? (changedMapping ? "Windows folder location changed" : externalMapping ? "Review current Windows location" : notice is not null ? "Unavailable for backup" : resultWarning ?? (ownsMapping ? "Backup on" : "Backup off"));
                 var needsAttention = pending is null && (changedMapping || externalMapping || notice is not null || resultWarning is not null);
                 caption.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[needsAttention ? "CloudInletAttentionTextStyle" : "CloudInletBodySecondaryTextStyle"];
+                caption.Visibility = pending is not null || needsAttention ? Visibility.Visible : Visibility.Collapsed;
                 var stateIcon = _backupStateIcons[name];
-                stateIcon.Visibility = pending is null && (needsAttention || ownsMapping) ? Visibility.Visible : Visibility.Collapsed;
+                stateIcon.Visibility = needsAttention ? Visibility.Visible : Visibility.Collapsed;
                 stateIcon.IconSource = new FontIconSource { Glyph = needsAttention ? "\uE7BA" : "\uE73E", FontSize = 15 };
                 stateIcon.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[needsAttention ? "CloudInletStatusCautionIconStyle" : "CloudInletStatusSuccessIconStyle"];
                 _backupLocations[name].Text = currentPath;
@@ -900,7 +903,7 @@ public sealed partial class MainWindow : Window
     {
         foreach (var card in CloudImportRows.Children.OfType<SettingsCard>()) card.IsEnabled = BackupSettings.IsConfigured && !_busy && !_importInProgress;
         // Keep existing commands in sync, but only probe drives when the shortcuts are visible.
-        if (_currentPage != "backup" || BackupToolsTab.IsChecked != true) return;
+        if (_currentPage != "backup" || !BackupOptions.IsExpanded) return;
         var settings = BackupSettings;
         var revision = $"{settings.IsConfigured}|{settings.RootPath}|{_viewModel.Preview is not null}|" +
             string.Join('|', settings.CustomBackups.Select(folder => folder.SourcePath));
@@ -979,7 +982,7 @@ public sealed partial class MainWindow : Window
         AddCustomBackupButton.IsEnabled = settings.IsConfigured && !_busy && !_backupJobs.ContainsKey(CustomAddJobKey);
         BrowsePersonalBackup.IsEnabled = CancelPersonalBackup.IsEnabled = AddCustomBackupButton.IsEnabled;
         PersonalBackupDescription.Text = _backupJobs.GetValueOrDefault(CustomAddJobKey)?.Status ??
-            "Keep this folder in its current location. Changes and deletions will sync with " + settings.BucketName + ".";
+            $"Files stay here on your PC. Changes and deletions sync both ways with {BackupSummaryTarget.Text}.";
         ImportFilesCard.IsEnabled = settings.IsConfigured && !_busy && !_importInProgress;
         CustomBackupSection.Visibility = settings.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_customBackupRevision == revision) return;
@@ -989,32 +992,15 @@ public sealed partial class MainWindow : Window
         foreach (var folder in settings.CustomBackups)
         {
             var pending = _backupJobs.GetValueOrDefault(CustomStopJobKey(folder.Name));
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
             if (pending is not null)
             {
                 var ring = new ProgressRing { Width = 20, Height = 20, IsActive = true };
                 AutomationProperties.SetName(ring, $"Updating {folder.Name} backup");
                 actions.Children.Add(ring);
             }
-            var open = new Button { Content = new FontIcon { Glyph = "\uE838", FontSize = 16 }, Tag = folder.SourcePath, MinHeight = 34, MinWidth = 36 };
-            AutomationProperties.SetName(open, $"Open {folder.Name} in File Explorer");
-            ToolTipService.SetToolTip(open, "Open folder");
-            open.Click += (_, _) =>
-            {
-                if (_viewModel.Preview is not null) return;
-                try { Process.Start(new ProcessStartInfo(folder.SourcePath) { UseShellExecute = true }); }
-                catch (Exception error) { ShowError(error); }
-            };
-            actions.Children.Add(open);
-            var stop = new MenuFlyoutItem { Text = "Stop backup", Tag = folder.Name, IsEnabled = !_busy && pending is null, Icon = new FontIcon { Glyph = "\uE711" } };
-            stop.Click += RemoveCustomBackup_Click;
-            var menu = new MenuFlyout();
-            FluentIconMotion.Attach(menu);
-            menu.Items.Add(stop);
-            var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu, IsEnabled = !_busy && pending is null, MinHeight = 34, MinWidth = 36 };
-            AutomationProperties.SetName(more, $"More options for {folder.Name}");
-            ToolTipService.SetToolTip(more, "More options");
-            actions.Children.Add(more);
+            CreateFolderCommands(folder.Name, () => folder.SourcePath, null, actions);
+            SetFolderStopEnabled(actions, !_busy && pending is null);
             CustomBackupRows.Children.Add(new SettingsCard
             {
                 Header = CreateFolderTitle(folder.Name),
@@ -1023,8 +1009,7 @@ public sealed partial class MainWindow : Window
                 Tag = folder.SourcePath,
                 Description = pending is null ? CreateFolderLocation(folder.SourcePath) : CreateFolderDescription(pending.Status, folder.SourcePath),
                 Content = actions,
-                MinHeight = 62,
-                Padding = new Thickness(16, 9, 16, 9)
+                Style = (Style)RootGrid.Resources["BackupListRow"]
             });
             ToolTipService.SetToolTip(CustomBackupRows.Children[^1], folder.SourcePath + (pending is null ? "" : Environment.NewLine + pending.Status));
             ((SettingsCard)CustomBackupRows.Children[^1]).Resources["SettingsCardHeaderIconMaxSize"] = 40d;
@@ -1914,8 +1899,8 @@ public sealed partial class MainWindow : Window
 
     private void ManageBackup_Click(object sender, RoutedEventArgs args)
     {
-        BackupFoldersTab.IsChecked = true;
         RequestNavigationRoute("backup");
+        RevealBackupSection("backup");
     }
     private void ViewActivity_Click(object sender, RoutedEventArgs args) => ShowActivity();
     private void Settings_Click(object sender, RoutedEventArgs args) => ShowAccount();
@@ -2601,7 +2586,7 @@ public sealed partial class MainWindow : Window
             {
                 AppWindow.Resize(new SizeInt32(importWidth, 840));
                 SetPresentation(ClientPreview.Connected(), theme);
-                BackupToolsTab.IsChecked = true;
+                BackupOptions.IsExpanded = true;
                 await CapturePageAsync("backup", $"backup-import-entry-{importWidth}{suffix}");
                 if (CloudImportSection.Visibility != Visibility.Visible || CloudImportRows.Children.Count != 2 ||
                     CloudImportRows.Children.OfType<SettingsCard>().Any(card => (card.Tag as string)?.EndsWith("Documents", StringComparison.Ordinal) == true))
@@ -2609,7 +2594,7 @@ public sealed partial class MainWindow : Window
                 CloudImportSection.StartBringIntoView();
                 await Task.Delay(180);
                 await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(outputDirectory, $"backup-cloud-accounts-{importWidth}{suffix}.png"));
-                BackupFoldersTab.IsChecked = true;
+                BackupOptions.IsExpanded = false;
                 // No controller operation or Windows mapping changes occur in
                 // these fixtures. They prove that a queued second folder and an
                 // active first folder do not disable unrelated folder switches.
@@ -3055,11 +3040,11 @@ public sealed partial class MainWindow : Window
                     await File.AppendAllTextAsync(Path.Combine(outputDirectory, "layout.txt"),
                         $"{fileName}: aligned header/content gutters left={headerLeft:0.##}/{contentLeft:0.##}, right={headerRight:0.##}/{contentRight:0.##}, content width={SettingsContent.ActualWidth:0.##}, theme={RootGrid.ActualTheme}{Environment.NewLine}");
                 }
-                if (page == "backup" && BackupFoldersTab.IsChecked == true && _uiSettings.TextScaleFactor <= 1.01)
+                if (page == "backup" && _uiSettings.TextScaleFactor <= 1.01)
                 {
                     foreach (var name in CommonBackups)
                     {
-                        if (_backupCards[name].Header is not TextBlock label) continue;
+                        if (_backupCards[name].Visibility != Visibility.Visible || _backupCards[name].Header is not TextBlock label) continue;
                         var natural = new TextBlock { Text = label.Text, FontFamily = label.FontFamily, FontSize = label.FontSize, FontWeight = label.FontWeight };
                         natural.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
                         if (label.ActualWidth + 1 < natural.DesiredSize.Width || label.ActualHeight > natural.DesiredSize.Height + 1)
@@ -3137,20 +3122,26 @@ public sealed partial class MainWindow : Window
 
     private bool IsActivityRowVisible(object row)
     {
+        var (labelName, expected) = row switch
+        {
+            TransferItem transfer => ("ActivityFileName", transfer.FileName),
+            ActivityItem history => ("ActivityFileName", history.FileName),
+            CloudJobItem job => ("CloudJobRoute", job.Route),
+            _ => ("", "")
+        };
         if (ActivityList.ContainerFromItem(row) is not FrameworkElement { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } container ||
-            FindDescendant<TextBlock>(container, label => label.Name == "ActivityFileName") is not
-                { ActualWidth: > 0, ActualHeight: > 0, Visibility: Visibility.Visible } fileName) return false;
-        var expected = row switch { TransferItem transfer => transfer.FileName, ActivityItem history => history.FileName, _ => "" };
-        if (expected.Length == 0 || fileName.Text != expected) return false;
-        var position = fileName.TransformToVisual(ActivityList).TransformPoint(new global::Windows.Foundation.Point());
-        return position.X < ActivityList.ActualWidth && position.X + fileName.ActualWidth > 0 &&
-            position.Y < ActivityList.ActualHeight && position.Y + fileName.ActualHeight > 0;
+            FindDescendant<TextBlock>(container, label => label.Name == labelName) is not
+                { ActualWidth: > 0, ActualHeight: > 0, Visibility: Visibility.Visible } title) return false;
+        if (expected.Length == 0 || title.Text != expected) return false;
+        var position = title.TransformToVisual(ActivityList).TransformPoint(new global::Windows.Foundation.Point());
+        return position.X < ActivityList.ActualWidth && position.X + title.ActualWidth > 0 &&
+            position.Y < ActivityList.ActualHeight && position.Y + title.ActualHeight > 0;
     }
 
     private void AssertVisibleActivityRow(object row)
     {
         if (!IsActivityRowVisible(row))
-            throw new InvalidOperationException($"The Activity row '{row}' must render its filename inside the visible list viewport.");
+            throw new InvalidOperationException($"The Activity row '{row}' must render its title inside the visible list viewport.");
     }
 
     private void AssertActivityActions(object row, bool openFolder, bool cloud)

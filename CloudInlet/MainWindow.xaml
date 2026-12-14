@@ -10,6 +10,14 @@
     </Window.SystemBackdrop>
     <Grid x:Name="RootGrid" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}">
         <Grid.Resources>
+            <Style x:Key="BackupListRow" TargetType="settings:SettingsCard">
+                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+                <Setter Property="MinHeight" Value="64" />
+                <Setter Property="Padding" Value="16,10" />
+            </Style>
             <Style x:Key="FilesViewButton" TargetType="RadioButton">
                 <Setter Property="HorizontalAlignment" Value="Stretch" />
                 <Setter Property="VerticalAlignment" Value="Stretch" />
@@ -332,43 +340,6 @@
                                         HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"
                                         Background="{ThemeResource AccentFillColorDefaultBrush}" />
                             </Grid>
-                            <Grid x:Name="BackupSections" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                  Visibility="Collapsed" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                  BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10"
-                                  Padding="3" ColumnSpacing="2" AutomationProperties.Name="Folder backup views">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="99*" /><ColumnDefinition Width="133*" /><ColumnDefinition Width="86*" />
-                                </Grid.ColumnDefinitions>
-                                <Border x:Name="BackupSelection" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1"
-                                        CornerRadius="6" IsHitTestVisible="False" />
-                                <RadioButton x:Name="BackupFoldersTab" Grid.Column="0" Style="{StaticResource FilesViewButton}" GroupName="BackupView"
-                                             IsChecked="True" Checked="BackupSection_Checked" AutomationProperties.Name="Folders">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xE8B7;" FontSize="16" />
-                                        <TextBlock Grid.Column="1" Text="Folders" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    </Grid>
-                                </RadioButton>
-                                <RadioButton x:Name="BackupJobsTab" Grid.Column="1" Style="{StaticResource FilesViewButton}" GroupName="BackupView"
-                                             Checked="BackupSection_Checked" AutomationProperties.Name="Backup jobs">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xE895;" FontSize="16" />
-                                        <TextBlock Grid.Column="1" Text="Backup jobs" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    </Grid>
-                                </RadioButton>
-                                <RadioButton x:Name="BackupToolsTab" Grid.Column="2" Style="{StaticResource FilesViewButton}" GroupName="BackupView"
-                                             Checked="BackupSection_Checked" AutomationProperties.Name="Tools">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xE90F;" FontSize="16" />
-                                        <TextBlock Grid.Column="1" Text="Tools" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    </Grid>
-                                </RadioButton>
-                                <Border x:Name="BackupSelectionPill" Width="16" Height="3" CornerRadius="2" HorizontalAlignment="Center"
-                                        VerticalAlignment="Bottom" IsHitTestVisible="False" Background="{ThemeResource AccentFillColorDefaultBrush}" />
-                            </Grid>
                             <Button x:Name="AddBackupAction" Grid.Column="2" Visibility="Collapsed" HorizontalAlignment="Right"
                                     Style="{StaticResource AccentButtonStyle}" MinHeight="36" AutomationProperties.Name="Add folder">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -378,17 +349,23 @@
                                 <Button.Flyout>
                                     <Flyout x:Name="AddFolderFlyout" Placement="BottomEdgeAlignedRight">
                                         <StackPanel Width="334" Spacing="4">
-                                            <TextBlock Text="How should this folder work?" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="2,0,2,8" />
-                                            <settings:SettingsCard x:Name="AddPersonalChoice" Header="Back up in place"
-                                                    Description="Sync this folder with your backup account without moving it on this PC."
+                                            <TextBlock Text="Sync with your backup account" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="2,0,2,8" />
+                                            <settings:SettingsCard x:Name="AddWindowsChoice" Header="Windows folders"
+                                                    Description="Choose Desktop, Documents, Pictures and other Windows folders."
+                                                    IsClickEnabled="True" Click="ChooseWindowsFolders_Click">
+                                                <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=desktop, Size=24}" Tag="desktop" /></settings:SettingsCard.HeaderIcon>
+                                            </settings:SettingsCard>
+                                            <settings:SettingsCard x:Name="AddPersonalChoice" Header="A folder on this PC"
+                                                    Description="Keep the folder where it is and sync it with your backup account."
                                                     IsClickEnabled="True" Click="ShowPersonalBackup_Click">
                                                 <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=24}" Tag="folder" /></settings:SettingsCard.HeaderIcon>
                                             </settings:SettingsCard>
-                                            <settings:SettingsCard Header="One-way backup" Description="Copy new and changed files from this PC to a cloud folder."
+                                            <TextBlock Text="Choose a separate destination" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="2,12,2,6" />
+                                            <settings:SettingsCard Header="One-way backup" Description="Copy new and changed files. Files you delete on this PC stay in the cloud."
                                                     IsClickEnabled="True" Click="AddScheduledBackup_Click">
                                                 <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=upload, Size=24}" Tag="upload" /></settings:SettingsCard.HeaderIcon>
                                             </settings:SettingsCard>
-                                            <settings:SettingsCard Header="Two-way sync" Description="Choose a cloud folder. Sync changes and deletions in both directions."
+                                            <settings:SettingsCard Header="Two-way sync" Description="Keep both folders in sync, including deletions."
                                                     IsClickEnabled="True" Click="AddConnectorSync_Click">
                                                 <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=24}" Tag="sync" /></settings:SettingsCard.HeaderIcon>
                                             </settings:SettingsCard>
@@ -698,47 +675,62 @@
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
                         <StackPanel x:Name="BackupContent" Style="{StaticResource CloudInletPageContentStyle}" Spacing="16">
-                            <InfoBar x:Name="BackupConnectInfo" IsOpen="True" IsClosable="False" Severity="Informational"
-                                     Title="Choose a backup account" Message="Connect storage with folder sync enabled to back up Windows and personal folders.">
-                                <InfoBar.ActionButton>
-                                    <Button Content="Cloud services" Tag="services" Click="QuickNavigate_Click" />
-                                </InfoBar.ActionButton>
-                            </InfoBar>
-                            <Grid x:Name="BackupSummary" ColumnSpacing="12" Padding="16,12" CornerRadius="8" Visibility="Collapsed"
-                                  Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <IconSourceElement x:Name="BackupSummaryIcon" IconSource="{views:FluentIcon Kind=shield, Size=40}" Width="40" Height="40" Tag="shield" />
-                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                                    <TextBlock x:Name="BackupSummaryTitle" TextWrapping="Wrap" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.LiveSetting="Polite" />
-                                    <TextBlock x:Name="BackupSummaryTarget" Style="{StaticResource CloudInletSecondaryTextStyle}"
-                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            <Border x:Name="BackupConnectInfo" Style="{StaticResource CloudInletSurfaceStyle}" Padding="32" Visibility="Collapsed">
+                                <StackPanel MaxWidth="420" HorizontalAlignment="Center" Spacing="10">
+                                    <Grid Width="88" Height="68" HorizontalAlignment="Center" Margin="0,2,0,6">
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=56}" Tag="cloud" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=48}" Tag="folder" HorizontalAlignment="Left" VerticalAlignment="Bottom" />
+                                    </Grid>
+                                    <TextBlock Text="Connect your backup account" Style="{StaticResource SubtitleTextBlockStyle}"
+                                               TextWrapping="Wrap" TextAlignment="Center" AutomationProperties.HeadingLevel="Level2" />
+                                    <TextBlock Text="Turn on folder sync in Cloud services, then choose which folders to back up from this PC."
+                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextAlignment="Center" TextWrapping="Wrap" />
+                                    <Button Content="Set up cloud storage" Tag="services" HorizontalAlignment="Center" Margin="0,10,0,0"
+                                            Style="{StaticResource AccentButtonStyle}" Click="QuickNavigate_Click" />
                                 </StackPanel>
-                                <Grid x:Name="BackupAccountActions" Grid.Column="2" VerticalAlignment="Center" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                    <ComboBox x:Name="BackupAccountPicker" HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                              MaxWidth="250" MinWidth="120" AutomationProperties.Name="Backup account" ToolTipService.ToolTip="Switch backup account"
-                                              SelectionChanged="BackupAccount_Changed" Visibility="Collapsed">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"
-                                                           MaxWidth="192" ToolTipService.ToolTip="{Binding Label}" />
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
-                                    <Button x:Name="BrowseBackupRoot" Grid.Column="1" AutomationProperties.Name="Open backup folder"
-                                            ToolTipService.ToolTip="Open backup folder" Click="OpenFolder_Click" MinWidth="36" MinHeight="34">
-                                        <FontIcon Glyph="&#xE838;" FontSize="16" />
-                                    </Button>
-                                </Grid>
-                            </Grid>
+                            </Border>
                             <StackPanel x:Name="BackupFoldersView" Spacing="16">
+                                <Grid x:Name="BackupSummary" ColumnSpacing="16" Padding="18,16" CornerRadius="8" Visibility="Collapsed"
+                                      Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                      BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <Grid Width="54" Height="50" VerticalAlignment="Center" IsHitTestVisible="False">
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=44}" Tag="cloud" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                        <IconSourceElement x:Name="BackupSummaryIcon" IconSource="{views:FluentIcon Kind=folder, Size=32}" Width="32" Height="32"
+                                                           Tag="folder" HorizontalAlignment="Left" VerticalAlignment="Bottom" />
+                                    </Grid>
+                                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="Backup destination" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                        <TextBlock x:Name="BackupSummaryTarget" Style="{StaticResource CloudInletSectionHeadingStyle}"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level2" />
+                                        <TextBlock x:Name="BackupSummaryTitle" TextWrapping="Wrap" Style="{StaticResource CloudInletBodySecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
+                                    </StackPanel>
+                                    <Grid x:Name="BackupAccountActions" Grid.Column="2" VerticalAlignment="Center" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="BackupAccountPicker" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                                  MaxWidth="250" MinWidth="120" AutomationProperties.Name="Backup account" ToolTipService.ToolTip="Switch backup account"
+                                                  SelectionChanged="BackupAccount_Changed" Visibility="Collapsed">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"
+                                                               MaxWidth="192" ToolTipService.ToolTip="{Binding Label}" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <Button x:Name="BrowseBackupRoot" Grid.Column="1" AutomationProperties.Name="Open backup folder"
+                                                ToolTipService.ToolTip="Open backup folder" Click="OpenFolder_Click" MinHeight="34">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon Glyph="&#xE838;" FontSize="16" /><TextBlock x:Name="OpenBackupLabel" Text="Open folder" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </Grid>
                                 <Border x:Name="PersonalBackupForm" Style="{StaticResource CloudInletSurfaceStyle}" Visibility="Collapsed">
                                     <StackPanel Spacing="12">
-                                        <TextBlock Text="Back up in place" Style="{StaticResource CloudInletSectionHeadingStyle}" />
+                                        <TextBlock Text="Add a folder from this PC" Style="{StaticResource CloudInletSectionHeadingStyle}" />
                                         <TextBlock x:Name="PersonalBackupDescription" Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
                                         <Grid ColumnSpacing="8">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -752,105 +744,102 @@
                                         </views:ActionWrapPanel>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel Spacing="8">
+                                <StackPanel x:Name="FolderInventory" Spacing="8">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Windows folders" Style="{StaticResource CloudInletSectionHeadingStyle}"
+                                        <TextBlock x:Name="FolderListTitle" Text="Folders on this PC" Style="{StaticResource CloudInletSectionHeadingStyle}"
                                                    AutomationProperties.HeadingLevel="Level2" VerticalAlignment="Center" />
                                         <ToggleButton x:Name="MoreWindowsFolders" Grid.Column="1" MinHeight="32"
                                                       Checked="MoreWindowsFolders_Toggled" Unchecked="MoreWindowsFolders_Toggled"
-                                                      AutomationProperties.Name="Show all Windows folders">
+                                                      AutomationProperties.Name="Manage Windows folders">
                                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <TextBlock x:Name="MoreFoldersText" Text="Show all" />
-                                                <FontIcon x:Name="MoreFoldersChevron" Glyph="&#xE70D;" FontSize="12" />
+                                                <FontIcon x:Name="MoreFoldersChevron" Glyph="&#xE713;" FontSize="14" />
+                                                <TextBlock x:Name="MoreFoldersText" Text="Manage Windows folders" />
                                             </StackPanel>
                                         </ToggleButton>
                                     </Grid>
-                                    <StackPanel Spacing="3">
-                                        <Grid RowSpacing="3" x:Name="BackupRows" />
-                                        <Grid RowSpacing="3" x:Name="MoreBackupRows" Visibility="Collapsed" />
-                                    </StackPanel>
-                                </StackPanel>
-                                <StackPanel x:Name="CustomBackupSection" Spacing="8" Visibility="Collapsed">
-                                    <TextBlock Text="Personal folders" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                    <Grid RowSpacing="3" x:Name="CustomBackupRows" />
+                                    <TextBlock x:Name="ManageWindowsHint" Visibility="Collapsed" TextWrapping="Wrap"
+                                               Text="Choose a folder to review its new Windows save location. Changes and deletions sync both ways."
+                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" Margin="0,0,0,4" />
+                                    <Border x:Name="WindowsFolderList" Style="{StaticResource CloudInletSurfaceStyle}" Padding="0">
+                                        <StackPanel>
+                                            <Grid x:Name="BackupRows" />
+                                            <Grid x:Name="MoreBackupRows" Visibility="Collapsed" />
+                                            <StackPanel x:Name="CustomBackupSection" Visibility="Collapsed">
+                                                <TextBlock x:Name="PersonalFoldersHeading" Text="Other folders on this PC" Margin="16,14,16,4"
+                                                           Style="{StaticResource BodyStrongTextBlockStyle}" Visibility="Collapsed" />
+                                                <Grid x:Name="CustomBackupRows" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </StackPanel>
-                            <StackPanel x:Name="BackupJobsView" Spacing="14" Visibility="Collapsed">
-                                <TextBlock x:Name="BackupJobHeading" Text="Your jobs" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                <StackPanel x:Name="ScheduledBackups" Spacing="6" />
-                                <Border x:Name="NoBackupJobs" Style="{StaticResource CloudInletSurfaceStyle}" Padding="24,30">
-                                    <StackPanel Spacing="8" HorizontalAlignment="Center">
-                                        <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=48}" Width="48" Height="48" Tag="cloud" />
-                                        <TextBlock Text="No backup jobs yet" Style="{StaticResource CloudInletSectionHeadingStyle}" TextAlignment="Center" />
-                                        <TextBlock Text="Choose how to connect a folder on this PC to a cloud folder." TextAlignment="Center"
-                                                   Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
-                                    </StackPanel>
+                            <StackPanel x:Name="BackupJobsView" Spacing="8" Visibility="Collapsed">
+                                <TextBlock x:Name="BackupJobHeading" Text="Backup jobs" Style="{StaticResource CloudInletSectionHeadingStyle}"
+                                           AutomationProperties.HeadingLevel="Level2" />
+                                <Border Style="{StaticResource CloudInletSurfaceStyle}" Padding="0">
+                                    <StackPanel x:Name="ScheduledBackups" />
                                 </Border>
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Create a job" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                    <Grid x:Name="BackupJobChoices" RowSpacing="8" ColumnSpacing="8">
-                                        <settings:SettingsCard Header="One-way backup" Description="Copy new and changed files from this PC to the cloud."
-                                                               IsClickEnabled="True" Click="AddScheduledBackup_Click">
-                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=upload, Size=28}" Tag="upload" /></settings:SettingsCard.HeaderIcon>
-                                        </settings:SettingsCard>
-                                        <settings:SettingsCard Header="Two-way sync" Description="Sync changes and deletions in both directions."
-                                                               IsClickEnabled="True" Click="AddConnectorSync_Click">
-                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=28}" Tag="sync" /></settings:SettingsCard.HeaderIcon>
-                                        </settings:SettingsCard>
-                                    </Grid>
-                                </StackPanel>
                             </StackPanel>
-                            <StackPanel x:Name="BackupToolsView" Spacing="20" Visibility="Collapsed">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Import and transfer" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                    <Grid x:Name="BackupRelatedActions" ColumnSpacing="8" RowSpacing="6">
-                                        <settings:SettingsCard x:Name="ImportFilesCard" Header="Import files" Description="Bring files from a folder, drive or cloud service into this backup."
-                                                               IsClickEnabled="True" Click="ImportFiles_Click">
-                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=download, Size=24}" Tag="download" /></settings:SettingsCard.HeaderIcon>
-                                        </settings:SettingsCard>
-                                        <settings:SettingsCard x:Name="BackupCloudTransferCard" Header="Transfer files"
-                                                               Description="Copy or move files between cloud accounts and this PC."
-                                                               IsClickEnabled="True" Click="CloudTransfer_Click">
-                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}" Tag="cloud" /></settings:SettingsCard.HeaderIcon>
-                                        </settings:SettingsCard>
-                                    </Grid>
-                                </StackPanel>
-                                <StackPanel x:Name="CloudImportSection" Spacing="8" Visibility="Collapsed">
-                                    <TextBlock Text="Import a detected cloud folder" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
-                                    <Grid x:Name="CloudImportRows" ColumnSpacing="8" RowSpacing="6" />
-                                </StackPanel>
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Backup settings" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2"/>
-                                    <settings:SettingsCard Header="Exclusions" Description="Choose which files and folders to skip."
-                                                           IsClickEnabled="True" Click="ExclusionsSettings_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=filter, Size=24}" Tag="filter" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                    <settings:SettingsExpander Header="How folder backup works">
-                                        <settings:SettingsExpander.HeaderIcon>
-                                            <IconSourceElement IconSource="{views:FluentIcon Kind=info, Size=24}" Tag="info" />
-                                        </settings:SettingsExpander.HeaderIcon>
-                                        <settings:SettingsExpander.Items>
-                                            <settings:SettingsCard ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
-                                                <StackPanel Spacing="10">
-                                                    <TextBlock Text="Windows folders" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                    <TextBlock Text="Review the new Windows save location and choose what to import. Changes and deletions sync both ways. When you stop, you can leave files in CloudInlet or copy or move them elsewhere." Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
-                                                    <TextBlock Text="Personal folders" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                    <TextBlock Text="Back up in place keeps the original folder location. Changes and deletions sync with the selected account. Excluded files stay local. You can restore previous versions for as long as your provider keeps them." Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
-                                                    <HyperlinkButton Content="Review sync settings" Click="SyncSettings_Click" HorizontalAlignment="Left" Padding="0" />
-                                                </StackPanel>
+                            <Expander x:Name="BackupOptions" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      Expanding="BackupOptions_Expanding" AutomationProperties.Name="Backup tools and settings">
+                                <Expander.Header>
+                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                        <FontIcon Glyph="&#xE713;" FontSize="17" />
+                                        <TextBlock Text="Backup tools and settings" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Expander.Header>
+                                <StackPanel x:Name="BackupToolsView" Spacing="20">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Import and transfer" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                        <Grid x:Name="BackupRelatedActions" ColumnSpacing="8" RowSpacing="6">
+                                            <settings:SettingsCard x:Name="ImportFilesCard" Header="Import files" Description="Bring files from a folder, drive or cloud service into this backup."
+                                                                   IsClickEnabled="True" Click="ImportFiles_Click">
+                                                <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=download, Size=24}" Tag="download" /></settings:SettingsCard.HeaderIcon>
                                             </settings:SettingsCard>
-                                        </settings:SettingsExpander.Items>
-                                    </settings:SettingsExpander>
+                                            <settings:SettingsCard x:Name="BackupCloudTransferCard" Header="Transfer files"
+                                                                   Description="Copy or move files between cloud accounts and this PC."
+                                                                   IsClickEnabled="True" Click="CloudTransfer_Click">
+                                                <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}" Tag="cloud" /></settings:SettingsCard.HeaderIcon>
+                                            </settings:SettingsCard>
+                                        </Grid>
+                                    </StackPanel>
+                                    <StackPanel x:Name="CloudImportSection" Spacing="8" Visibility="Collapsed">
+                                        <TextBlock Text="Import a detected cloud folder" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2" />
+                                        <Grid x:Name="CloudImportRows" ColumnSpacing="8" RowSpacing="6" />
+                                    </StackPanel>
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Backup settings" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2"/>
+                                        <settings:SettingsCard Header="Exclusions" Description="Choose which files and folders to skip."
+                                                               IsClickEnabled="True" Click="ExclusionsSettings_Click">
+                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=filter, Size=24}" Tag="filter" /></settings:SettingsCard.HeaderIcon>
+                                        </settings:SettingsCard>
+                                        <settings:SettingsExpander Header="How folder backup works">
+                                            <settings:SettingsExpander.HeaderIcon>
+                                                <IconSourceElement IconSource="{views:FluentIcon Kind=info, Size=24}" Tag="info" />
+                                            </settings:SettingsExpander.HeaderIcon>
+                                            <settings:SettingsExpander.Items>
+                                                <settings:SettingsCard ContentAlignment="Vertical" HorizontalContentAlignment="Stretch">
+                                                    <StackPanel Spacing="10">
+                                                        <TextBlock Text="Windows folders" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="Review the new Windows save location and choose what to import. Changes and deletions sync both ways. When you stop, you can leave files in CloudInlet or copy or move them elsewhere." Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
+                                                        <TextBlock Text="Personal folders" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="Back up in place keeps the original folder location. Changes and deletions sync with the selected account. Excluded files stay local. You can restore previous versions for as long as your provider keeps them." Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
+                                                        <HyperlinkButton Content="Review sync settings" Click="SyncSettings_Click" HorizontalAlignment="Left" Padding="0" />
+                                                    </StackPanel>
+                                                </settings:SettingsCard>
+                                            </settings:SettingsExpander.Items>
+                                        </settings:SettingsExpander>
+                                    </StackPanel>
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Advanced" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2"/>
+                                        <settings:SettingsCard Header="Purge cloud files" Description="Review matching files in a cloud account before removing them."
+                                                               IsClickEnabled="True" Click="CloudPurge_Click">
+                                            <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=delete, Size=24}" Tag="delete" /></settings:SettingsCard.HeaderIcon>
+                                        </settings:SettingsCard>
+                                    </StackPanel>
                                 </StackPanel>
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Advanced" Style="{StaticResource CloudInletSectionHeadingStyle}" AutomationProperties.HeadingLevel="Level2"/>
-                                    <settings:SettingsCard Header="Purge cloud files" Description="Review matching files in a cloud account before removing them."
-                                                           IsClickEnabled="True" Click="CloudPurge_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=delete, Size=24}" Tag="delete" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                </StackPanel>
-                            </StackPanel>
+                            </Expander>
                         </StackPanel>
                     </ScrollViewer>
                     <ScrollViewer

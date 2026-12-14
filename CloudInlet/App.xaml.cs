@@ -81,7 +81,8 @@ public partial class App : Microsoft.UI.Xaml.Application
             catch (Exception) { Environment.ExitCode = 1; Exit(); return; }
         }
         var isSmoke = commandLine.Contains("--ui-smoke");
-        var activityPreview = isSmoke && commandLine.Contains("--activity-preview");
+        var backupPreview = isSmoke && commandLine.Contains("--backup-preview");
+        var activityPreview = isSmoke && (backupPreview || commandLine.Contains("--activity-preview"));
         var connectorLab = commandLine.Contains("--connector-lab");
         var labId = connectorLab ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(AppContext.BaseDirectory.ToUpperInvariant())))[..16] : "";
@@ -211,7 +212,7 @@ public partial class App : Microsoft.UI.Xaml.Application
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { /* An unavailable update cache must not prevent normal backup startup. */ }
         }
-        var isolationSuffix = activityPreview ? ".ActivityPreview" : isSmoke ? ".UiSmoke." + smokeTheme : connectorLab ? ".ConnectorLab." + labId : isLive ? ".UiLive" : BuildInfo.PipeSuffix;
+        var isolationSuffix = backupPreview ? ".BackupPreview" : activityPreview ? ".ActivityPreview" : isSmoke ? ".UiSmoke." + smokeTheme : connectorLab ? ".ConnectorLab." + labId : isLive ? ".UiLive" : BuildInfo.PipeSuffix;
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
         // Keep the published CloudBay instance identity so old installers stop this client safely,
         // and old/new apphosts cannot run competing engines against the same saved sync roots.
@@ -353,6 +354,7 @@ public partial class App : Microsoft.UI.Xaml.Application
                     if (!MainWindow.AllowClose) MainWindow.DispatcherQueue.TryEnqueue(() => _ = QuitAsync());
                 };
                 _trayWindow.SetPreview(await MainWindow.ShowActivityPreviewAsync(smokeTheme == "Light" ? ElementTheme.Light : ElementTheme.Dark));
+                if (backupPreview) MainWindow.ShowBackupSettings();
                 if (commandLine.Contains("--ui-smoke-tray"))
                     _trayWindow.ShowAtTray(keepOpenForInspection: true);
                 return;

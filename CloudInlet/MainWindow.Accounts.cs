@@ -35,7 +35,7 @@ public sealed partial class MainWindow
             if (choice?.Destination is not { } destination) return;
             await _controller.StartCloudTransferAsync(source, destination, TransferOperation.Copy, TransferConflictPolicy.Replace,
                 choice.Exclusions, ConnectorToken, folderBackup: true);
-            if (!_closed && _currentPage == "backup") BackupJobsTab.IsChecked = true;
+            if (!_closed && _currentPage == "backup") RevealBackupSection("backup/jobs");
             ShowInfo("Folder backup started.");
         }
         catch (OperationCanceledException) { }
@@ -62,7 +62,7 @@ public sealed partial class MainWindow
             dialog.Content = panel;
             if (await ShowModalAsync(dialog) != ContentDialogResult.Primary || picker.IsWorking || picker.Location is not { } selected) return;
             await _controller.AddConnectorRootAsync(path, selected, ConnectorToken);
-            if (!_closed && _currentPage == "backup") BackupJobsTab.IsChecked = true;
+            if (!_closed && _currentPage == "backup") RevealBackupSection("backup/jobs");
             ShowInfo("Windows sync started.");
         }
         catch (OperationCanceledException) { }
@@ -79,10 +79,8 @@ public sealed partial class MainWindow
         _scheduledBackupRevision = revision;
         ScheduledBackups.Children.Clear();
         var empty = backups.Length + roots.Length == 0;
-        NoBackupJobs.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        BackupJobHeading.Visibility = ScheduledBackups.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-        var count = backups.Length + roots.Length;
-        BackupJobHeading.Text = count == 1 ? "1 job across all accounts" : $"{count} jobs across all accounts";
+        BackupJobsView.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        BackupJobHeading.Text = "Backup jobs · All accounts";
         foreach (var (root, snapshot) in roots)
         {
             var status = root.Stopping ? "Stop requested" : snapshot?.State switch
@@ -97,17 +95,16 @@ public sealed partial class MainWindow
             };
             var actions = AddBackupJobRow(root.Path, root.Location, true, status,
                 snapshot?.State == ClientState.Attention || root.Stopping);
-            var stop = SourceImportDialog.ActionButton(root.Stopping ? "Retry stop" : "Stop Windows sync");
+            var stop = BackupJobMenu(actions, root.Path, root.Stopping ? "Retry stop…" : "Stop Windows sync…");
             stop.Click += async (_, _) =>
             {
                 try
                 {
                     var review = new ContentDialog { Title = "Stop Windows sync?", Content = "CloudInlet will download remaining online-only files before disconnecting " + root.Path + ".", PrimaryButtonText = "Stop sync", CloseButtonText = "Cancel" };
-                    if (await ShowModalAsync(review) == ContentDialogResult.Primary) await _controller.StopConnectorRootAsync(root.Id, ConnectorToken);
+                    if (_viewModel.Preview is null && await ShowModalAsync(review) == ContentDialogResult.Primary) await _controller.StopConnectorRootAsync(root.Id, ConnectorToken);
                 }
                 catch (Exception e) { if (!_closed) ShowError(e); }
             };
-            actions.Children.Add(stop);
         }
         foreach (var job in backups)
         {
@@ -125,18 +122,35 @@ public sealed partial class MainWindow
             if (job.State is TransferJobState.Paused or TransferJobState.Attention)
             {
                 var resume = SourceImportDialog.ActionButton("Resume backup");
+                resume.IsEnabled = _viewModel.Preview is null;
                 resume.Click += async (_, _) => await ControlCloudJobAsync(() => _controller.ResumeCloudTransferAsync(id, ConnectorToken));
                 actions.Children.Add(resume);
             }
-            var stop = SourceImportDialog.ActionButton("Stop backup");
+            var stop = BackupJobMenu(actions, job.Plan.Source.Path, "Stop backup…");
             stop.Click += async (_, _) => await ControlCloudJobAsync(async () =>
             {
                 if (await ConfirmConnectorAsync("Stop this folder backup?", SourceImportDialog.Text("Files already copied stay in your cloud account and on this PC."), "Stop backup"))
                     await _controller.CancelCloudTransferAsync(id);
             });
-            actions.Children.Add(stop);
         }
         UpdateFolderCardLayouts();
+    }
+
+    private MenuFlyoutItem BackupJobMenu(StackPanel actions, string path, string command)
+    {
+        var stop = new MenuFlyoutItem { IsEnabled = _viewModel.Preview is null, Text = command, Icon = new FontIcon { Glyph = "\uE711" } };
+        var menu = new MenuFlyout();
+        menu.Items.Add(stop);
+        FluentIconMotion.Attach(menu);
+        var button = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu, MinHeight = 34, MinWidth = 36,
+            Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SubtleButtonStyle"]
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "More options for " + path);
+        ToolTipService.SetToolTip(button, "More options");
+        actions.Children.Add(button);
+        return stop;
     }
 
     private StackPanel AddBackupJobRow(string path, TransferLocation target, bool twoWay, string status, bool warning)
@@ -160,10 +174,12 @@ public sealed partial class MainWindow
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var card = new CommunityToolkit.WinUI.Controls.SettingsCard
         {
+            Style = (Style)RootGrid.Resources["BackupListRow"],
             Header = CreateFolderTitle(title.Length == 0 ? path : title),
-            HeaderIcon = FluentIcons.Create(twoWay ? "sync" : "upload", 28),
+            HeaderIcon = FluentIcons.Create(twoWay ? "sync" : "upload", 32),
             Description = details, Content = actions, Padding = new Thickness(16, 12, 16, 12)
         };
+        card.Resources["SettingsCardWrapThreshold"] = 0d;
         ScheduledBackups.Children.Add(card);
         return actions;
     }

@@ -40,16 +40,19 @@ public sealed partial class MainWindow
                 RootGrid.UpdateLayout();
                 await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"backup-{name}-{width}-{theme}.png"));
             }
-            BackupFoldersTab.IsChecked = true;
+            BackupPage.ChangeView(null, 0, null, true);
             await Capture("folders");
             if (BackupSummary.Visibility != Visibility.Visible || !BackupSummaryTitle.Text.Contains("3 folders") ||
                 BackupRows.Children.Count != 5 || MoreBackupRows.Children.Count == 0 || CustomBackupRows.Children.Count != 1 ||
                 !_backupSwitches["Desktop"].IsOn || _backupLocations["Desktop"].ActualWidth < 60)
                 throw new InvalidOperationException("Enabled folders, their paths and the account summary must stay visible.");
-            var tabs = BackupSections.TransformToVisual(RootGrid).TransformBounds(new(0, 0, BackupSections.ActualWidth, BackupSections.ActualHeight));
+            if (_backupCards["Documents"].Visibility != Visibility.Collapsed || _folderCommands["Desktop"].Visibility != Visibility.Visible ||
+                _backupCards["Saved Games"].Visibility != Visibility.Visible || _backupSwitches["Desktop"].Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Only configured folders should appear with open and stop commands.");
+            var title = PageTitle.TransformToVisual(RootGrid).TransformBounds(new(0, 0, PageTitle.ActualWidth, PageTitle.ActualHeight));
             var add = AddBackupAction.TransformToVisual(RootGrid).TransformBounds(new(0, 0, AddBackupAction.ActualWidth, AddBackupAction.ActualHeight));
-            if (tabs.Right > add.Left && tabs.Top < add.Bottom && tabs.Bottom > add.Top)
-                throw new InvalidOperationException($"The view selector overlaps Add folder at {width}px.");
+            if (title.Right > add.Left && title.Top < add.Bottom && title.Bottom > add.Top || add.Right > RootGrid.ActualWidth + 1)
+                throw new InvalidOperationException($"The title and Add folder must fit at {width}px.");
             if (width == 1360) continue;
             if (width == 760)
             {
@@ -78,9 +81,11 @@ public sealed partial class MainWindow
                 ShowSample(preview);
             }
 
-            MoreWindowsFolders.IsChecked = true;
+            ChooseWindowsFolders_Click(AddBackupAction, new RoutedEventArgs());
             await Capture("expanded");
-            if (MoreBackupRows.Visibility != Visibility.Visible) throw new InvalidOperationException("Show all must reveal more folders.");
+            if (MoreBackupRows.Visibility != Visibility.Visible || _backupCards.Values.Any(card => card.Visibility != Visibility.Visible) ||
+                _backupSwitches.Values.Any(toggle => toggle.Visibility != Visibility.Visible) || _folderCommands["Desktop"].Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Management must show every Windows folder switch without duplicate commands.");
             MoreWindowsFolders.IsChecked = false;
             AddFolderFlyout.ShowAt(AddBackupAction);
             await Task.Delay(320);
@@ -96,35 +101,39 @@ public sealed partial class MainWindow
             ShowPersonalBackup_Click(AddBackupAction, new RoutedEventArgs());
             CustomBackupSourceBox.Text = @"C:\Users\Example\My projects";
             await Capture("add");
-            BackupJobsTab.IsChecked = true;
-            await Capture("empty");
-            if (NoBackupJobs.Visibility != Visibility.Visible || BackupSummary.Visibility != Visibility.Collapsed ||
-                Grid.GetColumn(BackupSelectionPill) != 1)
-                throw new InvalidOperationException("An empty jobs view should offer both ways to create a job.");
+            if (BackupJobsView.Visibility != Visibility.Collapsed || BackupSummary.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Do not show an empty jobs list or hide the current destination.");
             _cloudTransferJobsPreview = [idle, idle with
             {
                 Plan = job with { Id = "sample-attention", Source = job.Source with { Path = @"C:\Users\Example\Pictures\Trips" } },
                 State = TransferJobState.Attention, Error = "Reconnect your account to resume this backup."
             }];
             Refresh();
+            RevealBackupSection("backup/jobs");
             await Capture("jobs");
-            if (ScheduledBackups.Children.Count != 2 || NoBackupJobs.Visibility != Visibility.Collapsed)
+            if (ScheduledBackups.Children.Count != 2 || BackupJobsView.Visibility != Visibility.Visible)
                 throw new InvalidOperationException("Every job must appear once.");
             _cloudTransferJobsPreview = null;
             Refresh();
-            BackupToolsTab.IsChecked = true;
+            RevealBackupSection("backup/tools");
             await Capture("tools");
-            if (BackupToolsView.Visibility != Visibility.Visible || Grid.GetColumn(BackupSelectionPill) != 2 || CloudImportRows.Children.Count != 2 ||
-                BackupSummary.Visibility != Visibility.Visible || BackupJobsView.Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Tools must identify the destination and hide the job list.");
-            BackupFoldersTab.IsChecked = true;
+            if (!BackupOptions.IsExpanded || CloudImportRows.Children.Count != 2 || BackupSummary.Visibility != Visibility.Visible ||
+                BackupJobsView.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Expanding tools must populate the local import choices and preserve the destination.");
+            BackupOptions.IsExpanded = false;
             if (CustomBackupSourceBox.Text.Length == 0 || PersonalBackupForm.Visibility != Visibility.Visible)
-                throw new InvalidOperationException("Switching tabs lost a folder draft.");
+                throw new InvalidOperationException("Opening tools lost a folder draft.");
             CancelPersonalBackup_Click(AddBackupAction, new RoutedEventArgs());
         }
+        ShowSample(preview with { Settings = preview.Settings with { Backups = [], CustomBackups = [] } });
+        await Task.Delay(440);
+        if (ManageWindowsHint.Visibility != Visibility.Visible || _backupCards["Documents"].Visibility != Visibility.Visible ||
+            _backupSwitches["Documents"].Visibility != Visibility.Visible || CustomBackupSection.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("The first folder should be selectable directly from the page.");
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"backup-empty-{theme}.png"));
         ShowSample(ClientPreview.ForState(ClientState.NotConnected));
         await Task.Delay(450);
-        if (!BackupConnectInfo.IsOpen || AddPersonalChoice.IsEnabled || BackupSummary.Visibility != Visibility.Collapsed)
+        if (BackupConnectInfo.Visibility != Visibility.Visible || BackupFoldersView.Visibility == Visibility.Visible || AddWindowsChoice.IsEnabled || AddPersonalChoice.IsEnabled || BackupSummary.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Disconnected users must see account setup before adding a personal folder.");
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"backup-first-run-{theme}.png"));
     }

@@ -56,7 +56,7 @@ public sealed partial class MainWindow
         new("Activity", "activity", "transfer queue progress history speed copy move files resume cancel"),
         new("Folder backup", "backup", "desktop documents pictures downloads windows folders personal custom back up in place"),
         new("Backup jobs", "backup/jobs", "folder backup one-way two-way sync cloud recurring connector"),
-        new("Backup tools", "backup/tools", "folder backup import transfer cleanup purge cloud files exclusions"),
+        new("Backup tools and settings", "backup/tools", "folder backup import transfer cleanup purge cloud files exclusions"),
         new("Storage", "files", "backed-up files explorer versions restore download pin free space"),
         new("Virtual drives", "files/drives", "storage files explorer mount eject disk letter accounts"),
         new("CloudInlet Web", "web", "website web access pairing trusted browsers storage locations password devices share sharing"),
@@ -126,7 +126,6 @@ public sealed partial class MainWindow
         {
             if (_closed || _uiSettings.AnimationsEnabled) return;
             _tabMotion.Stop();
-            _backupMotion.Stop();
             _sidebarMotion.Stop();
         });
 
@@ -213,7 +212,7 @@ public sealed partial class MainWindow
     private void ReflowPageTitleRow()
     {
         if (PageTitleRow.ActualWidth <= 0) return;
-        var backup = BackupSections.Visibility == Visibility.Visible;
+        var backup = AddBackupAction.Visibility == Visibility.Visible;
         var action = backup ? AddBackupAction : MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
         var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
         PageTitle.Measure(unconstrained);
@@ -226,13 +225,13 @@ public sealed partial class MainWindow
             actionWidth = action.DesiredSize.Width + PageTitleRow.ColumnSpacing;
         }
         var stack = width < titleWidth + actionWidth && actionWidth > 0;
-        var sections = backup ? BackupSections : FileSections;
+        var sections = FileSections;
         var hasSections = sections.Visibility == Visibility.Visible;
         if (hasSections)
         {
             // Reserve the drive action on all views so switching never shifts the tabs.
             var scale = Math.Max(1, _uiSettings.TextScaleFactor);
-            sections.Width = Math.Min(width, Math.Ceiling((backup ? 344 : 292) * scale));
+            sections.Width = Math.Min(width, Math.Ceiling(292 * scale));
             var below = width < titleWidth + sections.Width + 2 * PageTitleRow.ColumnSpacing +
                 Math.Max(130 * scale, action.DesiredSize.Width);
             Grid.SetRow(sections, below ? stack ? 2 : 1 : 0);

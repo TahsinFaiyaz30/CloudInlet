@@ -108,11 +108,8 @@ public sealed partial class MainWindow
             ReopenNavigationSearch();
             return;
         }
-        if (route is "backup" or "backup/jobs" or "backup/tools")
-        {
-            (route == "backup/jobs" ? BackupJobsTab : route == "backup/tools" ? BackupToolsTab : BackupFoldersTab).IsChecked = true;
-            route = "backup";
-        }
+        var backupRoute = route is "backup" or "backup/jobs" or "backup/tools" ? route : null;
+        if (backupRoute is not null) route = "backup";
         else if (route == "files/drives")
         {
             VirtualDrivesTab.IsChecked = true;
@@ -120,6 +117,7 @@ public sealed partial class MainWindow
         }
         else if (route == "files") BackedUpFilesTab.IsChecked = true;
         RequestNavigationRoute(route);
+        if (backupRoute is not null) RevealBackupSection(backupRoute);
         sender.Text = "";
         sender.IsSuggestionListOpen = false;
         sender.ItemsSource = null;
