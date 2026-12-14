@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Sends reviewed sync deletions to Cloud Trash using a verified copy within B2 when permanent deletion is off. CloudInlet 1.4.4 can show Trash in Explorer and list one cloud directory at a time on a read-only drive. The Trash copy and retained versions use bucket storage.",
+  "releaseNotes": "Requires CloudInlet 1.5.1 or later. Follow moves to Trash as B2 copies the file, verifies the copy and removes the original. Multipart copies show bytes confirmed by B2, including resumed parts. Permanent deletion shows how many versions B2 has removed.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

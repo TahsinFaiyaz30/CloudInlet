@@ -91,7 +91,7 @@ if (!$route.historical) {
     }
     Write-ReleaseText 'release-notes.md' @(
         $manifest.releaseNotes, '',
-        "Install from **Connectors** in a compatible CloudInlet build. SDK range [$($manifest.sdk.min), $($manifest.sdk.max)).",
+        "Install from **Cloud services** or update an existing installation in **Settings → Updates and about**. SDK range [$($manifest.sdk.min), $($manifest.sdk.max)).",
         '', "[Exact connector source](https://github.com/TahsinFaiyaz30/CloudInlet/tree/$SourceCommit/connectors/$($route.sourceFolder))"
     )
     Write-ReleaseText 'SHA256SUMS.txt' @("$(Hash $pack)  $filename", "$(Hash (Join-Path $work 'release-notes.md'))  release-notes.md")
