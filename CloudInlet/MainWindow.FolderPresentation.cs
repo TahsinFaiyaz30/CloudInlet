@@ -9,61 +9,67 @@ namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
-    private readonly Dictionary<string, TextBlock> _backupLocations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, IconSourceElement> _backupStateIcons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<BackupFolderTile> _personalTiles = [];
 
-    private readonly Dictionary<string, StackPanel> _folderCommands = new(StringComparer.OrdinalIgnoreCase);
-
-    private StackPanel CreateFolderCommands(string name, Func<string> path, Action? stopWindows, StackPanel? actions = null)
+    private void OpenBackupPath(string path)
     {
-        actions ??= new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        var style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SubtleButtonStyle"];
-        var open = new Button { Content = new FontIcon { Glyph = "\uE838", FontSize = 16 }, Style = style, MinHeight = 34, MinWidth = 36 };
-        AutomationProperties.SetName(open, $"Open {name} in File Explorer");
-        ToolTipService.SetToolTip(open, "Open folder");
-        open.Click += (_, _) =>
+        if (_viewModel.Preview is not null) return;
+        try
         {
-            if (_viewModel.Preview is not null || !System.IO.Path.IsPathFullyQualified(path())) return;
-            try
+            if (!System.IO.Path.IsPathFullyQualified(path) || !System.IO.Directory.Exists(path))
+                throw new System.IO.DirectoryNotFoundException("This folder is unavailable.");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
+    private async void ShowBackupDetails(BackupFolderTile tile, string? customPrefix)
+    {
+        try
+        {
+            var settings = BackupSettings;
+            var path = tile.Location;
+            var mapped = settings.Backups.FirstOrDefault(b => b.Name.Equals(tile.Title.Text, StringComparison.OrdinalIgnoreCase));
+            var relative = mapped is null ? tile.Title.Text :
+                System.IO.Path.GetRelativePath(settings.RootPath, mapped.DestinationPath).Replace('\\', '/');
+            var prefix = customPrefix ?? (settings.Prefix.TrimEnd('/') + "/" + relative);
+            var target = settings.BucketName + "/" + prefix.Trim('/');
+            var details = new StackPanel { Spacing = 8 };
+            void Location(string heading, string value)
             {
-                var folder = path();
-                if (!System.IO.Directory.Exists(folder)) throw new System.IO.DirectoryNotFoundException("This folder is unavailable.");
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+                details.Children.Add(CreateFolderTitle(heading));
+                details.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                    Margin = new Thickness(0, 0, 0, 6) });
             }
-            catch (Exception error) { ShowError(error); }
-        };
-        actions.Children.Add(open);
-        var stop = new MenuFlyoutItem { Text = "Stop backup…", Tag = name, Icon = new FontIcon { Glyph = "\uE711" } };
-        if (stopWindows is null) stop.Click += RemoveCustomBackup_Click;
-        else stop.Click += (_, _) => stopWindows();
-        var menu = new MenuFlyout();
-        FluentIconMotion.Attach(menu);
-        menu.Items.Add(stop);
-        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu,
-            Style = style, MinHeight = 34, MinWidth = 36 };
-        AutomationProperties.SetName(more, $"More options for {name}");
-        ToolTipService.SetToolTip(more, "More options");
-        actions.Children.Add(more);
-        return actions;
+            Location("On this PC", path);
+            Location(customPrefix is null && mapped is null ? "Proposed cloud folder" : "Cloud folder", target);
+            var explanation = tile.HasWarning ? AutomationProperties.GetHelpText(tile.Toggle).Replace(path + Environment.NewLine, "") :
+                tile.Spinner.IsActive ? tile.Status.Text :
+                customPrefix is null && !tile.Toggle.IsOn ? "You can review the new Windows save location before you start backup." :
+                "Changes and deletions sync both ways. You can review retained versions in Storage.";
+            details.Children.Add(SourceImportDialog.Text(explanation, true));
+            var dialog = new ContentDialog
+            {
+                Title = tile.Title.Text, Content = SourceImportDialog.ScrollContent(details, preferredWidth: 360),
+                PrimaryButtonText = "Open folder", CloseButtonText = "Close",
+                IsPrimaryButtonEnabled = _viewModel.Preview is null && System.IO.Path.IsPathFullyQualified(path)
+            };
+            if (await ShowModalAsync(dialog) == ContentDialogResult.Primary) OpenBackupPath(path);
+        }
+        catch (Exception error) { if (!_closed) ShowError(error); }
     }
 
-    private static void SetFolderStopEnabled(StackPanel commands, bool enabled)
-    {
-        var more = (Button)commands.Children[^1];
-        more.IsEnabled = enabled;
-        ((MenuFlyout)more.Flyout).Items[0].IsEnabled = enabled;
-    }
-
-    private void BackupOptions_Expanding(Expander sender, ExpanderExpandingEventArgs args)
-    {
-        // Defer discovery until the expander has committed its open state.
-        DispatcherQueue.TryEnqueue(() => { if (!_closed) RefreshCloudImportSources(); });
-    }
+    private void BackupOptions_Opened(object sender, object args) => RefreshCloudImportSources();
 
     private void RevealBackupSection(string route) => DispatcherQueue.TryEnqueue(() =>
     {
         if (_closed || _currentPage != "backup") return;
-        if (route == "backup/tools") BackupOptions.IsExpanded = true;
+        if (route == "backup/tools")
+        {
+            MoreBackupTools.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            BackupOptions.ShowAt(MoreBackupTools);
+            return;
+        }
         if (route == "backup/jobs" && BackupJobsView.Visibility != Visibility.Visible)
         {
             if (AddBackupAction.IsEnabled) AddFolderFlyout.ShowAt(AddBackupAction);
@@ -71,9 +77,8 @@ public sealed partial class MainWindow
         }
         FrameworkElement? section = route switch
         {
-            "backup/tools" => BackupOptions,
             "backup/jobs" => BackupJobsView,
-            "backup/windows" => BackupSummary,
+            "backup/windows" => FolderInventory,
             _ => null
         };
         if (section is null) BackupPage.ChangeView(null, 0, null, true);
@@ -91,28 +96,25 @@ public sealed partial class MainWindow
     private void PresentFolderInventory()
     {
         var settings = BackupSettings;
-        var manage = MoreWindowsFolders.IsChecked == true;
+        var expanded = MoreWindowsFolders.IsChecked == true;
         var empty = settings.Backups.Count == 0 && settings.CustomBackups.Count == 0;
-        FolderListTitle.Text = manage || empty ? "Windows folders" : "Folders on this PC";
-        MoreFoldersText.Text = manage ? "Done" : empty ? "Show all folders" : "Manage Windows folders";
-        MoreFoldersChevron.Glyph = manage ? "\uE73E" : empty ? "\uE70D" : "\uE713";
-        AutomationProperties.SetName(MoreWindowsFolders, manage ? "Done managing Windows folders" : "Manage Windows folders");
-        ManageWindowsHint.Visibility = manage || empty ? Visibility.Visible : Visibility.Collapsed;
-        PersonalFoldersHeading.Visibility = manage ? Visibility.Visible : Visibility.Collapsed;
-        MoreBackupRows.Visibility = manage ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var (name, toggle) in _backupSwitches)
-        {
-            // Keep saved mappings and work in progress visible, even after a location changed.
-            var assigned = settings.Backups.Any(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            var showSwitch = manage || !assigned;
-            var visible = manage || assigned || (empty && CommonBackups.Contains(name)) ||
-                _backupJobs.ContainsKey(name) || _backupResultWarnings.ContainsKey(name);
-            _backupCards[name].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            toggle.Visibility = showSwitch ? Visibility.Visible : Visibility.Collapsed;
-            var commands = _folderCommands[name];
-            commands.Visibility = showSwitch ? Visibility.Collapsed : Visibility.Visible;
-            SetFolderStopEnabled(commands, toggle.IsOn && toggle.IsEnabled);
-        }
+        // Keep configured and changing folders visible, including uncommon Windows locations.
+        var shown = new HashSet<string>(CommonBackups, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in _backupCards.Keys)
+            if (_backupJobs.ContainsKey(name) || _backupResultWarnings.ContainsKey(name) ||
+                settings.Backups.Any(b => b.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) shown.Add(name);
+        foreach (var name in new[] { "Music", "Videos" })
+            if (shown.Count < 6 && _backupCards.ContainsKey(name)) shown.Add(name);
+        MoreFoldersText.Text = expanded ? "Show fewer" : $"Show all {_backupCards.Count}";
+        MoreFoldersChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
+        MoreWindowsFolders.Visibility = shown.Count < _backupCards.Count || expanded ? Visibility.Visible : Visibility.Collapsed;
+        var help = expanded ? "Show fewer Windows folders" : "Show all Windows folders";
+        ToolTipService.SetToolTip(MoreWindowsFolders, help);
+        AutomationProperties.SetName(MoreWindowsFolders, help);
+        ManageWindowsHint.Visibility = expanded || empty ? Visibility.Visible : Visibility.Collapsed;
+        PersonalFolders.Visibility = settings.CustomBackups.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var (name, tile) in _backupCards)
+            tile.Visibility = expanded || shown.Contains(name) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateBackupSummary()
@@ -126,12 +128,8 @@ public sealed partial class MainWindow
         PresentFolderInventory();
         var count = _backupSwitches.Values.Count(toggle => toggle.IsOn) + settings.CustomBackups.Count;
         var moved = settings.Backups.Count(folder => _backupSwitches.TryGetValue(folder.Name, out var toggle) && !toggle.IsOn);
-        var kind = moved > 0 ? "warning" : "folder";
-        if (!Equals(BackupSummaryIcon.Tag, kind))
-        {
-            BackupSummaryIcon.Tag = kind;
-            BackupSummaryIcon.IconSource = FluentIcons.Source(kind, 32);
-        }
+        BackupSummaryTitle.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[
+            moved > 0 ? "CloudInletAttentionTextStyle" : "CloudInletBodySecondaryTextStyle"];
         BackupSummaryTitle.Text = (moved, count) switch
         {
             (1, _) => "Review 1 Windows folder location",
@@ -175,10 +173,10 @@ public sealed partial class MainWindow
 
     private void MoreWindowsFolders_Toggled(object sender, RoutedEventArgs args)
     {
-        if (MoreBackupRows is null || _backupCards.Count == 0) return;
+        if (BackupRows is null || _backupCards.Count == 0) return;
         PresentFolderInventory();
-        if (MoreWindowsFolders.IsChecked == true) FluentIconMotion.PlayEntrance(RootGrid, WindowsFolderList);
-        UpdateResponsiveLayout();
+        UpdateFolderCardLayouts();
+        FluentIconMotion.PlayEntrance(RootGrid, BackupRows);
     }
 
     private static TextBlock CreateFolderTitle(string name) => new()
@@ -221,28 +219,33 @@ public sealed partial class MainWindow
         if (!double.IsFinite(width) || width <= 0) return;
         var scale = Math.Max(1, _uiSettings.TextScaleFactor);
 
-        var multiple = BackupAccountPicker.Visibility == Visibility.Visible;
-        var wrapPicker = width < (multiple ? 720 : 420) * scale;
-        OpenBackupLabel.Visibility = !multiple || width >= 800 * scale ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetRow(BackupAccountActions, wrapPicker ? 1 : 0);
-        Grid.SetColumn(BackupAccountActions, wrapPicker ? 0 : 2);
-        Grid.SetColumnSpan(BackupAccountActions, wrapPicker ? 3 : 1);
-        BackupAccountActions.Margin = new Thickness(0, wrapPicker ? 10 : 0, 0, 0);
-        BackupAccountActions.HorizontalAlignment = wrapPicker ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        foreach (var (name, card) in _backupCards)
+        var stackAside = width < 575 * scale;
+        var aside = stackAside ? 0 : Math.Min(width * .36, 272 * scale);
+        BackupWorkspace.ColumnSpacing = stackAside ? 0 : 24;
+        BackupWorkspace.RowSpacing = stackAside ? 16 : 0;
+        BackupAsideColumn.Width = new GridLength(aside);
+        Grid.SetColumn(BackupAside, stackAside ? 0 : 1);
+        Grid.SetRow(BackupAside, stackAside ? 1 : 0);
+
+        var available = width - aside - BackupWorkspace.ColumnSpacing;
+        var columns = Math.Clamp((int)((available + 12) / (164 * scale + 12)), 1, 4);
+        // Hidden Windows folders must leave no holes between the active tiles.
+        var cardIndex = 0;
+        foreach (var tile in BackupRows.Children.OfType<BackupFolderTile>())
         {
-            card.ContentAlignment = width < 450 * scale ? CardContentAlignment.Vertical : CardContentAlignment.Right;
-            _backupPaths[name].MaxWidth = Math.Max(112, Math.Min(310 * scale, width * 0.35));
+            if (tile.Visibility != Visibility.Visible) continue;
+            Grid.SetColumn(tile, cardIndex % columns);
+            Grid.SetRow(tile, cardIndex / columns);
+            cardIndex++;
         }
-        foreach (var card in CustomBackupRows.Children.OfType<SettingsCard>())
-        {
-            card.ContentAlignment = width < 430 * scale
-                ? CardContentAlignment.Vertical : CardContentAlignment.Right;
-        }
+        while (BackupRows.ColumnDefinitions.Count < columns) BackupRows.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        while (BackupRows.ColumnDefinitions.Count > columns) BackupRows.ColumnDefinitions.RemoveAt(BackupRows.ColumnDefinitions.Count - 1);
+        var rows = (cardIndex + columns - 1) / columns;
+        while (BackupRows.RowDefinitions.Count < rows) BackupRows.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        while (BackupRows.RowDefinitions.Count > rows) BackupRows.RowDefinitions.RemoveAt(BackupRows.RowDefinitions.Count - 1);
+        ArrangeTiles(PersonalTiles, columns);
+        ArrangeTiles(ScheduledBackups, available >= 540 * scale ? 2 : 1);
         foreach (var card in ScheduledBackups.Children.OfType<SettingsCard>())
-        {
-            card.ContentAlignment = width < 570 * scale ? CardContentAlignment.Vertical : CardContentAlignment.Right;
-            if (card.Content is StackPanel actions) actions.Orientation = width < 380 * scale ? Orientation.Vertical : Orientation.Horizontal;
-        }
+            card.ContentAlignment = CardContentAlignment.Vertical;
     }
 }

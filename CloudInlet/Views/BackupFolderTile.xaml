@@ -1,0 +1,57 @@
+<UserControl
+    x:Class="CloudInlet.Views.BackupFolderTile"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+    <Grid>
+        <Button x:Name="Surface" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top" CornerRadius="10"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Padding="15,12,15,14"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Click="Surface_Click">
+            <Grid RowSpacing="3">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ContentPresenter x:Name="Artwork" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                  Width="48" Height="48" Margin="0,0,0,6" />
+                <TextBlock x:Name="FolderTitle" Grid.Row="1" TextTrimming="CharacterEllipsis"
+                           Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <TextBlock x:Name="FolderLocation" Grid.Row="2" TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                <Grid Grid.Row="2" ColumnSpacing="6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <IconSourceElement x:Name="Caution" Width="16" Height="16" VerticalAlignment="Top"
+                                       Visibility="Collapsed" Style="{StaticResource CloudInletStatusCautionIconStyle}">
+                        <IconSourceElement.IconSource><FontIconSource Glyph="&#xE7BA;" FontSize="14" /></IconSourceElement.IconSource>
+                    </IconSourceElement>
+                    <TextBlock x:Name="State" Grid.Column="1" TextWrapping="Wrap" Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Polite" Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                </Grid>
+            </Grid>
+        </Button>
+        <Button x:Name="More" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0"
+                Width="36" Height="34" Padding="0" ToolTipService.ToolTip="More options" Style="{StaticResource SubtleButtonStyle}">
+            <FontIcon Glyph="&#xE712;" FontSize="16" />
+            <Button.Flyout>
+                <MenuFlyout>
+                    <MenuFlyoutItem x:Name="Open" Text="Open folder">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;" /></MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem x:Name="Details" Text="Folder details">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE946;" /></MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem x:Name="Stop" Text="Stop backup…">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE711;" /></MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                </MenuFlyout>
+            </Button.Flyout>
+        </Button>
+        <ToggleSwitch x:Name="Switch" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,14,0"
+                      OnContent="" OffContent="" Width="44" Style="{StaticResource CloudInletToggleStyle}" Visibility="Collapsed" />
+        <ProgressRing x:Name="Busy" Width="22" Height="22" HorizontalAlignment="Right" VerticalAlignment="Top"
+                      Margin="0,17,16,0" IsActive="False" Visibility="Collapsed" />
+    </Grid>
+</UserControl>

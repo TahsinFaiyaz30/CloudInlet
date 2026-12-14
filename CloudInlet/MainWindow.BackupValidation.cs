@@ -43,17 +43,45 @@ public sealed partial class MainWindow
             BackupPage.ChangeView(null, 0, null, true);
             await Capture("folders");
             if (BackupSummary.Visibility != Visibility.Visible || !BackupSummaryTitle.Text.Contains("3 folders") ||
-                BackupRows.Children.Count != 5 || MoreBackupRows.Children.Count == 0 || CustomBackupRows.Children.Count != 1 ||
-                !_backupSwitches["Desktop"].IsOn || _backupLocations["Desktop"].ActualWidth < 60)
+                BackupRows.Children.OfType<BackupFolderTile>().Count(t => t.Visibility == Visibility.Visible) != 6 || _personalTiles.Count != 1 ||
+                !_backupSwitches["Desktop"].IsOn || string.IsNullOrEmpty(_backupCards["Desktop"].Location))
                 throw new InvalidOperationException("Enabled folders, their paths and the account summary must stay visible.");
-            if (_backupCards["Documents"].Visibility != Visibility.Collapsed || _folderCommands["Desktop"].Visibility != Visibility.Visible ||
-                _backupCards["Saved Games"].Visibility != Visibility.Visible || _backupSwitches["Desktop"].Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("Only configured folders should appear with open and stop commands.");
+            if (_backupCards["Documents"].Visibility != Visibility.Visible || _backupCards["Desktop"].ShowsCommands ||
+                _backupCards["Saved Games"].Visibility != Visibility.Visible || _backupSwitches["Desktop"].Visibility != Visibility.Visible ||
+                !_personalTiles.Single().ShowsCommands || _personalTiles.Single().Visibility != Visibility.Visible)
+                throw new InvalidOperationException("Keep nearby switches for Windows folders and a menu for personal folders.");
+            void CheckTiles()
+            {
+                var cards = BackupRows.Children.OfType<BackupFolderTile>().Where(t => t.Visibility == Visibility.Visible).ToArray();
+                if (BackupRows.ColumnDefinitions.Count < 2 || Grid.GetColumn(BackupAside) != 1 || BackupSummary.ActualWidth < 190 ||
+                    cards.Any(tile => tile.ActualWidth < 150 || tile.ActualWidth >= BackupRows.ActualWidth || tile.Title.ActualHeight < 12))
+                    throw new InvalidOperationException("The folder library and destination must both fit, with at least two columns of folders.");
+                var cells = cards.Select(tile => (Grid.GetColumn(tile), Grid.GetRow(tile))).ToArray();
+                if (cells.Distinct().Count() != cards.Length || cells.Select((cell, i) => cell.Item2 * BackupRows.ColumnDefinitions.Count + cell.Item1 == i).Contains(false))
+                    throw new InvalidOperationException("Folder tiles must fill the grid without overlaps or empty spaces.");
+            }
+            CheckTiles();
             var title = PageTitle.TransformToVisual(RootGrid).TransformBounds(new(0, 0, PageTitle.ActualWidth, PageTitle.ActualHeight));
             var add = AddBackupAction.TransformToVisual(RootGrid).TransformBounds(new(0, 0, AddBackupAction.ActualWidth, AddBackupAction.ActualHeight));
             if (title.Right > add.Left && title.Top < add.Bottom && title.Bottom > add.Top || add.Right > RootGrid.ActualWidth + 1)
                 throw new InvalidOperationException($"The title and Add folder must fit at {width}px.");
             if (width == 1360) continue;
+            foreach (var tile in new[] { _backupCards["Desktop"], _backupCards["Documents"], _personalTiles.Single() })
+            {
+                tile.ShowDetails!();
+                try
+                {
+                    await Task.Delay(400);
+                    if (_activeDialog is not { IsLoaded: true } dialog || dialog.Title as string != tile.Title.Text ||
+                        FindDescendant<TextBlock>(dialog, text => text.Text == tile.Location) is null ||
+                        FindDescendant<TextBlock>(dialog, text => text.Text.StartsWith(preview.Settings.BucketName + "/")) is null)
+                        throw new InvalidOperationException("Folder details must show the selected PC and cloud paths.");
+                    if (tile == _backupCards["Desktop"])
+                        await UiSmokeCapture.SaveAsync(dialog, Path.Combine(output, $"backup-details-{width}-{theme}.png"));
+                }
+                finally { _activeDialog?.Hide(); }
+                await Task.Delay(250);
+            }
             if (width == 760)
             {
                 _bindingAccounts = true;
@@ -73,8 +101,8 @@ public sealed partial class MainWindow
                 } });
                 await Capture("warning");
                 if (_backupSwitches["Desktop"].IsEnabled || _backupSwitches["Desktop"].IsOn ||
-                    _backupStateIcons["Desktop"].Visibility != Visibility.Visible ||
-                    BackupAccountPicker.SelectedIndex != 0 || _backupLocations["Desktop"].ActualWidth < 60 || BackupSummaryTarget.ActualWidth < 60)
+                    !_backupCards["Desktop"].HasWarning ||
+                    BackupAccountPicker.SelectedIndex != 0 || string.IsNullOrEmpty(_backupCards["Desktop"].Location) || BackupSummaryTarget.ActualWidth < 60)
                     throw new InvalidOperationException("A moved Windows folder needs a visible warning and a protected switch.");
                 BackupAccountPicker.Visibility = Visibility.Collapsed;
                 BackupAccountPicker.ItemsSource = null;
@@ -83,8 +111,9 @@ public sealed partial class MainWindow
 
             ChooseWindowsFolders_Click(AddBackupAction, new RoutedEventArgs());
             await Capture("expanded");
-            if (MoreBackupRows.Visibility != Visibility.Visible || _backupCards.Values.Any(card => card.Visibility != Visibility.Visible) ||
-                _backupSwitches.Values.Any(toggle => toggle.Visibility != Visibility.Visible) || _folderCommands["Desktop"].Visibility != Visibility.Collapsed)
+            CheckTiles();
+            if (_backupCards.Count != CloudInlet.Windows.KnownFolderBackup.FolderIds.Count || _backupCards.Values.Any(card => card.Visibility != Visibility.Visible) ||
+                _backupSwitches.Values.Any(toggle => toggle.Visibility != Visibility.Visible) || _backupCards["Desktop"].ShowsCommands)
                 throw new InvalidOperationException("Management must show every Windows folder switch without duplicate commands.");
             MoreWindowsFolders.IsChecked = false;
             AddFolderFlyout.ShowAt(AddBackupAction);
@@ -117,10 +146,10 @@ public sealed partial class MainWindow
             Refresh();
             RevealBackupSection("backup/tools");
             await Capture("tools");
-            if (!BackupOptions.IsExpanded || CloudImportRows.Children.Count != 2 || BackupSummary.Visibility != Visibility.Visible ||
+            if (!BackupOptions.IsOpen || CloudImportRows.Children.Count != 2 || BackupSummary.Visibility != Visibility.Visible ||
                 BackupJobsView.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Expanding tools must populate the local import choices and preserve the destination.");
-            BackupOptions.IsExpanded = false;
+            BackupOptions.Hide();
             if (CustomBackupSourceBox.Text.Length == 0 || PersonalBackupForm.Visibility != Visibility.Visible)
                 throw new InvalidOperationException("Opening tools lost a folder draft.");
             CancelPersonalBackup_Click(AddBackupAction, new RoutedEventArgs());
@@ -128,7 +157,7 @@ public sealed partial class MainWindow
         ShowSample(preview with { Settings = preview.Settings with { Backups = [], CustomBackups = [] } });
         await Task.Delay(440);
         if (ManageWindowsHint.Visibility != Visibility.Visible || _backupCards["Documents"].Visibility != Visibility.Visible ||
-            _backupSwitches["Documents"].Visibility != Visibility.Visible || CustomBackupSection.Visibility != Visibility.Collapsed)
+            _backupSwitches["Documents"].Visibility != Visibility.Visible || _personalTiles.Count != 0)
             throw new InvalidOperationException("The first folder should be selectable directly from the page.");
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"backup-empty-{theme}.png"));
         ShowSample(ClientPreview.ForState(ClientState.NotConnected));
