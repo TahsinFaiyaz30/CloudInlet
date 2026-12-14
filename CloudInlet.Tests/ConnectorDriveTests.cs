@@ -370,6 +370,44 @@ public sealed class ConnectorDriveTests
     }
 
     [TestMethod]
+    public void EjectRetriesOnlyTransientBusyResponsesWithoutForcing()
+    {
+        var replies = new Queue<int>([2401, 2404, 0]);
+        var waits = new List<int>();
+        DriveRuntime.DisconnectMapping(() => true, force =>
+        {
+            Assert.IsFalse(force);
+            return replies.Dequeue();
+        }, false, waits.Add);
+        Assert.AreEqual(0, replies.Count);
+        Assert.AreEqual(2, waits.Count);
+    }
+
+    [TestMethod]
+    public void EjectLeavesBusyDriveMountedAndReportsOtherErrorsImmediately()
+    {
+        var waits = new List<int>();
+        Assert.ThrowsException<IOException>(() => DriveRuntime.DisconnectMapping(() => true, force =>
+        {
+            Assert.IsFalse(force);
+            return 2401;
+        }, false, waits.Add));
+        Assert.IsTrue(waits.Sum() is > 0 and < 2000);
+        var error = Assert.ThrowsException<System.ComponentModel.Win32Exception>(() =>
+            DriveRuntime.DisconnectMapping(() => true, _ => 5, false, _ => Assert.Fail("Unexpected retry")));
+        Assert.AreEqual(5, error.NativeErrorCode);
+    }
+
+    [TestMethod]
+    public void EjectStopsWhenAnotherMappingTakesTheLetter()
+    {
+        var owned = true;
+        var attempts = 0;
+        DriveRuntime.DisconnectMapping(() => owned, _ => { attempts++; return 2404; }, false, _ => owned = false);
+        Assert.AreEqual(1, attempts);
+    }
+
+    [TestMethod]
     [Timeout(90000)]
     public async Task NativeTwoAccountsUseIndependentLettersAndEjectSeparately()
     {

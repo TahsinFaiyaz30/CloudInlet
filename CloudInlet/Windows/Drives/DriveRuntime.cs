@@ -223,13 +223,24 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
         return status == 0 && remote.ToString().TrimEnd('\\').Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void Disconnect(string device, string expected, bool force)
+    private static void Disconnect(string device, string expected, bool force) =>
+        DisconnectMapping(() => IsOwnMapping(device, expected),
+            forceClose => WNetCancelConnection2W(device, 0, forceClose), force, Thread.Sleep);
+
+    internal static void DisconnectMapping(Func<bool> ownsMapping, Func<bool, int> cancel, bool force, Action<int> wait)
     {
-        if (!IsOwnMapping(device, expected)) return;
-        var result = WNetCancelConnection2W(device, 0, force);
-        if (!force && result is 2401 or 2404)
-            throw new IOException("Close the files open on this drive, then eject it again.");
-        if (result != 0 && result != 2250) throw new Win32Exception(result);
+        // Windows can briefly report a busy WebDAV drive after the last handle closes.
+        // Recheck the letter after each wait. Never escalate a normal eject to a forced one.
+        ReadOnlySpan<int> delays = [80, 200, 450, 750];
+        for (var attempt = 0; ownsMapping(); attempt++)
+        {
+            var result = cancel(force);
+            if (result is 0 or 2250) return;
+            if (force || result is not (2401 or 2404)) throw new Win32Exception(result);
+            if (attempt == delays.Length)
+                throw new IOException("Close the files open on this drive, then eject it again.");
+            wait(delays[attempt]);
+        }
     }
 
     internal async Task EjectAsync()
