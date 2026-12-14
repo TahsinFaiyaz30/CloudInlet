@@ -460,14 +460,17 @@ public sealed partial class B2CloudStore : ICloudStore
         using var _ = await ApiAsync("b2_hide_file", new { bucketId, fileName = key }, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
+    public Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
+        DeleteReviewedAsync(bucketId, expected, false, null, token);
+
+    public Task DeleteReviewedAsync(string bucketId, CloudObject expected, bool permanently,
+        IProgress<CloudDeletionProgress>? progress, CancellationToken token)
     {
-        if (_syncTrash is { } sync)
-        {
-            await MoveToTrashAsync(sync, bucketId, expected, token).ConfigureAwait(false);
-            return;
-        }
-        await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
+        progress?.Report(new(CloudDeletionStage.Checking));
+        if (permanently) return DeleteHistoryCoreAsync(bucketId, expected, progress, token);
+        if (_syncTrash is { } sync) return MoveToTrashAsync(sync, bucketId, expected, progress, token);
+        progress?.Report(new(CloudDeletionStage.RemovingOriginal));
+        return HideCurrentAsync(bucketId, expected, token);
     }
 
     private async Task HideCurrentAsync(string bucketId, CloudObject expected, CancellationToken token, bool verifyPrevious = false)

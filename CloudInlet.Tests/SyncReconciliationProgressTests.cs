@@ -166,6 +166,55 @@ public sealed class SyncReconciliationProgressTests
         Assert.IsTrue(h.Placeholders.FileStateReads - reads < 10, "Unchanged siblings must stay untouched after a directory timestamp notification.");
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DeletingOneLeafAndReplayingNotificationsSkipsTheTreeComparison(bool onlineOnly)
+    {
+        var feed = new TestFeed();
+        await using var h = new Harness(feed);
+        await File.WriteAllTextAsync(h.Path("remove.txt"), "removed");
+        if (onlineOnly)
+        {
+            h.Placeholders.OnlineOnly = h.Path("remove.txt");
+            var remote = h.Cloud.Seed("remove.txt", "removed", File.GetLastWriteTimeUtc(h.Path("remove.txt")));
+            h.Manifest.Put(new("remove.txt", remote, remote.Size, remote.ModifiedUtc));
+        }
+        await File.WriteAllTextAsync(h.Path("keep.txt"), "kept");
+        h.Engine.Start();
+        await UntilAsync(() => feed.Cursors.Contains("first") && h.Snapshot.State == ClientState.UpToDate);
+        await h.Engine.WaitForCurrentCycleAsync(default);
+        var before = h.Statuses.Count;
+        var rootLists = h.Listings;
+        File.Delete(h.Path("remove.txt"));
+        await UntilAsync(() => h.Snapshot.State == ClientState.UpToDate && h.Snapshot.FileCount == 1);
+        h.Placeholders.Journal.Enqueue("remove.txt");
+        feed.Changes.Writer.TryWrite(new("echo", ["CloudInlet/remove.txt"], false));
+        await UntilAsync(() => feed.Cursors.Contains("echo"));
+        var statuses = h.Statuses.Skip(before).ToList();
+        Assert.IsTrue(statuses.Any(s => s.Deletion is not null && s.Message.Contains("remove.txt")));
+        Assert.IsFalse(statuses.Any(s => s.Message.StartsWith("Checking local files") ||
+            s.Message.StartsWith("Comparing local") || s.Message == "Checking cloud storage"));
+        Assert.AreEqual(1, h.Events.Count(e => e.Kind == ActivityKind.Delete));
+        Assert.AreEqual(rootLists, h.Listings);
+        Assert.IsNull(h.Snapshot.Deletion);
+        Assert.AreEqual(4L, h.Snapshot.LocalBytes);
+        Assert.AreEqual(4L, h.Snapshot.CloudBytes);
+        Assert.AreEqual("kept", await File.ReadAllTextAsync(h.Path("keep.txt")));
+        if (onlineOnly)
+        {
+            // A later restore from Web must win over the previous deletion echo.
+            var restored = h.Cloud.Seed("remove.txt", "removed");
+            feed.Changes.Writer.TryWrite(new("restore", [restored.Key], false));
+            await UntilAsync(() => feed.Cursors.Contains("restore") && h.Snapshot.State == ClientState.UpToDate);
+            Assert.AreEqual(restored.FileId, h.Manifest.ReadAll("remove.txt")["remove.txt"].Remote.FileId);
+            Assert.IsTrue(File.Exists(h.Path("remove.txt")));
+            Assert.AreEqual(4L, h.Snapshot.LocalBytes);
+            Assert.AreEqual(11L, h.Snapshot.CloudBytes);
+            Assert.AreEqual(1, h.Events.Count(e => e.Kind == ActivityKind.Delete));
+        }
+    }
+
     [TestMethod]
     public async Task RenamingAFolderChecksTheTwoBranchesWithoutListingTheCloudRoot()
     {
@@ -543,21 +592,28 @@ public sealed class SyncReconciliationProgressTests
             Marked.TrySetResult();
             return Task.CompletedTask;
         }
+        public string? OnlineOnly;
         public bool RejectSeparateDirtyProbe;
         public int FileStateReads;
         public PlaceholderFileState GetFileState(string path)
         {
             if (path == Denied) throw new UnauthorizedAccessException("Test read denial");
             FileStateReads++;
-            return new(false, true, false);
+            return new(IsPlaceholder(path), IsHydrated(path), false);
         }
-        public bool IsPlaceholder(string path) => false;
-        public bool IsHydrated(string path) => true;
+        public bool IsPlaceholder(string path) => path == OnlineOnly;
+        public bool IsHydrated(string path) => path != OnlineOnly;
         public bool HasLocalChanges(string path) => RejectSeparateDirtyProbe
             ? throw new InvalidOperationException("Separate native state probes were used instead of the batched inspection.") : false;
         public Task MarkInSyncAsync(string path, CloudObject file, CancellationToken ct = default) => Task.CompletedTask;
         public Task SetPinAsync(string path, PinMode mode, CancellationToken ct = default) => Task.CompletedTask;
-        public Task CreateOrUpdateAsync(string path, CloudObject file, bool inSync, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task CreateOrUpdateAsync(string path, CloudObject file, bool inSync, CancellationToken ct = default)
+        {
+            if (path != OnlineOnly) throw new NotSupportedException();
+            using (var placeholder = File.Create(path)) placeholder.SetLength(file.Size);
+            File.SetLastWriteTimeUtc(path, file.ModifiedUtc.UtcDateTime);
+            return Task.CompletedTask;
+        }
         public Task FreeSpaceAsync(string path, CancellationToken ct = default) => Task.CompletedTask;
         public Task ConnectAsync(string root, string identity, HydrationHandler hydrate, CancellationToken ct = default) => Task.CompletedTask;
         public Task DisconnectAsync() => Task.CompletedTask;

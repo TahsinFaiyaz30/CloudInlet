@@ -79,7 +79,7 @@ public sealed partial class B2CloudStore
     }
 
     private async Task MoveToTrashAsync((string Bucket, string Prefix, string Trash) sync,
-        string bucketId, CloudObject expected, CancellationToken token)
+        string bucketId, CloudObject expected, IProgress<CloudDeletionProgress>? progress, CancellationToken token)
     {
         if (bucketId != sync.Bucket || !expected.Key.StartsWith(sync.Prefix, StringComparison.Ordinal) ||
             expected.Key.Split('/').Contains(".cloudinlet", StringComparer.OrdinalIgnoreCase) ||
@@ -98,10 +98,12 @@ public sealed partial class B2CloudStore
         await _uploads.EnterAsync(token).ConfigureAwait(false);
         try
         {
-            copy = await CopyToCoreAsync(bucketId, key, current, operation, token, encoded).ConfigureAwait(false);
+            progress?.Report(new(CloudDeletionStage.CopyingToTrash, TotalBytes: current.Size));
+            copy = await CopyToCoreAsync(bucketId, key, current, operation, token, encoded, progress).ConfigureAwait(false);
         }
         finally { _uploads.Exit(); }
 
+        progress?.Report(new(CloudDeletionStage.VerifyingTrash, current.Size, current.Size));
         // Confirm the visible receipt, including its recovery path, before
         // removing anything. CopyToCore also verifies the immutable source,
         // resumes B2 copy_part uploads and reconciles lost acknowledgments.
@@ -122,6 +124,7 @@ public sealed partial class B2CloudStore
         if (chain.GetArrayLength() == 0 || RequiredString(chain[0], "fileName") != expected.Key ||
             RequiredString(chain[0], "fileId") != expected.FileId || RequiredString(chain[0], "action") != "upload")
             throw new IOException("A newer version arrived during the move. The Trash copy was kept.");
+        progress?.Report(new(CloudDeletionStage.RemovingOriginal, current.Size, current.Size));
         // Deleting a B2 head can expose an older upload. Preserve the entire
         // prior history under a hide marker in that case, or for a write-only
         // backup grant that cannot remove individual versions.

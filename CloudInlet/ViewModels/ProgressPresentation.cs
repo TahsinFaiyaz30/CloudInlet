@@ -10,6 +10,24 @@ public static class ProgressPresentation
 {
     public static ProgressDisplay ForSnapshot(SyncSnapshot snapshot)
     {
+        if (snapshot.State == ClientState.Syncing && snapshot.Deletion is { } deletion)
+        {
+            if (deletion.Stage == CloudDeletionStage.DeletingVersions && deletion.TotalVersions is > 0)
+            {
+                var count = Math.Clamp(deletion.VersionsDeleted, 0, deletion.TotalVersions.Value);
+                return new(100d * count / deletion.TotalVersions.Value, false,
+                    $"{count:N0} of {deletion.TotalVersions:N0} cloud versions deleted");
+            }
+            if (deletion.Stage == CloudDeletionStage.CopyingToTrash && deletion.TotalBytes is > 0)
+                return deletion.BytesCopied > 0 ? ForBytes(deletion.BytesCopied, deletion.TotalBytes.Value)
+                    : new(0, true, $"{FormatSize(deletion.TotalBytes.Value)} · Copying in cloud storage");
+            return new(0, true, deletion.Stage switch
+            {
+                CloudDeletionStage.VerifyingTrash => "Checking the recovery copy",
+                CloudDeletionStage.RemovingOriginal => "Waiting for storage to confirm removal",
+                _ => "Waiting for cloud storage"
+            });
+        }
         if (snapshot.TransferTotalKnown && snapshot.TransferredBytes == 0 && snapshot.TransferTotalBytes == 0 &&
             snapshot.Pending == 0 && snapshot.ActiveTransfers == 0 && snapshot.QueuedTransfers == 0 && snapshot.Transfers.Count == 0)
             return new(0, true, "");

@@ -169,7 +169,16 @@ public sealed partial class ClientController
                     throw new IOException("The connector selected a different storage location.");
             }
             var drive = new ConnectorDrive(endpoint, writable ? provider.Capabilities : DriveCapabilities,
-                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location));
+                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location))
+            {
+                DeletionChanged = (id, snapshot) =>
+                {
+                    var key = "drive:" + id.ToString("N");
+                    if (snapshot is null) _cloudTransferSnapshots.TryRemove(key, out _);
+                    else _cloudTransferSnapshots[key] = snapshot with { Message = $"{letter}: {snapshot.Message}" };
+                    PublishAggregate();
+                }
+            };
             host = await Task.Run(() => DriveRuntime.MountAsync(letter, drive, token), token);
             token.ThrowIfCancellationRequested();
             plan = plan with { Mapping = host.Mapping };

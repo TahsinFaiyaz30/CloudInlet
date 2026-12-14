@@ -25,6 +25,7 @@ public sealed record SyncSnapshot(ClientState State, string Message, int Pending
     int FileCount = 0, long CloudBytes = 0, long LocalBytes = 0,
     long TransferredBytes = 0, long TransferTotalBytes = 0, DateTimeOffset? LastSync = null)
 {
+    public CloudDeletionProgress? Deletion { get; init; }
     public IReadOnlyList<TransferSnapshot> Transfers { get; init; } = [];
     /// <summary>False while any participating transfer is still discovering its full inventory.</summary>
     public bool TransferTotalKnown { get; init; } = true;

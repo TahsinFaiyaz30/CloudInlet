@@ -1,12 +1,15 @@
 using System.Security.Cryptography;
 using CloudInlet.Connectors;
 using CloudInlet.Core;
+using CloudInlet.Core.Sync;
 using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.Windows.Drives;
 
 internal sealed partial class ConnectorDrive
 {
+    internal Action<Guid, SyncSnapshot?>? DeletionChanged { get; init; }
+
     internal const ConnectorCapabilities WriteCapabilities = ConnectorCapabilities.Write | ConnectorCapabilities.Verify;
     internal bool Writable => capabilities.HasFlag(WriteCapabilities);
     internal bool CanDelete => Writable && capabilities.HasFlag(ConnectorCapabilities.DeleteExactVersion);
@@ -140,8 +143,17 @@ internal sealed partial class ConnectorDrive
                 if (current is null || current.Key != key || current.FileId != entry.Id || current.Size != entry.Size)
                     throw new TransferSourceChangedException("Cloud storage changed. Refresh the drive and try again.");
                 if (moved) await source.DeleteSourceAsync(entry, ct).ConfigureAwait(false);
-                else if (permanent) await objects.Store.DeleteHistoryReviewedAsync(objects.Container, current, ct).ConfigureAwait(false);
-                else await objects.Store.HideReviewedAsync(objects.Container, current, ct).ConfigureAwait(false);
+                else
+                {
+                    var id = Guid.NewGuid();
+                    try
+                    {
+                        await CloudDeletion.RunAsync(objects.Store, objects.Container, current, permanent,
+                            entry.RelativePath, (message, value) => DeletionChanged?.Invoke(id,
+                                new(ClientState.Syncing, message) { Deletion = value }), ct).ConfigureAwait(false);
+                    }
+                    finally { DeletionChanged?.Invoke(id, null); }
+                }
             }
             else if (!entry.IsFolder) await source.DeleteSourceAsync(entry, ct).ConfigureAwait(false);
             else if (source is not ITransferFolderCleanup cleanup ||

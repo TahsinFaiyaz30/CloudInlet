@@ -32,6 +32,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private int _folderRemovedDuringScan;
     private Task? _background;
     private bool _refreshTrash = true;
+    // The watcher and Windows journal may deliver the same removal on different cycles.
+    // Keep only recent verified leaves. A new local or remote entry always takes precedence.
+    private readonly HashSet<string> _removedLeaves = new(StringComparer.Ordinal);
     private AppSettings _settings;
     private volatile bool _paused;
     private DateTimeOffset _nextStagingCleanup;
@@ -301,6 +304,16 @@ public sealed partial class SyncEngine : IAsyncDisposable
             try
             {
                 if (requested) Interlocked.Exchange(ref _nextFolderStatusTicks, DateTime.UtcNow.Ticks);
+                if (changes is null) _removedLeaves.Clear();
+                else if (changes.Length > 0 && !retry && !approving && !_retryCycle && _removedLeaves.Count > 0)
+                {
+                    var original = changes;
+                    changes = changes.Where(p => !_removedLeaves.Contains(p) || _outstanding.Contains(p) ||
+                        _localInventory!.Files.ContainsKey(p) || _localInventory.Directories.Contains(p) ||
+                        _cloudIndex?.ContainsKey(_settings.Prefix + p) != false ||
+                        !IsAbsent(PathRules.FullPath(_settings.RootPath, p))).ToArray();
+                    if (changes.Length == 0) CommitInventory(original);
+                }
                 if (batch is null && changes is not null && _nextRemoteCheck > DateTimeOffset.UtcNow &&
                     !retry && !_retryCycle && !approving)
                 {
@@ -496,9 +509,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
         Interlocked.Exchange(ref _folderRemovedDuringScan, 0);
         var localSnapshot = await Task.Run(() => RefreshLocalInventory(settings, changes, ct), ct);
         // A rename, lock or directory replacement can race the provider event.
-        if (replacements is not null && replacements.Keys.Any(path => !localSnapshot.Files.ContainsKey(path) ||
-            localSnapshot.IsUnavailable(path) || localSnapshot.Directories.Contains(path)))
-            replacements = null;
+        if (replacements is not null)
+        {
+            var missingFiles = replacements.Keys.Where(path => !localSnapshot.Files.ContainsKey(path)).ToArray();
+            // A verified leaf removal can use the same indexed manifest lookup as a save.
+            // Preserve the complete denominator for bulk review and the hierarchy for
+            // removed folders, conflicting cloud versions and inaccessible branches.
+            if (missingFiles.Length >= 10 ||
+                replacements.Keys.Any(path => localSnapshot.IsUnavailable(path) || localSnapshot.Directories.Contains(path)) ||
+                missingFiles.Any(path => registrationRecovery.Contains("F:" + path) ||
+                    _cloudIndex![replacements[path].Remote.Key].FileId != replacements[path].Remote.FileId ||
+                    Ancestors(path).Any(parent => !Directory.Exists(PathRules.FullPath(settings.RootPath, parent)))))
+                replacements = null;
+        }
         var baseline = replacements ?? _manifest.ReadAll();
         IReadOnlyDictionary<string, SyncDirectoryEntry> directoryBaseline = replacements is null
             ? _manifest.ReadDirectories() : new Dictionary<string, SyncDirectoryEntry>();
@@ -514,7 +537,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         ReportScanIssues(localSnapshot);
         var local = replacements is null ? localSnapshot.Files :
-            replacements.Keys.ToDictionary(p => p, p => localSnapshot.Files[p], StringComparer.OrdinalIgnoreCase);
+            replacements.Keys.Where(localSnapshot.Files.ContainsKey)
+                .ToDictionary(p => p, p => localSnapshot.Files[p], StringComparer.OrdinalIgnoreCase);
         var remote = new Dictionary<string, CloudObject>(StringComparer.OrdinalIgnoreCase);
         var remoteDirectories = new Dictionary<string, CloudObject>(StringComparer.OrdinalIgnoreCase);
         var invalid = 0;
@@ -714,6 +738,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
                         await DeleteReviewedAsync(settings, cloud, ct);
                         _manifest.Remove(relative);
                         _cloudIndex?.TryRemove(last.Remote.Key, out _);
+                        if (_removedLeaves.Count >= 256) _removedLeaves.Clear();
+                        _removedLeaves.Add(relative);
                         Record(ActivityKind.Delete, relative, DeletionDetail(settings));
                     }
                     else downloads.Add(new(relative, cloud, null));
@@ -1137,13 +1163,16 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     private async Task DeleteReviewedAsync(AppSettings settings, CloudObject file, CancellationToken ct)
     {
-        if (settings.PermanentlyDeleteCloudHistory)
-            await _cloud.DeleteHistoryReviewedAsync(settings.BucketId, file, ct);
-        else
+        var permanent = settings.PermanentlyDeleteCloudHistory;
+        var path = file.Key[settings.Prefix.Length..].TrimEnd('/');
+        var prior = _snapshot;
+        try
         {
-            await _cloud.HideReviewedAsync(settings.BucketId, file, ct);
-            _refreshTrash = true;
+            await CloudDeletion.RunAsync(_cloud, settings.BucketId, file, permanent, path,
+                (message, value) => SetStatus(prior with { State = ClientState.Syncing, Message = message, Deletion = value }), ct);
+            if (!permanent) _refreshTrash = true;
         }
+        finally { SetStatus(prior with { Message = "Finishing cloud changes" }); }
     }
 
     private async Task RefreshTrashAsync(AppSettings settings, CancellationToken ct)
