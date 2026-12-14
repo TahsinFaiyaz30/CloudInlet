@@ -247,4 +247,24 @@ jobs:
             -f 'inputs[submit]=true' -f 'inputs[publishMode]=Immediate' --jq '.workflow_run_id')
           [[ "$run_id" =~ ^[0-9]+$ ]]
           echo "[Microsoft Store submission for $RELEASE_TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id)" >> "$GITHUB_STEP_SUMMARY"
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 20 --exit-status
+          # The dispatch can succeed before the jobs endpoint is visible. Follow
+          # the returned run directly and retry only reads, never the submission.
+          failures=0
+          while true; do
+            if result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
+                --jq 'if .status == "completed" then .conclusion else "running" end'); then
+              failures=0
+              case "$result" in
+                running) ;;
+                success) echo "Microsoft Store workflow $run_id succeeded."; exit 0 ;;
+                *) echo "::error::Microsoft Store workflow $run_id finished with $result."; exit 1 ;;
+              esac
+            else
+              failures=$((failures + 1))
+              if (( failures >= 6 )); then
+                echo "::error::Unable to read Microsoft Store workflow $run_id. Check the linked run before retrying."
+                exit 1
+              fi
+            fi
+            sleep 20
+          done
