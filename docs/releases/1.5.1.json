@@ -34,6 +34,12 @@
             "02060453c2bd30853882429cb7cee849f179bd48",
             "3519a7d9b9f703c4b8e44fc88b7a2a01393906e6"
           ]
+        },
+        {
+          "text": "Eject waits briefly for Windows to release a recently closed file. Open files still block ejection.",
+          "commits": [
+            "ba92992d01c30a2265138f0f63560b81ae6f2d3a"
+          ]
         }
       ]
     },
@@ -95,7 +101,7 @@
   ],
   "validation": {
     "items": [
-      "The combined Windows Release build passed all 1,424 non-live tests. Windows mounted isolated test drives and verified their names in This PC after a letter conflict, retry and restart. Live provider accounts were outside this validation.",
+      "Windows tests mounted isolated drives, checked their names in This PC after a letter conflict, retry and restart, and exercised ejection with two accounts. Additional tests covered busy drives and letter reuse. Live provider accounts were outside this validation.",
       "Light and dark desktop checks covered Folder backup at 760, 1,080 and 1,360 pixels, Storage, Activity, responsive layouts and connector installation with a signed test catalog.",
       "All 153 release automation assertions and the connector publication recovery checks passed. The linked Windows CI run covers the cloud deletion changes before the desktop layout updates."
     ],
