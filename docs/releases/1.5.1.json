@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.1",
+  "previousTag": "v1.5.0",
+  "summary": "Review your folders and backup destination together, name your drives in File Explorer and follow cloud deletions as they happen.",
+  "categories": [
+    {
+      "title": "Folder backup and Storage",
+      "items": [
+        {
+          "text": "See the backup destination, active folders and location warnings on one page. Use Manage Windows folders to review changes or Add folder to set up a separate one-way backup or two-way sync. Import tools open on demand.",
+          "commits": [
+            "92329edd572db1bee816db245edaa47b39f513f2",
+            "5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93"
+          ]
+        },
+        {
+          "text": "Files is now Storage. Switch between Backed-up files and Virtual drives. Existing searches still work, and tab and sidebar animations follow your Windows motion settings.",
+          "commits": [
+            "9b874332ad7b11c3dbba46bd40166bd21760c978",
+            "b6bb028c8ca72506eafb8c300ae7b4da5e720359"
+          ]
+        },
+        {
+          "text": "Choose a default B2 bucket even when folder sync is off. You can still select any accessible bucket when mounting a drive.",
+          "commits": [
+            "02060453c2bd30853882429cb7cee849f179bd48"
+          ]
+        },
+        {
+          "text": "Give a drive a name in File Explorer or use the storage name and selected subfolder. CloudInlet reapplies the name when it reconnects, including after a drive letter conflict.",
+          "commits": [
+            "02060453c2bd30853882429cb7cee849f179bd48",
+            "3519a7d9b9f703c4b8e44fc88b7a2a01393906e6"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Cloud Trash and permanent deletion",
+      "items": [
+        {
+          "text": "Follow a file from a synced folder or writable drive as Backblaze B2 copies it to Trash, verifies the copy and removes the original. Multipart copies show confirmed bytes, including resumed parts.",
+          "commits": [
+            "58e5ee102b488115ee973f7294a67ed93e7e1e94",
+            "e71034fcd8f8e7d814961656f975f5a4720aed5b"
+          ]
+        },
+        {
+          "text": "Permanent deletion shows how many file versions B2 has removed. Cloud operations appear separately from uploads and downloads on your PC.",
+          "commits": [
+            "58e5ee102b488115ee973f7294a67ed93e7e1e94"
+          ]
+        },
+        {
+          "text": "Deleting a tracked file, including an online-only file, avoids repeated full comparisons when Windows reports the same change twice. Conflict and bulk deletion checks still apply.",
+          "commits": [
+            "58e5ee102b488115ee973f7294a67ed93e7e1e94"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connector development and desktop testing",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "SDK 1.5.0 adds optional deletion progress through ICloudStore.DeleteReviewedAsync and a preferred storage location for the drive picker. Existing connectors keep their current deletion behavior.",
+          "commits": [
+            "58e5ee102b488115ee973f7294a67ed93e7e1e94",
+            "02060453c2bd30853882429cb7cee849f179bd48"
+          ]
+        },
+        {
+          "text": "The Activity layout checks now wait for rows after long scrolls and verify the route shown for a cloud transfer alongside the filename checks for individual files.",
+          "commits": [
+            "937324a337cf7b994c068db85b47846a4a027169",
+            "5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93"
+          ]
+        },
+        {
+          "text": "Connector UI checks now follow the current Connect account command and wait for the service menu to finish opening after the list refreshes.",
+          "commits": [
+            "0cb1dccb5487dcd170dd92bc896d5d948fbb225e"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.5.1 first. Then install Backblaze B2 1.0.12 in Settings → Updates and about to see detailed deletion progress. A single B2 copy request reports its stage until B2 confirms the copy.",
+    "Files in Trash and retained versions use bucket storage. Permanent deletion removes the reviewed versions without making a Trash copy.",
+    "GitHub’s source archives contain source code. Choose the EXE, MSI or portable ZIP to run CloudInlet."
+  ],
+  "validation": {
+    "items": [
+      "The combined Windows Release build passed all 1,424 non-live tests. Windows mounted isolated test drives and verified their names in This PC after a letter conflict, retry and restart. Live provider accounts were outside this validation.",
+      "Light and dark desktop checks covered Folder backup at 760, 1,080 and 1,360 pixels, Storage, Activity, responsive layouts and connector installation with a signed test catalog.",
+      "All 153 release automation assertions and the connector publication recovery checks passed. The linked Windows CI run covers the cloud deletion changes before the desktop layout updates."
+    ],
+    "links": [
+      {
+        "label": "Windows checks for cloud deletion and sync",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/actions/runs/49275864412"
+      },
+      {
+        "label": "Folder backup layout checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93/CloudInlet/MainWindow.BackupValidation.cs"
+      },
+      {
+        "label": "Storage and drive layout checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/02060453c2bd30853882429cb7cee849f179bd48/CloudInlet/MainWindow.DriveValidation.cs"
+      },
+      {
+        "label": "Drive reconnection checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/3519a7d9b9f703c4b8e44fc88b7a2a01393906e6/CloudInlet.Tests/ConnectorSystemTests.cs"
+      }
+    ]
+  }
+}
