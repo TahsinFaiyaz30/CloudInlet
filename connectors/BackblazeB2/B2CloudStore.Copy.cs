@@ -87,9 +87,30 @@ public sealed partial class B2CloudStore
 
         var existing = await FindOperationReceiptAsync(entry, cancellationToken).ConfigureAwait(false);
         if (existing is not null) { Forget(); return existing; }
-        if (source.Size < MaxPartSize)
+        // Preserve the original request type across upgrades. Never issue a second
+        // copy while an older connector's single POST might still finish.
+        async Task<CloudObject> AwaitReceiptAsync(Exception? cause = null)
         {
-            if (entry.RequestPending) throw UnknownOutcome("copy");
+            if (trashPath is not null)
+            {
+                progress?.Report(new(CloudDeletionStage.AwaitingConfirmation, TotalBytes: source.Size));
+                foreach (var seconds in new[] { 1, 2, 4, 8, 15, 20, 30 })
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
+                    var receipt = await FindOperationReceiptAsync(entry, cancellationToken).ConfigureAwait(false);
+                    if (receipt is not null) { Forget(); return receipt; }
+                }
+            }
+            throw UnknownOutcome("copy", cause);
+        }
+
+        // Long single-copy requests can outlive the metadata timeout. Use the
+        // existing resumable copy pipeline for large Trash moves as well.
+        var multipartTrash = trashPath is not null && source.Size >= 256L * 1024 * 1024 &&
+            source.Size / 2 >= Current.MinimumPartSize && !entry.RequestPending;
+        if (source.Size < MaxPartSize && entry.PartSize == 0 && !multipartTrash)
+        {
+            if (entry.RequestPending) return await AwaitReceiptAsync().ConfigureAwait(false);
             var creatingAcknowledged = false;
             try
             {
@@ -127,7 +148,7 @@ public sealed partial class B2CloudStore
             {
                 var recovered = await FindOperationReceiptAsync(entry, cancellationToken).ConfigureAwait(false);
                 if (recovered is not null) { Forget(); return recovered; }
-                throw UnknownOutcome("copy", error);
+                return await AwaitReceiptAsync(error).ConfigureAwait(false);
             }
         }
 

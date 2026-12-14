@@ -51,31 +51,60 @@ public sealed partial class B2CloudStore
             foreach (var item in files.EnumerateArray())
             {
                 token.ThrowIfCancellationRequested();
-                if (!item.TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
-                    OptionalString(info, "cloudinlet_trash_path") is not { Length: > 0 and <= 1366 } encoded ||
-                    OptionalString(info, "cloudbay_source_id") is not { Length: > 0 } sourceId) continue;
-                string name;
-                try
-                {
-                    var text = encoded.Replace('-', '+').Replace('_', '/');
-                    name = Encoding.UTF8.GetString(Convert.FromBase64String(text.PadRight((text.Length + 3) / 4 * 4, '=')));
-                }
-                catch (FormatException) { continue; }
-                if (!name.StartsWith(sync.Prefix, StringComparison.Ordinal) || name.Length == sync.Prefix.Length ||
-                    EncodeTrashPath(name) != encoded || RequiredString(item, "fileName") != sync.Trash + TrashId(name, sourceId))
-                    continue;
-                var relative = name[sync.Prefix.Length..];
-                var directory = relative.EndsWith('/');
-                var path = directory ? relative[..^1] : relative;
-                try { Sync.ConnectorPaths.ValidateRelative(path); }
-                catch (InvalidDataException) { continue; }
-                if (Sync.ConnectorPaths.IsExcluded(path, Array.Empty<string>())) continue;
-                var file = ParseObject(item);
-                if (file.Action == "upload" && !string.IsNullOrEmpty(file.FileId) && (!directory || file.Size == 0))
-                    yield return (relative, file);
+                if (TryReadTrashEntry(sync, item, out var relative, out var file)) yield return (relative, file);
             }
             cursor = next;
         } while (cursor is not null);
+    }
+
+    private static bool TryReadTrashEntry((string Bucket, string Prefix, string Trash) sync, JsonElement item,
+        out string relative, out CloudObject file)
+    {
+        relative = "";
+        file = null!;
+        if (!item.TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
+            OptionalString(info, "cloudinlet_trash_path") is not { Length: > 0 and <= 1366 } encoded ||
+            OptionalString(info, "cloudbay_source_id") is not { Length: > 0 } sourceId) return false;
+        string name;
+        try
+        {
+            var text = encoded.Replace('-', '+').Replace('_', '/');
+            name = Encoding.UTF8.GetString(Convert.FromBase64String(text.PadRight((text.Length + 3) / 4 * 4, '=')));
+        }
+        catch (FormatException) { return false; }
+        if (!name.StartsWith(sync.Prefix, StringComparison.Ordinal) || name.Length == sync.Prefix.Length ||
+            EncodeTrashPath(name) != encoded || RequiredString(item, "fileName") != sync.Trash + TrashId(name, sourceId))
+            return false;
+        relative = name[sync.Prefix.Length..];
+        var directory = relative.EndsWith('/');
+        var path = directory ? relative[..^1] : relative;
+        try { Sync.ConnectorPaths.ValidateRelative(path); }
+        catch (InvalidDataException) { return false; }
+        if (Sync.ConnectorPaths.IsExcluded(path, Array.Empty<string>())) return false;
+        file = ParseObject(item);
+        return file.Action == "upload" && !string.IsNullOrEmpty(file.FileId) && (!directory || file.Size == 0);
+    }
+
+    public async Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
+    {
+        if (_syncTrash is not { } sync || sync.Bucket != bucketId || sync.Prefix != prefix ||
+            !expected.IsTrashPlaceholder || expected.Action != "upload" || string.IsNullOrEmpty(expected.FileId) ||
+            !expected.Key.StartsWith(sync.Trash, StringComparison.Ordinal) || expected.Key.Length != sync.Trash.Length + 64 ||
+            !expected.Key[sync.Trash.Length..].All(Uri.IsHexDigit))
+            throw new IOException("This Trash item is outside the selected backup.");
+        ValidateAccess(bucketId, expected.Key, "deleteFiles");
+        ValidateAccess(bucketId, expected.Key, "listFiles");
+        using var versions = await ApiAsync("b2_list_file_versions", new
+            { bucketId, prefix = expected.Key, startFileName = expected.Key, maxFileCount = 2 }, token).ConfigureAwait(false);
+        var page = versions.RootElement;
+        var files = page.GetProperty("files");
+        if (files.GetArrayLength() == 0 && page.GetProperty("nextFileName").ValueKind == JsonValueKind.Null) return;
+        if (files.GetArrayLength() != 1 || page.GetProperty("nextFileName").ValueKind != JsonValueKind.Null ||
+            RequiredString(files[0], "bucketId") != bucketId || RequiredString(files[0], "fileName") != expected.Key ||
+            RequiredString(files[0], "fileId") != expected.FileId || RequiredString(files[0], "action") != "upload" ||
+            !TryReadTrashEntry(sync, files[0], out _, out var reviewed) || reviewed.Size != expected.Size)
+            throw new IOException("This Trash item changed or has other versions. Refresh Trash and review it again.");
+        await DeleteExactVersionAsync(reviewed, token).ConfigureAwait(false);
     }
 
     private async Task MoveToTrashAsync((string Bucket, string Prefix, string Trash) sync,

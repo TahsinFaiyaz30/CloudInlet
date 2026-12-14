@@ -653,6 +653,7 @@ public sealed class B2TransportTests
 
     [DataTestMethod]
     [DataRow("ordinary")]
+    [DataRow("delayed-trash")]
     [DataRow("restricted")]
     [DataRow("missing-checksum")]
     [DataRow("new-version")]
@@ -664,6 +665,8 @@ public sealed class B2TransportTests
     public async Task SyncedDeletionUsesAnImmutableB2TrashCopyWithoutTransferringBytes(string scenario)
     {
         var scope = scenario == "restricted" ? "CloudInlet/" : "";
+        var purged = false;
+        var lookup = 0;
         var trash = scope + ".cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + File.Key + "\n" + File.FileId))).ToLowerInvariant();
         var copied = false;
@@ -701,7 +704,8 @@ public sealed class B2TransportTests
                     }
                     return hidden || deleted ? Page() : Page(Version());
                 case "b2_list_file_versions":
-                    if (q.GetProperty("prefix").GetString() == trash) return copied ? Page(Version(true)) : Page();
+                    if (q.GetProperty("prefix").GetString() == trash)
+                        return copied && !purged && (scenario != "delayed-trash" || ++lookup > 1) ? Page(Version(true)) : Page();
                     if (scenario is "older-versions" or "concurrent-upload")
                         return hidden ? Page(Version(id: "marker"), Version(id: scenario == "older-versions" ? File.FileId : "other"))
                             : Page(Version(), Version(id: "older"));
@@ -714,8 +718,16 @@ public sealed class B2TransportTests
                     metadata = q.GetProperty("fileInfo").Deserialize<Dictionary<string,string>>()!;
                     Assert.AreEqual("Q2xvdWRJbmxldC9kYXRhLnR4dA", metadata["cloudinlet_trash_path"]);
                     copied = true;
+                    if (scenario == "delayed-trash") throw new HttpRequestException("Lost acknowledgment");
                     return Json(Version(true));
                 case "b2_delete_file_version":
+                    if (q.GetProperty("fileName").GetString() == trash)
+                    {
+                        Assert.AreEqual("trash-copy", q.GetProperty("fileId").GetString());
+                        Assert.IsFalse(purged);
+                        purged = true;
+                        return Json(q);
+                    }
                     if (scenario == "concurrent-upload")
                     {
                         Assert.AreEqual("marker", q.GetProperty("fileId").GetString());
@@ -754,13 +766,15 @@ public sealed class B2TransportTests
             if (scenario == "interrupted")
                 await Assert.ThrowsExceptionAsync<HttpRequestException>(() => store.HideReviewedAsync("bucket", File, default));
             await store.DeleteReviewedAsync("bucket", File, false, progress, default);
+            if (scenario == "delayed-trash")
+                Assert.IsTrue(progress.RemoveAll(p => p.Stage == CloudDeletionStage.AwaitingConfirmation) == 1);
             CollectionAssert.AreEqual(new[] { CloudDeletionStage.Checking, CloudDeletionStage.CopyingToTrash,
                 CloudDeletionStage.VerifyingTrash, CloudDeletionStage.RemovingOriginal }, progress.Select(p => p.Stage).ToArray());
             Assert.AreEqual(File.Size, progress.Last().BytesCopied);
         }
         Assert.AreEqual(scenario != "permanent", copied);
         Assert.AreEqual(scenario == "older-versions", hidden);
-        Assert.AreEqual(scenario is "ordinary" or "restricted" or "missing-checksum" or "permanent" or "interrupted", deleted);
+        Assert.AreEqual(scenario is "ordinary" or "delayed-trash" or "restricted" or "missing-checksum" or "permanent" or "interrupted", deleted);
         Assert.IsTrue(ConnectorPaths.IsExcluded(trash, Array.Empty<string>()));
         if (copied)
         {
@@ -771,6 +785,17 @@ public sealed class B2TransportTests
             {
                 Assert.AreEqual("data.txt", found[0].Path);
                 Assert.AreEqual("trash-copy", found[0].File.FileId);
+                if (scenario is "ordinary" or "restricted")
+                {
+                    var target = found[0].File with { IsTrashPlaceholder = true };
+                    Task Purge(CloudObject value) => store.PurgeTrashItemAsync("bucket", "CloudInlet/", value, default);
+                    await Assert.ThrowsExceptionAsync<IOException>(() => Purge(target with { FileId = "changed" }));
+                    await Assert.ThrowsExceptionAsync<IOException>(() => Purge(target with { Key = File.Key }));
+                    Assert.IsFalse(purged);
+                    await Purge(target);
+                    Assert.IsTrue(purged);
+                    await Purge(target);
+                }
             }
             Assert.IsNull(store.ListTrashAsync("other", "CloudInlet/"));
         }

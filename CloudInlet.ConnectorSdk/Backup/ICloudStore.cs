@@ -1,6 +1,6 @@
 namespace CloudInlet.Core;
 
-public enum CloudDeletionStage { Checking, CopyingToTrash, VerifyingTrash, RemovingOriginal, DeletingVersions }
+public enum CloudDeletionStage { Checking, CopyingToTrash, VerifyingTrash, RemovingOriginal, DeletingVersions, AwaitingConfirmation }
 
 /// <summary>Provider-confirmed work for one reviewed object. Unknown totals stay null.
 /// Bytes are copied inside storage, never counted as local upload traffic.</summary>
@@ -17,11 +17,17 @@ public interface ICloudStore : IDisposable
     /// <summary>Enumerates a complete snapshot of current objects. Failed or cancelled enumeration must not be used to infer deletions.</summary>
     IAsyncEnumerable<CloudObject> ListCurrentAsync(string bucketId, string prefix, CancellationToken cancellationToken = default) =>
         ListAsync(bucketId, prefix, cancellationToken);
-    /// <summary>Optional read-only cloud Trash. Paths are relative to this sync root.
+    /// <summary>Optional cloud Trash. Paths are relative to this sync root.
     /// Entries retain their immutable provider identities for on-demand reads. A null
     /// enumeration means this root has no Trash view. A failed page is never an empty view.</summary>
     IAsyncEnumerable<(string Path, CloudObject File)>? ListTrashAsync(string bucketId, string prefix,
         CancellationToken cancellationToken = default) => null;
+    /// <summary>Permanently remove only the projected Trash identity after an explicit
+    /// Windows delete request. Verify the account, scope and current version first.
+    /// A connector without this capability must leave the placeholder intact.</summary>
+    Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token) =>
+        Task.FromException(new NotSupportedException("This connector exposes read-only Trash. Update the connector or use its recovery tools."));
+
     /// <summary>Resolve one exact name. Providers with an indexed lookup should override this method.</summary>
     async Task<CloudObject?> GetCurrentObjectAsync(string bucketId, string key, CancellationToken token)
     {
