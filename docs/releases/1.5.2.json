@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.2",
+  "previousTag": "v1.5.1",
+  "summary": "Delete a file from CloudInlet Trash in File Explorer and follow cloud operations in the tray or on the Web.",
+  "categories": [
+    {
+      "title": "Cloud Trash",
+      "items": [
+        {
+          "text": "Explorer waits for the connector to confirm permanent deletion of the selected Trash file. If it cannot confirm the request, Windows keeps the file. Other copies with the same name stay in Trash.",
+          "commits": [
+            "ca52a31918034f3224d64fd39374ff6c32ee170a",
+            "24e8b8d508f1972e390506cadd295801b49c5e2b"
+          ]
+        },
+        {
+          "text": "Install Backblaze B2 1.0.13 after updating CloudInlet. Large Trash moves now report confirmed parts when supported. If a copy times out, B2 checks for a delayed confirmation before asking you to retry.",
+          "commits": [
+            "24e8b8d508f1972e390506cadd295801b49c5e2b"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Activity",
+      "items": [
+        {
+          "text": "The tray shows the filename, current step and available progress together in one row. The header summarizes sync across all files.",
+          "commits": [
+            "ca52a31918034f3224d64fd39374ff6c32ee170a"
+          ]
+        },
+        {
+          "text": "Open an enabled location in CloudInlet Web to see current work on that location. Activity follows the connector’s progress while the page is visible. This view is available to the owner on supported connections.",
+          "commits": [
+            "ca52a31918034f3224d64fd39374ff6c32ee170a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connector support and publishing",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Connector SDK 1.6 adds an optional operation for deleting a specific Trash version. Older connectors decline the request. The connector guide also describes how independent gateways can provide live Activity.",
+          "commits": [
+            "24e8b8d508f1972e390506cadd295801b49c5e2b",
+            "ca52a31918034f3224d64fd39374ff6c32ee170a"
+          ]
+        },
+        {
+          "text": "The release workflow now follows the same Store submission when GitHub takes time to show its jobs.",
+          "commits": [
+            "a2e8143d9ea3a208769e8abfc6c283aaeeafb456"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.5.2 first. In Settings → Updates and about, install Backblaze B2 1.0.13. Keep the backup connected while deleting files from Trash in Explorer.",
+    "Deleting from Trash is permanent. Use CloudInlet Web for folder operations and restores.",
+    "Choose the EXE, MSI or portable ZIP to run CloudInlet. GitHub’s source archives contain the project source."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build passed with 1,431 non-live tests. Windows tests used isolated placeholders to check confirmed and refused deletions. Transport tests simulated B2 responses. Live provider accounts were outside this validation.",
+      "Tray checks passed in light and dark themes. The Web production build, 37 automated tests and six browser tests passed.",
+      "All 153 release script assertions and the connector publication recovery checks passed. The linked Windows CI run covers the earlier Store workflow change."
+    ],
+    "links": [
+      {
+        "label": "Windows Trash integration tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ca52a31918034f3224d64fd39374ff6c32ee170a/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "B2 transport tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/24e8b8d508f1972e390506cadd295801b49c5e2b/CloudInlet.Tests/B2TransportTests.cs"
+      },
+      {
+        "label": "Windows CI for the Store workflow change",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/actions/runs/49309868592"
+      }
+    ]
+  }
+}
