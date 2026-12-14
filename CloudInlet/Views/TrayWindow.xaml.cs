@@ -577,6 +577,28 @@ public sealed partial class TrayWindow : Window
             await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-quiet{suffix}.png"));
 
             var live = ClientPreview.TransferQueue();
+            var copyProgress = new CloudDeletionProgress(CloudDeletionStage.CopyingToTrash, 1_073_741_824, 4_294_967_296);
+            var deletion = Core.Sync.CloudDeletion.Item("trash-demo", "Personal", live.Settings.RootPath,
+                "Projects/Release footage.mkv", "Copying to cloud Trash", copyProgress);
+            _viewModel.SetPreview(live with
+            {
+                Settings = live.Settings with { Theme = theme.ToString() },
+                Snapshot = new(ClientState.Syncing, "Copying to cloud Trash")
+                {
+                    Deletion = copyProgress, DeletionItem = deletion, Transfers = [deletion], ActiveTransfers = 1
+                },
+                Activity = []
+            });
+            ShowAtTray();
+            await Task.Delay(220);
+            ResizeToContent();
+            TrayRoot.UpdateLayout();
+            if (TrayLiveTransfers.Visibility != Visibility.Visible || TrayTransferPanel.Visibility == Visibility.Visible ||
+                TrayStatusDetail.Visibility == Visibility.Visible || _viewModel.RecentTransfers.Single().Progress != 25 ||
+                _viewModel.ActivityRows.FirstOrDefault() != _viewModel.RecentTransfers.Single() ||
+                ActivityFilters.For(_viewModel.RecentTransfers.Single()) != ActivityFilter.Deleting)
+                throw new InvalidOperationException("A cloud deletion must occupy one live Activity row without duplicate header progress.");
+            await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-cloud-trash{suffix}.png"));
             foreach (var cloudOnlyState in new[] { ClientState.Syncing, ClientState.Paused })
             {
                 _viewModel.SetPreview(live with

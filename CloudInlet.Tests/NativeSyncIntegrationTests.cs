@@ -15,6 +15,56 @@ public sealed class NativeSyncIntegrationTests
 {
     [TestMethod]
     [Timeout(60000)]
+    public async Task NativeTrashOnlyRemovesTheRequestedVersionAfterProviderConfirmation()
+    {
+        await using var h = await Harness.CreateAsync();
+        var first = h.Cloud.Seed(".cloudinlet/trash/v1/a", "earlier");
+        var second = h.Cloud.Seed(".cloudinlet/trash/v1/b", "later");
+        async IAsyncEnumerable<(string, CloudObject)> Items()
+        {
+            await Task.Yield();
+            yield return ("Docs/note.txt", first);
+            yield return ("Docs/note.txt", second);
+        }
+        await h.Placeholders.RefreshTrashAsync(Items(), default);
+        var path = h.Path(".cloudinlet/Docs/note.txt");
+        var other = h.Path(".cloudinlet/Docs/note (deleted 1).txt");
+        Assert.IsFalse(h.Placeholders.IsHydrated(path));
+        Assert.IsTrue(File.Exists(other));
+        // Exercise Windows deletion from a separate process using only the isolated test path.
+        async Task<int> DeleteOutsideProvider()
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("pwsh.exe")
+            {
+                UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference='Stop'; $p=$env:CLOUDINLET_FIXTURE; [IO.File]::SetAttributes($p, [IO.File]::GetAttributes($p) -band (-bnot [IO.FileAttributes]::ReadOnly)); [IO.File]::Delete($p)" }
+            };
+            start.Environment["CLOUDINLET_FIXTURE"] = path;
+            using var process = System.Diagnostics.Process.Start(start)!;
+            await process.WaitForExitAsync();
+            return process.ExitCode;
+        }
+        h.Cloud.BlockPurge = true;
+        Assert.AreNotEqual(0, await DeleteOutsideProvider(), "An unconfirmed purge must keep its placeholder.");
+        Assert.IsTrue(File.Exists(path));
+        Assert.AreEqual(first.FileId, h.Cloud.PurgeRequest?.FileId);
+        Assert.IsTrue(h.Cloud.PurgeRequest!.IsTrashPlaceholder);
+        h.Cloud.BlockPurge = false;
+        h.Cloud.PurgeRequest = null;
+        Assert.AreEqual(0, await DeleteOutsideProvider());
+        Assert.AreEqual(first.FileId, h.Cloud.PurgeRequest?.FileId);
+        Assert.IsFalse(File.Exists(path));
+        Assert.IsTrue(File.Exists(other));
+        Assert.IsFalse(h.Placeholders.IsHydrated(other));
+        h.Cloud.PurgeRequest = null;
+        await h.Placeholders.RefreshTrashAsync(Empty(), default);
+        Assert.IsNull(h.Cloud.PurgeRequest, "Refreshing a stale projection is never a purge.");
+        static async IAsyncEnumerable<(string, CloudObject)> Empty() { await Task.Yield(); yield break; }
+    }
+
+    [TestMethod]
+    [Timeout(60000)]
     public async Task NativeTrashListsWithoutHydrationAndDoesNotRemoveUnrelatedFiles()
     {
         await using var h = await Harness.CreateAsync();
@@ -220,6 +270,14 @@ public sealed class NativeSyncIntegrationTests
                 DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
             lock (_gate) { _latest[file.Key] = file; _versions[file.FileId] = bytes; }
             return file;
+        }
+        public bool BlockPurge;
+        public CloudObject? PurgeRequest;
+        public Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
+        {
+            PurgeRequest = expected;
+            if (BlockPurge) throw new IOException("Storage refused this deletion.");
+            return Task.CompletedTask;
         }
         public void Remove(string name) { lock (_gate) _latest.Remove("CloudInlet/" + name); }
         public string Text(string name) { lock (_gate) return Encoding.UTF8.GetString(_versions[_latest["CloudInlet/" + name].FileId]); }

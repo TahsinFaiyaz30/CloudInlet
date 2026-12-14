@@ -5,7 +5,7 @@ namespace CloudInlet.ViewModels;
 
 public enum ActivityFilter
 {
-    All, Uploading, Downloading, Preparing, Verifying, Discovering, Copying, Moving, BackingUp,
+    All, Uploading, Downloading, Preparing, Verifying, Discovering, Copying, Moving, Deleting, BackingUp,
     Queued, Paused, Retrying, Review, Interrupted, Errors, Conflicts,
     Uploaded, Downloaded, Backups, FolderSync, Restored, Removed, Completed, Cancelled, Information
 }
@@ -22,6 +22,7 @@ public static class ActivityFilters
 
     public static ActivityFilter For(object item) => item switch
     {
+        TransferItem { Transfer.Kind: ActivityKind.Delete } => ActivityFilter.Deleting,
         TransferItem file => file.Transfer.Phase switch
         {
             TransferPhase.Hashing => ActivityFilter.Preparing, TransferPhase.Uploading => ActivityFilter.Uploading,

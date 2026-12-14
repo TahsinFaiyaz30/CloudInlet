@@ -120,9 +120,10 @@ public sealed partial class ClientController
             await native.ConnectAsync(plan.Path, RootIdentity(plan), (file, offset, count, stream, token) =>
                 HydrateTrackedAsync(binding.Store, file, plan.Prefix, plan.Location.DisplayName, offset, count, stream, token,
                     new(plan.Path, null, "", plan.Container, plan.Prefix)), ct, manifest.PrepareForNewRegistration, true);
+            var live = Web.ActivityFor(plan.Location, plan.Prefix);
             engine = new SyncEngine(binding.Store, native, manifest, settings, Path.Combine(_storage.DirectoryPath, "Recovery", plan.Id),
-                evt => AddActivity(evt with { Location = new(plan.Path, null, evt.Path, plan.Container, plan.Prefix) }),
-                state => { _connectorSnapshots[plan.Path] = state; PublishAggregate(); },
+                live.Events(evt => AddActivity(evt with { Location = new(plan.Path, null, evt.Path, plan.Container, plan.Prefix) })),
+                live.Status(state => { _connectorSnapshots[plan.Path] = state; PublishAggregate(); }),
                 () => SystemIntegration.GetPauseReason(Settings), plan.Location.DisplayName, binding.Feed ?? Web.ChangeFeed(plan.Location));
             if (plan.Stopping) engine.Pause(); else ApplyManualPause(engine);
             engine.Start();

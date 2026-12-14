@@ -44,6 +44,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private HashSet<string>? _approvedDeletionReview;
     private readonly object _progressGate = new();
     private readonly TransferTracker _transfers;
+    private readonly string _rootName;
     private SyncSnapshot _snapshot = new(ClientState.Connecting, "Connecting to cloud storage");
 
     public SyncEngine(ICloudStore cloud, IPlaceholderService placeholders, SyncManifest manifest,
@@ -53,7 +54,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _cloud = cloud; _placeholders = placeholders; _manifest = manifest; _settings = settings;
         _recoveryPath = recoveryPath; _activity = activity; _status = status; _policy = policy ?? (() => null);
         _changeFeed = cloud as ICloudChangeFeed ?? changeFeed;
-        _transfers = new(settings.RootPath, rootDisplayName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(settings.RootPath)));
+        _rootName = rootDisplayName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(settings.RootPath));
+        _transfers = new(settings.RootPath, _rootName);
+        if (placeholders is ICloudTrashView view) view.SetTrashDeleteHandler(PurgeTrashItemAsync);
     }
 
     public void Start()
@@ -896,7 +899,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             waitingForReview ? $"Review required: {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")}." :
             busyFiles > 0 && errors == 0 ? $"Waiting for {busyFiles:N0} open file(s). Changes will retry automatically." : errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
                 ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
-                : $"{errors} items need attention. Failed changes will retry.",
+                : $"{errors} {(errors == 1 ? "item needs" : "items need")} attention. Failed changes will retry.",
             waitingForReview ? review.Count : busyFiles, fileCount, cloudBytes, localBytes, LastSync: DateTimeOffset.UtcNow);
     }
 
@@ -1169,10 +1172,57 @@ public sealed partial class SyncEngine : IAsyncDisposable
         try
         {
             await CloudDeletion.RunAsync(_cloud, settings.BucketId, file, permanent, path,
-                (message, value) => SetStatus(prior with { State = ClientState.Syncing, Message = message, Deletion = value }), ct);
+                (message, value) => SetStatus(prior with
+                {
+                    State = ClientState.Syncing, Message = message, Deletion = value,
+                    DeletionItem = CloudDeletion.Item("delete:" + settings.RootPath + "|" + path, _rootName,
+                        settings.RootPath, path, message, value)
+                }), ct);
             if (!permanent) _refreshTrash = true;
         }
         finally { SetStatus(prior with { Message = "Finishing cloud changes" }); }
+    }
+
+    private async Task PurgeTrashItemAsync(string relative, CloudObject item, CancellationToken request)
+    {
+        if (!item.IsTrashPlaceholder || item.Action != "upload" || string.IsNullOrWhiteSpace(item.FileId))
+            throw new InvalidDataException("Select a cloud Trash file.");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(request, _lifetime.Token);
+        stop.CancelAfter(TimeSpan.FromSeconds(45));
+        var token = stop.Token;
+        var settings = _settings;
+        var path = ".cloudinlet/" + relative;
+        if (!await _cycleGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
+            throw new IOException("Sync is busy. Try deleting this Trash item again.");
+        var prior = _snapshot;
+        try
+        {
+            if (_paused || _policy() is not null || FeedScope(_settings) != FeedScope(settings))
+                throw new IOException("Resume this backup before permanently deleting from Trash.");
+            var progress = new CloudDeletionProgress(CloudDeletionStage.DeletingVersions, TotalVersions: 1);
+            SetStatus(prior with
+            {
+                State = ClientState.Syncing, Message = "Deleting from cloud Trash", Deletion = progress,
+                DeletionItem = CloudDeletion.Item("trash:" + item.FileId, _rootName, settings.RootPath,
+                    path, "Deleting from cloud Trash", progress)
+            });
+            token.ThrowIfCancellationRequested();
+            await _cloud.PurgeTrashItemAsync(settings.BucketId, settings.Prefix, item, token).ConfigureAwait(false);
+            Record(ActivityKind.Delete, path, "Permanently deleted this version from cloud Trash.");
+        }
+        catch (Exception error)
+        {
+            // The native request fails and Windows keeps the file. A general sync
+            // retry must never repeat an irreversible operation on a different item.
+            _activity(new(DateTimeOffset.UtcNow, ActivityKind.Error, path,
+                "Cloud Trash deletion was not confirmed. " + error.Message));
+            throw;
+        }
+        finally
+        {
+            try { SetStatus(prior); }
+            finally { _cycleGate.Release(); }
+        }
     }
 
     private async Task RefreshTrashAsync(AppSettings settings, CancellationToken ct)
@@ -1888,6 +1938,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
+        if (_placeholders is ICloudTrashView view) view.SetTrashDeleteHandler(null);
         _lifetime.Cancel();
         lock (_stateGate)
         {

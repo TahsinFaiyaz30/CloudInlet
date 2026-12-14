@@ -4,6 +4,15 @@ namespace CloudInlet.Core.Sync;
 /// A late callback after failure or cancellation cannot resurrect the operation.</summary>
 public static class CloudDeletion
 {
+    public static TransferSnapshot Item(string id, string rootName, string? root, string path,
+        string message, CloudDeletionProgress value) =>
+        new(id, rootName, path.TrimEnd('/'), ActivityKind.Delete, TransferPhase.Verifying, 0, 0)
+        {
+            LocalRoot = root, Deletion = value,
+            OperationLabel = message.EndsWith(" · " + path, StringComparison.Ordinal)
+                ? message[..^(path.Length + 3)] : message
+        };
+
     public static async Task RunAsync(ICloudStore store, string bucket, CloudObject file, bool permanent,
         string path, Action<string, CloudDeletionProgress> report, CancellationToken token)
     {
@@ -12,6 +21,7 @@ public static class CloudDeletion
             var action = value.Stage switch
             {
                 CloudDeletionStage.CopyingToTrash => "Copying to cloud Trash",
+                CloudDeletionStage.AwaitingConfirmation => "Waiting for copy confirmation",
                 CloudDeletionStage.VerifyingTrash => "Verifying the Trash copy",
                 CloudDeletionStage.RemovingOriginal => "Removing the cloud original",
                 CloudDeletionStage.DeletingVersions => "Deleting cloud versions",

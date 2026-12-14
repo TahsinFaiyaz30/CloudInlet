@@ -80,7 +80,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         {
             ClientState.NotConnected => "Ready to connect",
             ClientState.Connecting => "Connecting to your cloud",
-            ClientState.Syncing when snapshot.Deletion is not null => "Updating cloud storage",
+            ClientState.Syncing when snapshot.Deletion is not null => "Syncing your files",
             ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
             ClientState.Paused => "Syncing is paused",
@@ -109,7 +109,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         StorageSummary = HasStorageSummary ? $"{snapshot.FileCount:N0} files · {FormatSize(snapshot.CloudBytes)} in cloud · {FormatSize(snapshot.LocalBytes)} on this PC" : "";
         BucketLabel = IsConfigured ? settings.BucketName : "Cloud storage";
         PauseLabel = IsTransferPauseActive ? "Resume syncing" : "Pause syncing";
-        IsProgressVisible = (snapshot.State is ClientState.Syncing or ClientState.Connecting) && progress.Label.Length > 0;
+        IsProgressVisible = snapshot.DeletionItem is null && (snapshot.State is ClientState.Syncing or ClientState.Connecting) && progress.Label.Length > 0;
         Progress = progress.Value;
         ProgressLabel = progress.Label;
         IsProgressIndeterminate = progress.IsIndeterminate;
@@ -352,6 +352,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
     {
         ActivityKind.Upload => Event.Completed ? "Uploaded" : "Uploading",
         ActivityKind.Download => Event.Completed ? "Downloaded" : "Downloading",
+        ActivityKind.Delete when Event.Message.StartsWith("Permanently deleted", StringComparison.Ordinal) => "Permanently deleted",
         ActivityKind.Delete => "Removed",
         ActivityKind.Restore => "Restored",
         ActivityKind.Backup when Event.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",
@@ -418,8 +419,8 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public string FileName => _transfer.RelativePath.Replace('\\', '/').Split('/').Last();
     public string Path => _transfer.RelativePath;
     public string Location => string.IsNullOrEmpty(_transfer.RootName) ? Path : $"{_transfer.RootName} · {Path}";
-    public string Glyph => _transfer.Kind == ActivityKind.Download ? "\uE896" : "\uE898";
-    public string Phase => _transfer.Phase switch
+    public string Glyph => _transfer.Kind == ActivityKind.Delete ? "\uE74D" : _transfer.Kind == ActivityKind.Download ? "\uE896" : "\uE898";
+    public string Phase => _transfer.OperationLabel ?? _transfer.Phase switch
     {
         TransferPhase.Queued => _transfer.Kind == ActivityKind.Download ? "Queued for download" : "Queued for upload",
         TransferPhase.Hashing => _transfer.Kind == ActivityKind.Download ? "Preparing download" : "Preparing upload",

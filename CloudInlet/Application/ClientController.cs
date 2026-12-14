@@ -336,9 +336,12 @@ public sealed partial class ClientController : IAsyncDisposable
             try { await cloud.CleanupAbandonedUploadsAsync(ct); }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Information, "", "Pending upload cleanup will retry when B2 is available.")); }
+            var live = Web.ActivityFor(GetB2TransferRoot(settings.BucketId, settings.BucketName), settings.Prefix,
+                loc => loc.AccountId == settings.AccountId || UsesBackupBucket(loc));
             _engine = new SyncEngine(cloud, placeholders, manifest, settings,
                 Path.Combine(_storage.DirectoryPath, "Recovery"),
-                value => AddActivity(value with { Location = new(settings.RootPath, null, value.Path, settings.BucketId, settings.Prefix) }), SetStatus,
+                live.Events(value => AddActivity(value with { Location = new(settings.RootPath, null, value.Path, settings.BucketId, settings.Prefix) })),
+                live.Status(SetStatus),
                 () => SystemIntegration.GetPauseReason(Settings), BuildInfo.ProductName, Web.ChangeFeed(GetB2TransferRoot(settings.BucketId, settings.BucketName)));
             foreach (var folder in settings.CustomBackups)
             {
@@ -612,11 +615,13 @@ public sealed partial class ClientController : IAsyncDisposable
                     await HydrateTrackedAsync(cloud, file, folder.Prefix, folder.Name, offset, length, destination, token,
                         new(folder.SourcePath, folder.Name, "", activitySettings.BucketId, folder.Prefix));
                 }, ct, manifest.PrepareForNewRegistration, SyncRootMigrationIdentity.IsCanonical(Settings, folder.SourcePath));
+            var live = Web.ActivityFor(GetB2TransferRoot(activitySettings.BucketId, activitySettings.BucketName), folder.Prefix,
+                loc => loc.AccountId == activitySettings.AccountId || UsesBackupBucket(loc));
             var engine = new SyncEngine(cloud, placeholders, manifest, CustomSettings(folder),
                 Path.Combine(_storage.DirectoryPath, "Recovery", folder.Name),
-                value => AddActivity(value with { Path = folder.Name + "/" + value.Path,
-                    Location = new(folder.SourcePath, folder.Name, value.Path, activitySettings.BucketId, folder.Prefix) }),
-                value => { _customSnapshots[folder.Name] = value; PublishAggregate(); },
+                live.Events(value => AddActivity(value with { Path = folder.Name + "/" + value.Path,
+                    Location = new(folder.SourcePath, folder.Name, value.Path, activitySettings.BucketId, folder.Prefix) })),
+                live.Status(value => { _customSnapshots[folder.Name] = value; PublishAggregate(); }),
                 () => SystemIntegration.GetPauseReason(Settings), folder.Name, Web.ChangeFeed(GetB2TransferRoot(Settings.BucketId, Settings.BucketName)));
             if (!_customRoots.TryAdd(folder.Name, new(folder, placeholders, engine)))
                 throw new IOException("A custom backup with this name is already active.");
@@ -860,6 +865,7 @@ public sealed partial class ClientController : IAsyncDisposable
         static int Rank(ClientState state) => state switch { ClientState.Attention => 6, ClientState.Offline => 5,
             ClientState.Connecting => 4, ClientState.Syncing => 3, ClientState.Paused => 2, ClientState.NotConnected => 0, _ => 1 };
         var selected = all.MaxBy(item => Rank(item.Snapshot.State));
+        var deletions = all.Select(item => item.Snapshot.DeletionItem).OfType<TransferSnapshot>().ToArray();
         var message = selected.Snapshot.Message;
         var reviewed = all.Where(item => item.Snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)).ToArray();
         var pending = all.Sum(item => item.Snapshot.Pending);
@@ -879,9 +885,9 @@ public sealed partial class ClientController : IAsyncDisposable
             UploadBytesPerSecond = all.Sum(item => item.Snapshot.UploadBytesPerSecond),
             DownloadBytesPerSecond = all.Sum(item => item.Snapshot.DownloadBytesPerSecond) +
                 (hydrations.Any(item => item.Phase == TransferPhase.Downloading) ? _nativeDownloadSpeed.BytesPerSecond : 0),
-            Transfers = hydrations.Concat(all.SelectMany(item => item.Snapshot.Transfers))
+            Transfers = deletions.Concat(hydrations).Concat(all.SelectMany(item => item.Snapshot.Transfers))
                 .OrderBy(item => item.Phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying ? 1 : 0).Take(256).ToArray(),
-            ActiveTransfers = all.Sum(item => item.Snapshot.ActiveTransfers) + hydrations.Count(item => item.Phase != TransferPhase.Queued),
+            ActiveTransfers = deletions.Length + all.Sum(item => item.Snapshot.ActiveTransfers) + hydrations.Count(item => item.Phase != TransferPhase.Queued),
             QueuedTransfers = all.Sum(item => item.Snapshot.QueuedTransfers) + hydrations.Count(item => item.Phase == TransferPhase.Queued) };
         if (_hydrations.Count > 0 && Snapshot.State is not (ClientState.Attention or ClientState.Offline or ClientState.Paused))
             Snapshot = Snapshot with { State = ClientState.Syncing, Message = "Downloading your files" };

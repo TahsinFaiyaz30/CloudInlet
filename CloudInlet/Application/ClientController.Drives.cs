@@ -174,11 +174,14 @@ public sealed partial class ClientController
                     objects.Prefix != Core.Sync.ConnectorPaths.NormalizePrefix(location.Path)))
                     throw new IOException("The connector selected a different storage location.");
             }
+            var live = Web.ActivityFor(location, location.Path);
             var drive = new ConnectorDrive(endpoint, writable ? provider.Capabilities : DriveCapabilities,
                 () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location), plan.Label)
             {
+                DeletionFinished = live.Events(AddActivity),
                 DeletionChanged = (id, snapshot) =>
                 {
+                    if (snapshot is not null) live.Observe(snapshot);
                     var key = "drive:" + id.ToString("N");
                     if (snapshot is null) _cloudTransferSnapshots.TryRemove(key, out _);
                     else _cloudTransferSnapshots[key] = snapshot with { Message = $"{letter}: {snapshot.Message}" };

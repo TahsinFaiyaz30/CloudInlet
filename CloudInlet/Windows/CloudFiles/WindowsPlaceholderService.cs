@@ -49,6 +49,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
     private readonly Callback _cancelCallback;
     private readonly Callback _validateCallback;
     private readonly Callback _closeCallback;
+    private readonly Callback _deleteCallback;
     private readonly CallbackRegistration[] _callbacks;
     private CancellationTokenSource _lifetime = new();
     private HydrationHandler? _hydrate;
@@ -76,12 +77,14 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         _cancelCallback = OnCancelFetchData;
         _validateCallback = OnValidateData;
         _closeCallback = OnFileClosed;
+        _deleteCallback = OnDeleteRequest;
         _callbacks =
         [
             new() { Type = 0, Function = Marshal.GetFunctionPointerForDelegate(_fetchCallback) },
             new() { Type = 1, Function = Marshal.GetFunctionPointerForDelegate(_validateCallback) },
             new() { Type = 2, Function = Marshal.GetFunctionPointerForDelegate(_cancelCallback) },
             new() { Type = 6, Function = Marshal.GetFunctionPointerForDelegate(_closeCallback) },
+            new() { Type = 9, Function = Marshal.GetFunctionPointerForDelegate(_deleteCallback) },
             new() { Type = uint.MaxValue, Function = IntPtr.Zero },
         ];
     }
@@ -148,6 +151,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
                 _lifetime = new CancellationTokenSource();
                 _hydrate = hydrate;
                 _root = root;
+                _trashItems.Clear();
                 _checksumRestarts.Clear();
                 _checksumGenerations.Clear();
                 _cacheVerified.Clear();
@@ -661,6 +665,14 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
             // Disconnect releases waiting user I/O. Registration and user data remain for the next run.
             Check(CfDisconnectSyncRoot(_connection));
             _connection = 0;
+            // Windows remembers the pre-delete acknowledgement requirement even
+            // after disconnect. Release it for offline files before leaving the root.
+            if (_root is { } root)
+            {
+                var offline = _callbacks.Where(callback => callback.Type != 9).ToArray();
+                if (CfConnectSyncRoot(root, offline, IntPtr.Zero, 4, out var offlineConnection) >= 0)
+                    Check(CfDisconnectSyncRoot(offlineConnection));
+            }
             await DrainWorkersAsync().ConfigureAwait(false);
             _pinWorker = null;
             _knownPinStates.Clear();
@@ -741,6 +753,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         GC.KeepAlive(_cancelCallback);
         GC.KeepAlive(_validateCallback);
         GC.KeepAlive(_closeCallback);
+        GC.KeepAlive(_deleteCallback);
     }
 
     private void OnFetchData(in CallbackInfo info, in CallbackParameters parameters) => OnData(info, parameters, validateOnly: false);

@@ -9,6 +9,7 @@ namespace CloudInlet.Windows.Drives;
 internal sealed partial class ConnectorDrive
 {
     internal Action<Guid, SyncSnapshot?>? DeletionChanged { get; init; }
+    internal Action<ActivityEvent>? DeletionFinished { get; init; }
 
     internal const ConnectorCapabilities WriteCapabilities = ConnectorCapabilities.Write | ConnectorCapabilities.Verify;
     internal bool Writable => capabilities.HasFlag(WriteCapabilities);
@@ -150,9 +151,20 @@ internal sealed partial class ConnectorDrive
                     {
                         await CloudDeletion.RunAsync(objects.Store, objects.Container, current, permanent,
                             entry.RelativePath, (message, value) => DeletionChanged?.Invoke(id,
-                                new(ClientState.Syncing, message) { Deletion = value }), ct).ConfigureAwait(false);
+                                new(ClientState.Syncing, message)
+                                {
+                                    Deletion = value,
+                                    DeletionItem = CloudDeletion.Item("drive:" + id, Label, null, entry.RelativePath, message, value)
+                                }), ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        DeletionFinished?.Invoke(new(DateTimeOffset.UtcNow, ActivityKind.Error, entry.RelativePath, "Drive deletion was not confirmed."));
+                        throw;
                     }
                     finally { DeletionChanged?.Invoke(id, null); }
+                    DeletionFinished?.Invoke(new(DateTimeOffset.UtcNow, ActivityKind.Delete, entry.RelativePath,
+                        permanent ? "Permanently deleted the reviewed cloud versions." : "Removed from cloud files."));
                 }
             }
             else if (!entry.IsFolder) await source.DeleteSourceAsync(entry, ct).ConfigureAwait(false);

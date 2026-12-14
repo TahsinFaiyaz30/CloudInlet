@@ -6,6 +6,8 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
 {
     public double BytesPerSecond { get; init; }
     public string? LocalRoot { get; init; }
+    public CloudDeletionProgress? Deletion { get; init; }
+    public string? OperationLabel { get; init; }
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
 public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync, Review, Waiting, Retrying }
@@ -26,6 +28,7 @@ public sealed record SyncSnapshot(ClientState State, string Message, int Pending
     long TransferredBytes = 0, long TransferTotalBytes = 0, DateTimeOffset? LastSync = null)
 {
     public CloudDeletionProgress? Deletion { get; init; }
+    public TransferSnapshot? DeletionItem { get; init; }
     public IReadOnlyList<TransferSnapshot> Transfers { get; init; } = [];
     /// <summary>False while any participating transfer is still discovering its full inventory.</summary>
     public bool TransferTotalKnown { get; init; } = true;

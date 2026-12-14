@@ -2,6 +2,14 @@
 
 The x64 EXE, MSI, portable and MSIX builds use the same in-app catalog and download provider code on demand. Open **Cloud services**, choose **Backblaze B2** or **OneDrive**, select **Install**, and review its publisher and source. A new profile contains zero providers. Opening this page fetches signed metadata. Installing the reviewed plan fetches the selected provider and its required dependencies. Backblaze B2 and OneDrive use the same signed package format and transfer SDK. This PC is part of the host. S3, Azure Blob Storage, Google Cloud Storage and Google Drive are prospective connectors.
 
+## Windows Trash and live activity in SDK 1.6
+
+A writable Trash view implements <code>ICloudStore.PurgeTrashItemAsync</code>. Only an explicit Windows delete of a projected file can call it. Match the current bucket, backup prefix, immutable version and recovery metadata before removing that exact object. Return only on confirmation. Refuse unrelated objects and ambiguous version chains. The default implementation rejects the request and keeps the file. A missing item in a scan, an incomplete listing or a move to another path is never permission for permanent deletion.
+
+B2 1.0.13 uses resumable parts for large Trash moves starting at 256 MiB when provider part sizes allow. Each confirmed part contributes once. An uncertain single copy reports <code>AwaitingConfirmation</code> while it checks the existing receipt. The source stays in place until the connector verifies the copy.
+
+Hosted gateways can advertise <code>activity</code> in their owner capabilities. The Windows app shares progress for matching live accounts, containers and prefixes. Independent gateways provide their own owner-only <code>GET /v1/activity</code> snapshots. See the [CloudInlet Web gateway contract](https://github.com/TahsinFaiyaz30/CloudInlet-Web#live-activity).
+
 ## Windows sync and web access in SDK 1.5
 
 SDK 1.5 adds `ICloudStore.DeleteReviewedAsync` for cloud deletion progress. Older packs still use `HideReviewedAsync` or `DeleteHistoryReviewedAsync`. Report `CloudDeletionProgress` inline while the operation runs. Use acknowledged bytes for server-side copies, include resumed parts once and count versions only after the provider confirms removal. Leave unknown totals null. Verify the reviewed source and recovery copy before removing the original. Return successfully only when removal is confirmed. The Windows app shows these stages separately from PC uploads and downloads.
@@ -14,7 +22,7 @@ Implement `ICloudChangeFeed` when the provider offers delta queries, a journal o
 
 ### Cloud Trash
 
-With **Permanently delete cloud versions** off, a sync session uses `HideReviewedAsync`. A connector can also implement `ListTrashAsync` to expose deleted objects as on-demand Windows placeholders. Return paths relative to the backup, with a trailing slash for directory markers, and the immutable version to read on open. Return null for unsupported roots. Throw if a page fails so Windows keeps the previous view. The reserved local `.cloudinlet` directory is displayed as **Trash** and excluded from ordinary sync. Manage recovery and permanent removal in Web Trash.
+With **Permanently delete cloud versions** off, a sync session uses `HideReviewedAsync`. A connector can also implement `ListTrashAsync` to expose deleted objects as on-demand Windows placeholders. Return paths relative to the backup, with a trailing slash for directory markers, and the immutable version to read on open. Return null for unsupported roots. Throw if a page fails so Windows keeps the previous view. The reserved local `.cloudinlet` directory is displayed as **Trash** and excluded from ordinary sync. Web Trash supports recovery and permanent removal. SDK 1.6 also supports deleting individual Trash files in Explorer.
 
 The B2 connector coordinates directly with B2. It copies the reviewed version into `.cloudinlet/trash/v1/` at the bucket root, or under the authorized backup prefix for restricted keys. The receipt key is the lowercase SHA-256 of `cloudinlet-trash-v1\n<full name>\n<source file ID>` in UTF-8. The metadata includes `cloudbay_source_id` and the base64url-encoded original name in `cloudinlet_trash_path`. CloudInlet verifies the copy before deleting the exact source version. If older versions could reappear or the key lacks delete permission, it hides the original instead. The extra copy and retained history count toward B2 storage. Bucket lifecycle and retention policies still apply. A PC that disconnects midway must reconnect for remaining commands. No Web connection is required for desktop deletion.
 

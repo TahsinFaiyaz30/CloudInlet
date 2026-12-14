@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CloudInlet.Application;
+using CloudInlet.Core;
+using CloudInlet.Core.Sync;
 using CloudInlet.Core.Transfers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -16,6 +18,43 @@ public sealed class WebWorkspaceTests
     private const string WorkspaceId = "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww";
     private const string ConnectionId = "cccccccccccccccccccccccccccccccc";
     private const string PairId = "pppppppppppppppppppppppppppppppp";
+
+    [TestMethod]
+    public async Task DesktopActivityOnlyPublishesRelativeNamesToTheMatchingLiveAccount()
+    {
+        using var fixture = new WorkspaceFixture();
+        var owner = await fixture.Enroll();
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        var location = new TransferLocation("community", "account", "container", "", "public", "Library");
+        await fixture.Store.ConnectLiveAsync(location, new("fixture-v1", null, null), "1.0.0", true, null, default);
+        var reporter = fixture.Store.ActivityFor(location, "public/Docs/");
+        var deletion = new CloudDeletionProgress(CloudDeletionStage.CopyingToTrash, 12, 42);
+        var row = CloudDeletion.Item("secret-id", "Desktop", @"C:\private", "photo.jpg", "Copying", deletion);
+        var original = fixture.Calls.Count;
+        foreach (var excluded in new[] {fixture.Store.ActivityFor(location, "publicity/"),
+            fixture.Store.ActivityFor(location with {AccountId = "another"}, "public/")})
+        {
+            excluded.Publish(row);
+            await excluded.DrainAsync();
+        }
+        Assert.AreEqual(original, fixture.Calls.Count);
+        reporter.Observe(new(ClientState.Syncing, "private message") { DeletionItem = row });
+        await reporter.DrainAsync();
+        var call = fixture.Calls.Last();
+        Assert.AreEqual("/api/changes/" + ConnectionId + "/activity", call.Path);
+        Assert.AreEqual(WebWorkspace.Proof(owner.OwnerKey), call.Bearer);
+        Assert.IsFalse(call.Body.Contains("private") || call.Body.Contains("secret-id"));
+        using var report = JsonDocument.Parse(call.Body);
+        var entry = report.RootElement.GetProperty("items")[0];
+        Assert.AreEqual("Docs/photo.jpg", entry.GetProperty("path").GetString());
+        Assert.AreEqual(12, entry.GetProperty("step").GetProperty("bytes").GetInt32());
+        reporter.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Delete, "photo.jpg","private message"));
+        await reporter.DrainAsync();
+        using var final = JsonDocument.Parse(fixture.Calls.Last().Body);
+        var result = final.RootElement.GetProperty("items")[0];
+        Assert.AreEqual("completed", result.GetProperty("state").GetString());
+        Assert.AreEqual(entry.GetProperty("id").GetString(), result.GetProperty("id").GetString());
+    }
 
     [TestMethod]
     public void OwnerAndBrowserKeysMatchOtherImplementations()
@@ -374,6 +413,8 @@ public sealed class WebWorkspaceTests
                 "/api/devices/" + PairId => new { revoked = true },
                 "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
+                "/api/live-connections" => new { id = ConnectionId },
+                "/api/changes/" + ConnectionId + "/activity" => new { watching = true },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
                 "/api/pairings/" + PairId + "/status" => PairingState,
                 "/api/pairings/" + PairId + "/close" => PairingState,

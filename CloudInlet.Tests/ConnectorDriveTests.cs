@@ -222,8 +222,10 @@ public sealed class ConnectorDriveTests
         }
     }
 
-    [TestMethod]
-    public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference()
+    [DataTestMethod]
+    [DataRow(4_230_000_007L)]
+    [DataRow(5_000_000_007L)]
+    public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference(long length)
     {
         using var server = new B2TransferEndpointTests.Server();
         server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
@@ -253,6 +255,9 @@ public sealed class ConnectorDriveTests
         var renamed = await drive.FindAsync("renamed.bin", default);
         await drive.DeleteAsync(renamed!, default);
         Assert.IsTrue(updates.Any(s => s?.Deletion?.Stage == CloudDeletionStage.VerifyingTrash && s.Message.Contains("renamed.bin")));
+        var live = updates.OfType<SyncSnapshot>().Select(s => s.DeletionItem!).ToList();
+        Assert.IsTrue(live.All(item => item.RelativePath == "renamed.bin" && item.Kind == ActivityKind.Delete && item.Deletion is not null));
+        Assert.AreEqual(1, live.Select(item => item.Id).Distinct().Count());
         Assert.IsNull(updates.Last());
         updates.Clear();
         Assert.AreEqual(2, server.CopyCalls);
@@ -272,7 +277,6 @@ public sealed class ConnectorDriveTests
 
         permanent = false;
         updates.Clear();
-        const long length = 5_000_000_007;
         server.Seed("big", "bucket", "docs/big.bin", length, null);
         await drive.DeleteAsync((await drive.FindAsync("big.bin", default))!, default);
         var confirmed = updates.Select(s => s?.Deletion)

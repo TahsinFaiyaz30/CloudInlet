@@ -5,6 +5,9 @@ public readonly record struct PlaceholderFileState(bool IsPlaceholder, bool IsHy
 /// <summary>A projection of provider Trash. These items never enter the live file manifest.</summary>
 public interface ICloudTrashView
 {
+    // Only an explicit native delete of a known projection can authorize a purge.
+    // Losing a placeholder or observing a missing file is never a delete request.
+    void SetTrashDeleteHandler(Func<string, CloudObject, CancellationToken, Task>? handler) { }
     Task RefreshTrashAsync(IAsyncEnumerable<(string Path, CloudObject File)> items, CancellationToken token);
 }
 
