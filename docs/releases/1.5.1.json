@@ -8,10 +8,11 @@
       "title": "Folder backup and Storage",
       "items": [
         {
-          "text": "See the backup destination, active folders and location warnings on one page. Use Manage Windows folders to review changes or Add folder to set up a separate one-way backup or two-way sync. Import tools open on demand.",
+          "text": "Choose Windows folders with a switch beside each icon. Select a folder to check its PC and cloud paths. The destination and tools sit alongside your folders, and Add folder offers one-way backup or two-way sync.",
           "commits": [
             "92329edd572db1bee816db245edaa47b39f513f2",
-            "5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93"
+            "5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93",
+            "597a9a04fa5c625b8832f6c50a3a1342a0fcf282"
           ]
         },
         {
@@ -105,7 +106,7 @@
       },
       {
         "label": "Folder backup layout checks",
-        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/5ab7452dee4c664b68ab39d8a4ce8fd0fb8a1d93/CloudInlet/MainWindow.BackupValidation.cs"
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/597a9a04fa5c625b8832f6c50a3a1342a0fcf282/CloudInlet/MainWindow.BackupValidation.cs"
       },
       {
         "label": "Storage and drive layout checks",
