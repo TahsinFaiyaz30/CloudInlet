@@ -1,5 +1,12 @@
 namespace CloudInlet.Core;
 
+public enum CloudDeletionStage { Checking, CopyingToTrash, VerifyingTrash, RemovingOriginal, DeletingVersions }
+
+/// <summary>Provider-confirmed work for one reviewed object. Unknown totals stay null.
+/// Bytes are copied inside storage, never counted as local upload traffic.</summary>
+public sealed record CloudDeletionProgress(CloudDeletionStage Stage, long BytesCopied = 0,
+    long? TotalBytes = null, int VersionsDeleted = 0, int? TotalVersions = null);
+
 public interface ICloudStore : IDisposable
 {
     // The legacy account setup entry points are optional for an already authenticated Windows sync session.
@@ -65,6 +72,12 @@ public interface ICloudStore : IDisposable
             finally { TransferResources.Hashing.Release(); }
         }
     }
+    /// <summary>Report progress inline until completion. Success means the reviewed removal
+    /// has been confirmed. Existing connectors retain their reviewed deletion behavior.</summary>
+    Task DeleteReviewedAsync(string bucketId, CloudObject expected, bool permanently,
+        IProgress<CloudDeletionProgress>? progress, CancellationToken token) =>
+        permanently ? DeleteHistoryReviewedAsync(bucketId, expected, token) : HideReviewedAsync(bucketId, expected, token);
+
     Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
         Task.FromException(new NotSupportedException("Update this connector to support permanent deletion of reviewed file versions."));
 

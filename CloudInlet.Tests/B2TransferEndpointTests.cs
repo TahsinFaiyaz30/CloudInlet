@@ -1543,7 +1543,7 @@ public sealed class B2TransferEndpointTests
                     Interlocked.Increment(ref StartCalls);
                     _largeBucket = body.GetProperty("bucketId").GetString()!;
                     _starts["large"] = (body.GetProperty("fileName").GetString()!, JsonSerializer.Deserialize<Dictionary<string, string>>(body.GetProperty("fileInfo"))!);
-                    return Json(new { fileId = "large" });
+                    return Json(new { fileId = "large", bucketId = _largeBucket, fileName = _starts["large"].Key });
                 case "b2_list_unfinished_large_files":
                     return Json(new { files = _starts.Select(s => new { fileId = s.Key, bucketId = "bucket", fileName = s.Value.Key, action = "start", fileInfo = s.Value.Info }).ToArray(), nextFileId = (string?)null });
                 case "b2_list_parts":

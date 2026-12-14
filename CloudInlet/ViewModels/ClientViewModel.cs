@@ -80,6 +80,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         {
             ClientState.NotConnected => "Ready to connect",
             ClientState.Connecting => "Connecting to your cloud",
+            ClientState.Syncing when snapshot.Deletion is not null => "Updating cloud storage",
             ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
             ClientState.Paused => "Syncing is paused",

@@ -154,7 +154,11 @@ public sealed partial class B2CloudStore
         await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
     }
 
-    public async Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token)
+    public Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
+        DeleteHistoryCoreAsync(bucketId, expected, null, token);
+
+    private async Task DeleteHistoryCoreAsync(string bucketId, CloudObject expected,
+        IProgress<CloudDeletionProgress>? progress, CancellationToken token)
     {
         ValidateAccess(bucketId, expected.Key, "deleteFiles");
         var history = new List<CloudObject>();
@@ -167,7 +171,12 @@ public sealed partial class B2CloudStore
         if (history.Count == 0) return;
         if (history[0].FileId != expected.FileId) throw new IOException("The current cloud version changed before deletion.");
         // Keep the reviewed head visible until all older versions have gone. New writes have distinct IDs.
-        for (var i = history.Count - 1; i >= 0; i--) await PurgeOldestAsync(bucketId, history[i], token).ConfigureAwait(false);
+        progress?.Report(new(CloudDeletionStage.DeletingVersions, TotalVersions: history.Count));
+        for (var i = history.Count - 1; i >= 0; i--)
+        {
+            await PurgeOldestAsync(bucketId, history[i], token).ConfigureAwait(false);
+            progress?.Report(new(CloudDeletionStage.DeletingVersions, VersionsDeleted: history.Count - i, TotalVersions: history.Count));
+        }
     }
 
     internal async Task PurgeOldestAsync(string bucketId, CloudObject expected, CancellationToken token)

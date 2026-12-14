@@ -740,14 +740,23 @@ public sealed class B2TransportTests
             }
         }));
         await store.ConnectBackupAsync(new("id", "key"), "my-bucket", "CloudInlet/", default);
-        if (scenario == "permanent") await store.DeleteHistoryReviewedAsync("bucket", File, default);
+        var progress = new DeletionLog();
+        if (scenario == "permanent")
+        {
+            await store.DeleteReviewedAsync("bucket", File, true, progress, default);
+            Assert.AreEqual(1, progress.Last().VersionsDeleted);
+            Assert.AreEqual(1, progress.Last().TotalVersions);
+        }
         else if (scenario is "new-version" or "invalid-receipt" or "concurrent-upload")
             await Assert.ThrowsExceptionAsync<IOException>(() => store.HideReviewedAsync("bucket", File, default));
         else
         {
             if (scenario == "interrupted")
                 await Assert.ThrowsExceptionAsync<HttpRequestException>(() => store.HideReviewedAsync("bucket", File, default));
-            await store.HideReviewedAsync("bucket", File, default);
+            await store.DeleteReviewedAsync("bucket", File, false, progress, default);
+            CollectionAssert.AreEqual(new[] { CloudDeletionStage.Checking, CloudDeletionStage.CopyingToTrash,
+                CloudDeletionStage.VerifyingTrash, CloudDeletionStage.RemovingOriginal }, progress.Select(p => p.Stage).ToArray());
+            Assert.AreEqual(File.Size, progress.Last().BytesCopied);
         }
         Assert.AreEqual(scenario != "permanent", copied);
         Assert.AreEqual(scenario == "older-versions", hidden);
@@ -1553,6 +1562,10 @@ public sealed class B2TransportTests
         return response;
     }
 
+    private sealed class DeletionLog : List<CloudDeletionProgress>, IProgress<CloudDeletionProgress>
+    {
+        public void Report(CloudDeletionProgress value) => Add(value);
+    }
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => send(request, cancellationToken);

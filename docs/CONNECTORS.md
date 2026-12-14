@@ -2,7 +2,11 @@
 
 The x64 EXE, MSI, portable and MSIX builds use the same in-app catalog and download provider code on demand. Open **Cloud services**, choose **Backblaze B2** or **OneDrive**, select **Install**, and review its publisher and source. A new profile contains zero providers. Opening this page fetches signed metadata. Installing the reviewed plan fetches the selected provider and its required dependencies. Backblaze B2 and OneDrive use the same signed package format and transfer SDK. This PC is part of the host. S3, Azure Blob Storage, Google Cloud Storage and Google Drive are prospective connectors.
 
-## Windows sync and web access in SDK 1.4
+## Windows sync and web access in SDK 1.5
+
+SDK 1.5 adds `ICloudStore.DeleteReviewedAsync` for cloud deletion progress. Older packs still use `HideReviewedAsync` or `DeleteHistoryReviewedAsync`. Report `CloudDeletionProgress` inline while the operation runs. Use acknowledged bytes for server-side copies, include resumed parts once and count versions only after the provider confirms removal. Leave unknown totals null. Verify the reviewed source and recovery copy before removing the original. Return successfully only when removal is confirmed. The Windows app shows these stages separately from PC uploads and downloads.
+
+B2 1.0.12 reports copy, verification, removal and permanent version deletion. A single server-side copy has no intermediate byte receipts. Multipart copies report each verified part.
 
 A provider with the **WindowsSync** capability can implement `IWindowsSyncConnector` on an authenticated account session. Return the selected location's immutable storage identity, container, normalized prefix and version-aware store. CloudInlet uses this binding to register a Windows Files On-Demand folder, hydrate ranges, reconcile changes and retain its SQLite checkpoint. The owner chooses **Folder backup → Sync a Windows folder with a connector**. Keep the storage identity stable across credential renewals. The original B2 setup continues to open its historical registrations.
 

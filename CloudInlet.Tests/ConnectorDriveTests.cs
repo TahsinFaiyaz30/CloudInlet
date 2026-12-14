@@ -239,13 +239,20 @@ public sealed class ConnectorDriveTests
         var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
         var binding = await store.OpenWindowsSyncAsync(location, default);
         bool permanent = false;
-        var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => permanent, binding, () => store.OpenEndpoint(location));
+        var updates = new List<SyncSnapshot?>();
+        var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => permanent, binding, () => store.OpenEndpoint(location))
+        {
+            DeletionChanged = (_, snapshot) => updates.Add(snapshot)
+        };
         var original = await drive.FindAsync("report.bin", default);
         await drive.TransferAsync(original!, "renamed.bin", null, true, default);
         Assert.AreEqual(1, server.CopyCalls);
         Assert.IsNull(await drive.FindAsync("report.bin", default));
         var renamed = await drive.FindAsync("renamed.bin", default);
         await drive.DeleteAsync(renamed!, default);
+        Assert.IsTrue(updates.Any(s => s?.Deletion?.Stage == CloudDeletionStage.VerifyingTrash && s.Message.Contains("renamed.bin")));
+        Assert.IsNull(updates.Last());
+        updates.Clear();
         Assert.AreEqual(2, server.CopyCalls);
         Assert.IsNull(await drive.FindAsync("renamed.bin", default));
         var trash = JsonSerializer.SerializeToElement(server.Files.Single().Value);
@@ -253,11 +260,30 @@ public sealed class ConnectorDriveTests
         permanent = true;
         server.Seed("next", "bucket", "docs/another.bin", 127, B2TransferEndpointTests.Server.Digest(127));
         await drive.DeleteAsync((await drive.FindAsync("another.bin", default))!, default);
+        Assert.IsTrue(updates.Any(s => s?.Deletion?.VersionsDeleted == 1));
+        Assert.IsNull(updates.Last());
         Assert.AreEqual(2, server.CopyCalls);
         Assert.AreEqual(0, server.DownloadCalls);
         Assert.AreEqual(0, server.UploadCalls);
         Assert.AreEqual(1, server.Files.Count);
         Assert.IsFalse(server.Files.ContainsKey("next"));
+
+        permanent = false;
+        updates.Clear();
+        const long length = 5_000_000_007;
+        server.Seed("big", "bucket", "docs/big.bin", length, null);
+        await drive.DeleteAsync((await drive.FindAsync("big.bin", default))!, default);
+        var confirmed = updates.Select(s => s?.Deletion)
+            .Where(p => p is { Stage: CloudDeletionStage.CopyingToTrash, BytesCopied: > 0 })
+            .Select(p => p!.BytesCopied).ToArray();
+        Assert.IsTrue(confirmed.Length > 1);
+        Assert.AreEqual(server.PartCopyCalls, confirmed.Length);
+        CollectionAssert.AreEqual(confirmed.Distinct().Order().ToArray(), confirmed);
+        Assert.AreEqual(length, confirmed.Last());
+        Assert.IsNull(updates.Last());
+        Assert.IsFalse(server.Files.ContainsKey("big"));
+        Assert.AreEqual(0, server.DownloadCalls);
+        Assert.AreEqual(0, server.UploadCalls);
     }
 
     [TestMethod]

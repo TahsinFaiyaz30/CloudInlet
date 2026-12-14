@@ -9,6 +9,22 @@ namespace CloudInlet.Tests;
 public sealed class ProgressPresentationTests
 {
     [TestMethod]
+    public void CloudDeletionUsesConfirmedPartsAndVersionsInsteadOfTransferTraffic()
+    {
+        var snapshot = new SyncSnapshot(ClientState.Syncing, "Cloud Trash") {
+            Deletion = new(CloudDeletionStage.CopyingToTrash, TotalBytes: 400) };
+        Assert.IsTrue(ProgressPresentation.ForSnapshot(snapshot).IsIndeterminate);
+        var copied = ProgressPresentation.ForSnapshot(snapshot with { Deletion = new(CloudDeletionStage.CopyingToTrash, 100, 400) });
+        Assert.AreEqual(25d, copied.Value);
+        var deleted = ProgressPresentation.ForSnapshot(snapshot with {
+            Deletion = new(CloudDeletionStage.DeletingVersions, VersionsDeleted: 2, TotalVersions: 5) });
+        Assert.AreEqual(40d, deleted.Value);
+        StringAssert.Contains(deleted.Label, "2 of 5");
+        Assert.IsTrue(ProgressPresentation.ForSnapshot(snapshot with {
+            Deletion = new(CloudDeletionStage.RemovingOriginal, 400, 400) }).IsIndeterminate);
+    }
+
+    [TestMethod]
     public void KnownByteProgressShowsMeasuredPercentAndBothSizes()
     {
         var progress = ProgressPresentation.ForBytes(1048576, 2097152);

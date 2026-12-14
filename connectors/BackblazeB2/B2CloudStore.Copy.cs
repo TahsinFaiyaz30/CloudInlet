@@ -35,7 +35,8 @@ public sealed partial class B2CloudStore
     }
 
     private async Task<CloudObject> CopyToCoreAsync(string destinationBucketId, string destinationKey, CloudObject source,
-        string operationId, CancellationToken cancellationToken, string? trashPath = null)
+        string operationId, CancellationToken cancellationToken, string? trashPath = null,
+        IProgress<CloudDeletionProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ValidateKey(destinationKey); ValidateAccess(destinationBucketId, destinationKey, "writeFiles");
@@ -160,6 +161,15 @@ public sealed partial class B2CloudStore
             }
         }
         var hashes = await ReadCopyPartsAsync(entry, cancellationToken).ConfigureAwait(false);
+        // Include previously accepted parts. Serialize callbacks so concurrent
+        // acknowledgments cannot move a progress bar backwards.
+        long confirmed = 0;
+        if (progress is not null)
+        {
+            for (var i = 0; i < hashes.Length; i++)
+                if (hashes[i] is not null) confirmed += Math.Min(partSize, source.Size - i * partSize);
+            if (confirmed > 0) progress.Report(new(CloudDeletionStage.CopyingToTrash, confirmed, source.Size));
+        }
         await Parallel.ForEachAsync(Enumerable.Range(0, hashes.Length).Where(i => hashes[i] is null),
             new ParallelOptions { MaxDegreeOfParallelism = Volatile.Read(ref _connections), CancellationToken = cancellationToken }, async (i, token) =>
             {
@@ -173,6 +183,8 @@ public sealed partial class B2CloudStore
                         LongValue(copied.RootElement, "contentLength") != count || !IsSha1(OptionalString(copied.RootElement, "contentSha1")))
                         throw new InvalidDataException("Backblaze returned a mismatched copied part acknowledgment.");
                     hashes[i] = RequiredString(copied.RootElement, "contentSha1");
+                    if (progress is not null)
+                        lock (hashes) progress.Report(new(CloudDeletionStage.CopyingToTrash, confirmed += count, source.Size));
                 }
                 finally { _uploadRequests.Exit(); }
             }).ConfigureAwait(false);
