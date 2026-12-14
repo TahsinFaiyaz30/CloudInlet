@@ -50,7 +50,10 @@ public sealed partial class MainWindow
             var permissions = new StackPanel { Spacing = 2 };
             permissions.Children.Add(changes);
             permissions.Children.Add(access);
-            var options = SourceImportDialog.PairedContent(letterBox, permissions, 240);
+            var label = new TextBox { Header = "Name in File Explorer (optional)", MaxLength = 120 };
+            var options = new StackPanel { Spacing = 12 };
+            options.Children.Add(SourceImportDialog.PairedContent(letterBox, label, 140));
+            options.Children.Add(permissions);
             options.Visibility = Visibility.Collapsed;
             CloudLocationPicker? selection = null;
             void UpdateAccess()
@@ -58,6 +61,7 @@ public sealed partial class MainWindow
                 dialog.IsPrimaryButtonEnabled = selection is { IsWorking: false, Location: not null };
                 options.Visibility = dialog.IsPrimaryButtonEnabled ? Visibility.Visible : Visibility.Collapsed;
                 if (selection?.Location is not { } location) return;
+                label.PlaceholderText = ConnectorDrive.DisplayLabel(location);
                 var supported = _controller.Connectors.AvailableProviders(ConnectorDrive.WriteCapabilities)
                     .Any(service => service.Id == location.Provider);
                 changes.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
@@ -82,7 +86,7 @@ public sealed partial class MainWindow
             _mountOperation = operation;
             SetDriveProgress($"Connecting {letter}…", true);
             await _controller.MountDriveAsync(letter[0], selected, operation.Token,
-                allowChanges: changes.Visibility == Visibility.Visible && changes.IsChecked == true);
+                allowChanges: changes.Visibility == Visibility.Visible && changes.IsChecked == true, label: label.Text);
             if (!_closed) ShowInfo($"{letter} is ready in File Explorer.");
         }
         catch (OperationCanceledException) { }
@@ -177,7 +181,8 @@ public sealed partial class MainWindow
             MountedDrivesPanel.Children.Add(new SettingsCard
             {
                 HeaderIcon = FluentIcons.Create(retry ? "warning" : drive.Connecting || drive.Writable ? "storage" : "lock"),
-                Header = $"{ConnectorDrive.DisplayLabel(location)} ({drive.Letter}:)", Description = detail,
+                Header = $"{ConnectorDrive.DisplayLabel(location, drive.Label)} ({drive.Letter}:)",
+                Description = drive.Label is not null && !retry && !drive.Connecting ? $"{location.DisplayName}  ·  {detail}" : detail,
                 Content = controls
             });
         }

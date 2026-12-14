@@ -70,6 +70,8 @@ public sealed class ConnectorDriveTests
     {
         var location = new TransferLocation("example", "private-account", "private-container", "", "", "team-photos");
         Assert.AreEqual("team-photos", ConnectorDrive.DisplayLabel(location));
+        Assert.AreEqual("Work archive", ConnectorDrive.DisplayLabel(location with { Path = "2026/Archive/" }, " Work archive "));
+        Assert.AreEqual("team-photos", ConnectorDrive.DisplayLabel(location, "<>:"));
         Assert.AreEqual("team-photos · Archive", ConnectorDrive.DisplayLabel(location with { Path = "2026/Archive/" }));
         Assert.AreEqual("team-photos", ConnectorDrive.DisplayLabel(location with { Path = "team-photos/" }));
         Assert.AreEqual("CloudInlet", ConnectorDrive.DisplayLabel(location with { DisplayName = "\n<>:\u202e" }));

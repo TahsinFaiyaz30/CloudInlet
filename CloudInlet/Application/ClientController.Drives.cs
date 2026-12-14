@@ -11,8 +11,11 @@ public sealed partial class ClientController
 {
     internal const ConnectorCapabilities DriveCapabilities = ConnectorCapabilities.Browse | ConnectorCapabilities.Read;
     internal sealed record DriveSelection(char Letter, TransferLocation Location, string Account,
-        bool Writable = false, string? Issue = null, bool Connecting = false);
-    internal sealed record DrivePlan(char Letter, TransferLocation Location, bool AllowChanges, string? Mapping = null);
+        bool Writable = false, string? Issue = null, bool Connecting = false, string? Label = null);
+    internal sealed record DrivePlan(char Letter, TransferLocation Location, bool AllowChanges, string? Mapping = null)
+    {
+        public string? Label { get; init; }
+    }
     private sealed record Mount(DriveRuntime Host, IDisposable? Session);
     private readonly SemaphoreSlim _driveGate = new(1, 1);
     private readonly ConcurrentDictionary<char, DriveSelection> _driveSelections = new();
@@ -72,7 +75,7 @@ public sealed partial class ClientController
             foreach (var plan in plans)
             {
                 _drivePlans.Add(plan.Letter, plan);
-                _driveSelections[plan.Letter] = new(plan.Letter, plan.Location, plan.Location.Provider, Connecting: true);
+                _driveSelections[plan.Letter] = new(plan.Letter, plan.Location, plan.Location.Provider, Connecting: true, Label: plan.Label);
             }
         }
         catch (Exception e) when (e is IOException or InvalidDataException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
@@ -105,7 +108,7 @@ public sealed partial class ClientController
         try
         {
             if (!_drivePlans.TryGetValue(letter, out var plan) || _mounts.ContainsKey(letter)) return;
-            _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Connecting: true);
+            _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Connecting: true, Label: plan.Label);
             NotifyChanged();
             try
             {
@@ -118,14 +121,14 @@ public sealed partial class ClientController
                 var reason = error is OperationCanceledException ? "Connection cancelled." :
                     !DriveRuntime.IsAvailable(letter) ? "Letter in use. Remove this drive and choose another letter." :
                     "Couldn’t reconnect. Check the account and network, then retry.";
-                _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Issue: reason);
+                _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Issue: reason, Label: plan.Label);
                 throw;
             }
         }
         finally { _driveGate.Release(); NotifyChanged(); }
     }
 
-    internal async Task MountDriveAsync(char letter, TransferLocation location, CancellationToken token, bool allowChanges = true)
+    internal async Task MountDriveAsync(char letter, TransferLocation location, CancellationToken token, bool allowChanges = true, string? label = null)
     {
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
         await _driveGate.WaitAsync(operation.Token);
@@ -133,7 +136,10 @@ public sealed partial class ClientController
         {
             if (DriveSettingsError is not null) throw new IOException(DriveSettingsError);
             if (_driveSelections.ContainsKey(letter)) throw new IOException("This drive letter is already assigned.");
-            var plan = new DrivePlan(letter, location, allowChanges);
+            var plan = new DrivePlan(letter, location, allowChanges)
+            {
+                Label = string.IsNullOrWhiteSpace(label) ? null : ConnectorDrive.DisplayLabel(location, label)
+            };
             ValidateDrivePlan(plan);
             try { await ConnectDriveAsync(plan, operation.Token); }
             catch { _driveSelections.TryRemove(letter, out _); throw; }
@@ -150,7 +156,7 @@ public sealed partial class ClientController
         var account = ServiceAccounts(provider).SingleOrDefault(a => a.Id == location.AccountId);
         if (account.Id is null) throw new IOException("Reconnect the selected account in Cloud services.");
         var writable = allowChanges && provider.Capabilities.HasFlag(ConnectorDrive.WriteCapabilities);
-        _driveSelections[letter] = new(letter, location, account.Name, Connecting: true);
+        _driveSelections[letter] = new(letter, location, account.Name, Connecting: true, Label: plan.Label);
         var (connector, owner) = await OpenTransferSessionAsync(location.Provider, location.AccountId, token, isolated: true);
         DriveRuntime? host = null;
         try
@@ -169,7 +175,7 @@ public sealed partial class ClientController
                     throw new IOException("The connector selected a different storage location.");
             }
             var drive = new ConnectorDrive(endpoint, writable ? provider.Capabilities : DriveCapabilities,
-                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location))
+                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location), plan.Label)
             {
                 DeletionChanged = (id, snapshot) =>
                 {
@@ -185,7 +191,7 @@ public sealed partial class ClientController
             WriteDrivePlans(DriveFile, [.. _drivePlans.Values.Where(p => p.Letter != letter), plan]);
             _drivePlans[letter] = plan;
             _mounts.Add(letter, new(host, owner));
-            _driveSelections[letter] = new(letter, location, account.Name, writable);
+            _driveSelections[letter] = new(letter, location, account.Name, writable, Label: plan.Label);
         }
         catch
         {
@@ -210,7 +216,7 @@ public sealed partial class ClientController
             try { WriteDrivePlans(DriveFile, _drivePlans.Values.Where(p => p.Letter != letter).ToArray()); }
             catch
             {
-                _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Issue: "Couldn’t save the change. Try removing this drive again.");
+                _driveSelections[letter] = new(letter, plan.Location, plan.Location.Provider, Issue: "Couldn’t save the change. Try removing this drive again.", Label: plan.Label);
                 throw;
             }
             _drivePlans.Remove(letter);

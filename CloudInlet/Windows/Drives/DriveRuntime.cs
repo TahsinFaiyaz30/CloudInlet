@@ -80,25 +80,41 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
                 new Win32Exception(result).Message);
         _mapped = true;
         ct.ThrowIfCancellationRequested();
-        await Task.Run(SetExplorerLabel, ct).ConfigureAwait(false);
+        // WNet can return before Explorer has created the item for a reused letter.
+        // Look up the mapped root afresh and verify each rename through This PC.
+        foreach (var delay in new[] { 0, 120, 350, 800 })
+        {
+            if (delay > 0) await Task.Delay(delay, ct).ConfigureAwait(false);
+            if (await Task.Run(TrySetExplorerLabel, ct).ConfigureAwait(false)) return;
+        }
+        System.Diagnostics.Trace.TraceWarning("Explorer did not confirm the virtual drive name.");
     }
 
-    private void SetExplorerLabel()
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern void SHChangeNotify(uint eventId, uint flags, string path, IntPtr second);
+
+    private bool TrySetExplorerLabel()
     {
         // Rename the exact mapped item in This PC. This does not rename the
         // WebDAV share or change a label on the underlying storage.
         try
         {
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
-            dynamic item = shell.NameSpace(17).ParseName(Device); // ssfDRIVES
-            if (item is not null && string.Equals((string)item.Path, Device + @"\", StringComparison.OrdinalIgnoreCase)
-                && IsOwnMapping(Device, Remote))
-                item.Name = _drive.Label;
+            var root = Device + @"\";
+            dynamic drives = shell.NameSpace(17); // ssfDRIVES
+            dynamic item = drives.ParseName(Device);
+            if (item is null || !string.Equals((string)item.Path, root, StringComparison.OrdinalIgnoreCase) ||
+                !IsOwnMapping(Device, Remote)) return false;
+            item.Name = _drive.Label;
+            SHChangeNotify(0x00002000, 0x0005, root, IntPtr.Zero); // SHCNE_UPDATEITEM, SHCNF_PATHW
+            dynamic refreshed = drives.ParseName(Device);
+            return refreshed is not null && ((string)refreshed.Name).Contains(_drive.Label, StringComparison.Ordinal);
         }
         catch (Exception error)
         {
             // A working drive remains usable even if the shell is unavailable.
             System.Diagnostics.Trace.TraceWarning("Could not set the Explorer drive label (0x{0:X8}).", error.HResult);
+            return false;
         }
     }
 

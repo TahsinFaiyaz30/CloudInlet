@@ -8,15 +8,15 @@ namespace CloudInlet.Windows.Drives;
 /// <summary>One connector endpoint per drive. This is independent of Windows sync roots.</summary>
 internal sealed partial class ConnectorDrive(ITransferEndpoint source, ConnectorCapabilities capabilities,
     Func<bool>? permanentDelete = null, WindowsSyncBinding? objects = null,
-    Func<ITransferEndpoint>? openDestination = null)
+    Func<ITransferEndpoint>? openDestination = null, string? label = null)
 {
     internal readonly TransferEntry Root = new("", "", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
-    internal string Label { get; } = DisplayLabel(source.Location);
+    internal string Label { get; } = DisplayLabel(source.Location, label);
     private readonly SemaphoreSlim _reads = new(4);
 
     // Only presentation uses the connector's display name. Neither the mount
     // address nor the provider's stable IDs should ever be based on this text.
-    internal static string DisplayLabel(TransferLocation location)
+    internal static string DisplayLabel(TransferLocation location, string? label = null)
     {
         static string Clean(string value)
         {
@@ -24,8 +24,9 @@ internal sealed partial class ConnectorDrive(ITransferEndpoint source, Connector
             return string.Concat(value.Select(c => char.IsControl(c) || invalid.Contains(c) ||
                 c is >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069' ? ' ' : c)).Trim().TrimEnd('.');
         }
-        var root = Clean(location.DisplayName);
-        var folder = Clean(Name(location.Path.TrimEnd('/')));
+        var custom = Clean(label ?? "");
+        var root = custom.Length == 0 ? Clean(location.DisplayName) : custom;
+        var folder = custom.Length == 0 ? Clean(Name(location.Path.TrimEnd('/'))) : "";
         if (folder.Length > 0 && !folder.Equals(root, StringComparison.OrdinalIgnoreCase))
             root = root.Length == 0 ? folder : $"{root} · {folder}";
         if (root.Length == 0) return "CloudInlet";

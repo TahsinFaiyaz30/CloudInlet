@@ -368,11 +368,20 @@ public sealed class ConnectorSystemTests
         var storage = new ClientStorage(Path.Combine(_root, "drive-state"));
         var bytes = "Hello from a private CloudInlet connector!\n";
         char letter;
+        const string driveName = "Studio photos";
+        static void CheckExplorerName(char drive)
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
+            string display = shell.NameSpace(17).ParseName(drive + ":").Name;
+            Assert.IsTrue(display.Contains(driveName) && !display.Contains("CloudInlet-") && !display.Contains("127.0.0.1"),
+                "This PC must show the saved name without the private WebDAV path.");
+        }
         await using (var first = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager))
         {
             var source = (await first.CustomRootsAsync(pack.Manifest.Id, "default", default)).Single();
             letter = first.FreeDriveLetters().Last();
-            await first.MountDriveAsync(letter, source, default);
+            await first.MountDriveAsync(letter, source, default, label: driveName);
+            CheckExplorerName(letter);
             Assert.IsFalse(first.VirtualDrives.Single().Writable);
             Assert.IsTrue(await first.IsDriveConnectedAsync(letter, default));
             StringAssert.Contains(first.ConnectorInUse(pack.Manifest.Id), "Eject");
@@ -395,6 +404,7 @@ public sealed class ConnectorSystemTests
             Assert.IsTrue(await other.IsDriveConnectedAsync(letter, default));
             await other.EjectDriveAsync(letter);
             await blocked.RetryDriveAsync(letter, default);
+            CheckExplorerName(letter);
             Assert.IsTrue(await blocked.IsDriveConnectedAsync(letter, default));
         }
         await using (var next = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager))
@@ -402,6 +412,8 @@ public sealed class ConnectorSystemTests
             await next.StartAsync();
             Assert.IsTrue(SpinWait.SpinUntil(() => !next.VirtualDrives.Single().Connecting, TimeSpan.FromSeconds(20)));
             Assert.IsNull(next.VirtualDrives.Single().Issue);
+            Assert.AreEqual(driveName, next.VirtualDrives.Single().Label);
+            CheckExplorerName(letter);
             Assert.AreEqual(bytes, File.ReadAllText(letter + @":\welcome.txt"));
             await next.EjectDriveAsync(letter);
             Assert.AreEqual(0, next.VirtualDrives.Length);
