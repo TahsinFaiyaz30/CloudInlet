@@ -8,13 +8,52 @@ using CloudInlet.Core.Transfers;
 
 namespace CloudInlet.Core.OneDrive;
 
-public sealed partial class OneDriveTransferEndpoint
+public sealed partial class OneDriveTransferEndpoint : IConnectorDriveMove
 {
     // Graph checks source eTags for moves and handles target naming conflicts server-side. The
     // destination parent can itself move concurrently, so restrict organization to an entire drive.
     public bool CanWebCopy => Location.Path.Length == 0;
     public bool CanWebMove => Location.Path.Length == 0;
     private sealed record CopyState(string Digest, string? Monitor = null, string? ResultId = null);
+
+    public async Task MoveWithinDriveAsync(TransferEntry entry, TransferEntry? parent, string targetPath,
+        ICloudOperationCheckpoint? control, CancellationToken token)
+    {
+        ValidateRelativePath(entry.RelativePath);
+        ValidateRelativePath(targetPath);
+        var drive = Location.ContainerId;
+        var root = Location.FolderId;
+        var name = targetPath.Split('/')[^1];
+        var expected = parent is null ? name : Join(parent.RelativePath, name);
+        if (expected != targetPath || parent is { IsFolder: false } ||
+            targetPath.Equals(entry.RelativePath, StringComparison.OrdinalIgnoreCase) ||
+            targetPath.StartsWith(entry.RelativePath + "/", StringComparison.OrdinalIgnoreCase) ||
+            ConnectorPaths.IsExcluded(targetPath, []) || ConnectorPaths.IsExcluded(entry.RelativePath, []))
+            throw new TransferConflictException("Review the source and destination folders.");
+        var current = await _client.GetByPathAsync(drive, root, entry.RelativePath, token);
+        if (current is null || current.Id != entry.Id || current.ETag != entry.Version || current.IsFolder != entry.IsFolder)
+            throw new TransferSourceChangedException("The source item changed.");
+        if (current.IsFolder) await TreeDigest(current, token, metadataOnly: true, control);
+        if (await _client.GetByPathAsync(drive, root, targetPath, token) is not null)
+            throw new TransferConflictException("The destination already exists.");
+        if (parent is not null)
+        {
+            ValidateRelativePath(parent.RelativePath);
+            var folder = await _client.GetByPathAsync(drive, root, parent.RelativePath, token);
+            if (folder is not { IsFolder: true } || folder.Id != parent.Id)
+                throw new TransferSourceChangedException("The destination folder changed.");
+        }
+        if (control is not null) await control.WaitAsync(token);
+        try { await _client.MoveWebItem(drive, current, parent?.Id ?? root, token, name); }
+        catch (HttpRequestException) when (!token.IsCancellationRequested)
+        {
+            // A lost PATCH response can be confirmed by the original driveItem ID.
+            if ((await _client.GetByPathAsync(drive, root, targetPath, token))?.Id != current.Id) throw;
+            return;
+        }
+        if ((await _client.GetByPathAsync(drive, root, targetPath, token))?.Id != current.Id)
+            throw new TransferConflictException("The moved item could not be verified in the selected folder.");
+    }
 
     public async Task OrganizeAsync(WebOrganizeItem work, bool resumed, string? checkpoint,
         Func<string, Task> saveCheckpoint, CancellationToken ct)
@@ -44,7 +83,7 @@ public sealed partial class OneDriveTransferEndpoint
         if (work.Operation == TransferOperation.Move)
         {
             if (target is not null) throw new TransferConflictException("The destination already exists.");
-            if (source.IsFolder) await TreeDigest(source, ct); // Refuse internal recovery data and unsafe namespaces.
+            if (source.IsFolder) await TreeDigest(source, ct, metadataOnly: true); // Refuse internal recovery data and unsafe namespaces.
             await saveCheckpoint("moving");
             await _client.MoveWebItem(drive, source, nextParent, ct);
             target = await _client.GetByPathAsync(drive, root.Id, targetPath, ct);
@@ -75,7 +114,8 @@ public sealed partial class OneDriveTransferEndpoint
             throw new TransferConflictException("The copied contents could not be verified at the requested destination.");
     }
 
-    private async Task<string> TreeDigest(OneDriveItem root, CancellationToken ct)
+    private async Task<string> TreeDigest(OneDriveItem root, CancellationToken ct, bool metadataOnly = false,
+        ICloudOperationCheckpoint? control = null)
     {
         var pending = new Stack<(string Path, OneDriveItem Item)>();
         pending.Push(("", root));
@@ -91,6 +131,7 @@ public sealed partial class OneDriveTransferEndpoint
             var item = current.Item;
             if (!item.IsFolder)
             {
+                if (metadataOnly) continue;
                 var hash = item.Sha256;
                 if (hash is not { Length: 64 } || !hash.All(char.IsAsciiHexDigit))
                 {
@@ -108,6 +149,7 @@ public sealed partial class OneDriveTransferEndpoint
             string? cursor = null;
             do
             {
+                if (control is not null) await control.WaitAsync(ct);
                 var page = await _client.ListChildrenPageAsync(Location.ContainerId, item.Id, cursor, ct);
                 foreach (var child in page.Items)
                 {
@@ -127,13 +169,14 @@ public sealed partial class OneDriveTransferEndpoint
 
 public sealed partial class OneDriveClient
 {
-    internal async Task MoveWebItem(string drive, OneDriveItem source, string parent, CancellationToken ct)
+    internal async Task MoveWebItem(string drive, OneDriveItem source, string parent, CancellationToken ct, string? name = null)
     {
         using var res = await SendGraphAsync(() =>
         {
             var req = new HttpRequestMessage(HttpMethod.Patch, GraphUri($"drives/{Segment(drive)}/items/{Segment(source.Id)}"));
             req.Headers.TryAddWithoutValidation("If-Match", source.ETag);
-            req.Content = JsonContent.Create(new { parentReference = new { id = parent } });
+            req.Content = name is null ? JsonContent.Create(new { parentReference = new { id = parent } }) :
+                JsonContent.Create(new { parentReference = new { id = parent }, name });
             return req;
         }, ct, retryTransient: false);
         if (res.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)

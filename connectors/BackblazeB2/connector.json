@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "sdk": {
-    "min": "1.6.0",
+    "min": "1.7.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Requires CloudInlet 1.5.2 or later. Delete a file from cloud Trash in Explorer to remove its exact B2 copy. Large Trash moves now report confirmed parts, including files below 5 GB. If a copy response is lost, the connector checks for its receipt before requesting a retry.",
+  "releaseNotes": "Move cloud-only files within the same synced folder or mounted drive without downloading and uploading their contents. Pause, resume or cancel active transfers and Trash moves in Activity. The connector verifies the new version before hiding the original. Requires CloudInlet 1.5.3.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

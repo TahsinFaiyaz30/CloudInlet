@@ -39,6 +39,58 @@ public sealed class B2CopyTests
         Assert.AreEqual(0, fixture.Journals.Length);
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task B2MovePausesAfterPartAndChecksBothEndsBeforeRemovingSource(bool cancel)
+    {
+        using var fixture = new Fixture(5_000_000_000L) { SourceBucket = "destination" };
+        var original = fixture.Source;
+        fixture.Versions[original.FileId] = new(original.FileId, original.Key, fixture.SourceBucket,
+            original.Size, original.Sha1!, new() { ["src_last_modified_millis"] = original.ModifiedUtc.ToUnixTimeMilliseconds().ToString() });
+        using var store = await fixture.ConnectAsync();
+        store.Configure(0, 0, 1);
+        using var control = new CloudOperationControl(default);
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new ControlledProgress<CloudDeletionProgress>(control, p =>
+        {
+            if (p.Stage == CloudDeletionStage.CopyingInStorage && p.BytesCopied == 1_000_000_000L)
+            {
+                control.TogglePause();
+                paused.TrySetResult();
+            }
+        });
+        var job = store.CopyForMoveAsync("destination", original, Destination, OperationId, sink, control.Token);
+        await Task.WhenAny(paused.Task, job).WaitAsync(TimeSpan.FromSeconds(10));
+        if (job.IsFaulted) await job;
+        Assert.IsTrue(control.IsPaused);
+        Assert.IsFalse(job.IsCompleted);
+        CollectionAssert.AreEqual(new[] { 1 }, fixture.CopiedParts.ToArray());
+        Assert.AreEqual(0, fixture.Finishes);
+        if (cancel)
+        {
+            control.Cancel();
+            try { await job; Assert.Fail("A stopped copy completed."); }
+            catch (OperationCanceledException) when (control.IsStopping) { }
+            Assert.IsFalse(fixture.Hidden);
+            Assert.AreEqual(1, fixture.Versions.Count);
+            // An explicit retry reuses verified B2 parts.
+            job = store.CopyForMoveAsync("destination", original, Destination, OperationId, null, default);
+        }
+        else control.TogglePause();
+        var receipt = await job;
+        CollectionAssert.AreEqual(new[] { 1, 2, 3, 4, 5 }, fixture.CopiedParts.ToArray());
+        Assert.AreEqual(1, fixture.Starts);
+        Assert.AreEqual(1, fixture.Finishes);
+        Assert.IsFalse(fixture.Hidden);
+        await store.FinishMoveAsync("destination", original, receipt, OperationId, default);
+        Assert.IsTrue(fixture.Hidden);
+        var recovered = await store.CopyForMoveAsync("destination", original, Destination, OperationId, null, default);
+        await store.FinishMoveAsync("destination", original, recovered, OperationId, default);
+        Assert.AreEqual(1, fixture.Finishes);
+        Assert.AreEqual(receipt.FileId, recovered.FileId);
+    }
+
     [TestMethod]
     public async Task CopyCancelledBeforeRequestAdmissionCanRestartWithoutUnknownOutcome()
     {
@@ -592,6 +644,7 @@ public sealed class B2CopyTests
         public string DirectoryPath => _directory;
         public CloudObject Source { get; } = new("source-version", "CloudInlet/source.bin", length, new string('a', 40), DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000));
         public string SourceBucket = "source";
+        public bool Hidden;
         public string? AllowedPrefix; public string[]? AllowedBuckets;
         public bool LoseCopyResponse, LoseStartResponse, LoseUploadResponse, HideReceipts, UploadResponse503, IsRestore;
         public string? BadAcknowledgment, BadReceipt;
@@ -707,13 +760,22 @@ public sealed class B2CopyTests
                         return failure;
                     }
                     return Json(Object(Versions[id]));
+                case "b2_hide_file":
+                    Assert.AreEqual(Source.Key, body.GetProperty("fileName").GetString());
+                    Assert.IsFalse(Hidden);
+                    Hidden = true;
+                    return Json(new { bucketId = SourceBucket, fileName = Source.Key, action = "hide", fileId = "hidden" });
                 case "b2_list_file_names":
                     var currentPrefix = body.GetProperty("prefix").GetString()!;
+                    if (Hidden && currentPrefix == Source.Key) return Json(new { files = Array.Empty<object>(), nextFileName = (string?)null });
                     return Json(new { files = Versions.Values.Where(v => v.Key.StartsWith(currentPrefix, StringComparison.Ordinal))
                         .GroupBy(v => v.Key, StringComparer.Ordinal).Select(group => Object(group.MaxBy(v => v.Id)!)).ToArray(), nextFileName = (string?)null });
                 case "b2_list_file_versions":
                     Interlocked.Increment(ref ReceiptListings);
                     var prefix = body.GetProperty("prefix").GetString()!;
+                    if (Hidden && prefix == Source.Key)
+                        return Json(new { files = new object[] { new { fileName = Source.Key, fileId = "hidden", action = "hide" },
+                            Object(Versions[Source.FileId]) }, nextFileName = (string?)null, nextFileId = (string?)null });
                     return Json(new { files = HideReceipts ? [] : Versions.Values.Where(v => v.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(v => Object(v)).ToArray(),
                         nextFileName = (string?)null, nextFileId = (string?)null });
                 case "b2_copy_file":

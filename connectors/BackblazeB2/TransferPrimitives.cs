@@ -9,6 +9,7 @@ namespace CloudInlet.Core.B2;
 internal sealed class SegmentContent(Stream source, SemaphoreSlim sourceLock, long start, long length,
     string sha1, BandwidthLimiter limiter, Action<int>? progress, CancellationToken operationToken) : HttpContent
 {
+    internal IProgress<TransferProgress>? Control { get; init; }
     internal TransferInactivity? Inactivity { get; set; }
     protected override bool TryComputeLength(out long result) { result = length; return true; }
 
@@ -41,7 +42,11 @@ internal sealed class SegmentContent(Stream source, SemaphoreSlim sourceLock, lo
                 hash.AppendData(buffer, 0, read);
                 // A deliberately low bandwidth cap is not a stalled network transfer.
                 Inactivity?.Suspend();
-                try { await limiter.WaitAsync(read, ct).ConfigureAwait(false); }
+                try
+                {
+                    await Control.CheckpointAsync(ct).ConfigureAwait(false);
+                    await limiter.WaitAsync(read, ct).ConfigureAwait(false);
+                }
                 finally { Inactivity?.Reset(); }
                 await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 Inactivity?.Reset();

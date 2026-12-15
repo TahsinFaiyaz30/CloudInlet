@@ -1,6 +1,6 @@
 namespace CloudInlet.Core;
 
-public enum CloudDeletionStage { Checking, CopyingToTrash, VerifyingTrash, RemovingOriginal, DeletingVersions, AwaitingConfirmation }
+public enum CloudDeletionStage { Checking, CopyingToTrash, VerifyingTrash, RemovingOriginal, DeletingVersions, AwaitingConfirmation, CopyingInStorage, VerifyingCopy }
 
 /// <summary>Provider-confirmed work for one reviewed object. Unknown totals stay null.
 /// Bytes are copied inside storage, never counted as local upload traffic.</summary>

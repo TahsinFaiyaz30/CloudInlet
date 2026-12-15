@@ -174,6 +174,7 @@ public sealed partial class B2CloudStore
         progress?.Report(new(CloudDeletionStage.DeletingVersions, TotalVersions: history.Count));
         for (var i = history.Count - 1; i >= 0; i--)
         {
+            await progress.CheckpointAsync(token).ConfigureAwait(false);
             await PurgeOldestAsync(bucketId, history[i], token).ConfigureAwait(false);
             progress?.Report(new(CloudDeletionStage.DeletingVersions, VersionsDeleted: history.Count - i, TotalVersions: history.Count));
         }
@@ -366,6 +367,7 @@ public sealed partial class B2CloudStore
         await _uploads.EnterAsync(token).ConfigureAwait(false);
         try
         {
+            await progress.CheckpointAsync(token).ConfigureAwait(false);
             var savedKind = saved?.Data?.GetValueOrDefault("kind");
             var savedCopyParts = saved?.Data?.GetValueOrDefault("copy_parts") == "true";
             if ((savedKind == "copy" || savedCopyParts) && nativeFile is null)
@@ -373,7 +375,7 @@ public sealed partial class B2CloudStore
             if (nativeFile is not null && (savedKind is null or "copy" || savedCopyParts))
             {
                 var native = await GetNativeCopySourceAsync(sourceBucket!, nativeFile, token).ConfigureAwait(false);
-                if (nativeFile.Size < MaxPartSize && savedKind != "large")
+                if (nativeFile.Size < MaxPartSize && savedKind != "large" && (savedKind == "copy" || nativeFile.Size < 256L * 1024 * 1024 || nativeFile.Size / 2 < Current.MinimumPartSize))
                     return await CopyTransferFileAsync(bucketId, key, upload.OperationId, sourceId, source, native,
                         saved, save, progress, token).ConfigureAwait(false);
                 return await UploadTransferLargeAsync(bucketId, key, upload.OperationId, sourceId, source, saved, save,
@@ -423,7 +425,7 @@ public sealed partial class B2CloudStore
                 long bytes = 0;
                 progress?.Report(new(0, source.Entry.Size) { IsBaseline = true });
                 await using var content = new ReplayableContent(source, 0, source.Entry.Size, _uploadLimit,
-                    count => progress?.Report(new(Interlocked.Add(ref bytes, count), source.Entry.Size)), token);
+                    count => progress?.Report(new(Interlocked.Add(ref bytes, count), source.Entry.Size)), token) { Control = progress };
                 content.BeginPreparation(token);
                 while (session is null && pool.TryTake(out var cached))
                     if (cached.ExpiresUtc > DateTimeOffset.UtcNow) session = cached;
@@ -677,6 +679,7 @@ public sealed partial class B2CloudStore
                     var index = Interlocked.Increment(ref next);
                     if (index >= hashes.Length) return;
                     if (hashes[index] is not null) continue;
+                    await progress.CheckpointAsync(workers.Token).ConfigureAwait(false);
                     var offset = index * partSize;
                     var length = Math.Min(partSize, source.Entry.Size - offset);
                     if (native is not null)
@@ -690,7 +693,7 @@ public sealed partial class B2CloudStore
                     {
                         long sent = 0;
                         await using var content = new ReplayableContent(source, offset, length, _uploadLimit, count =>
-                        { lock (gate) { sent += count; displayed += count; progress?.Report(new(Math.Min(displayed, source.Entry.Size), source.Entry.Size)); } }, workers.Token);
+                        { lock (gate) { sent += count; displayed += count; progress?.Report(new(Math.Min(displayed, source.Entry.Size), source.Entry.Size)); } }, workers.Token) { Control = progress };
                         content.BeginPreparation(workers.Token);
                         session ??= await GetUploadSessionAsync(bucketId, fileId, workers.Token).ConfigureAwait(false);
                         using var request = TransferUploadRequest(session, content, length);
@@ -736,6 +739,7 @@ public sealed partial class B2CloudStore
             // final guard stops observed late conflicts before committing parts.
             throw new TransferConflictException("The selected B2 destination became occupied before multipart completion. The unfinished upload and source are retained.");
         }
+        await progress.CheckpointAsync(token).ConfigureAwait(false);
         var completed = await FinishAsync(fileId, hashes.Select(h => h ?? throw new InvalidDataException("An upload part is missing.")).ToArray(), token).ConfigureAwait(false);
         if (completed.Key != key || completed.Size != source.Entry.Size || completed.FileId != fileId || completed.Action != "upload")
             throw new InvalidDataException("Backblaze returned an invalid completed multipart receipt.");

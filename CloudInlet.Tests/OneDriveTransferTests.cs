@@ -47,6 +47,44 @@ public sealed class OneDriveTransferTests
     [DataTestMethod]
     [DataRow(true)]
     [DataRow(false)]
+    public async Task DriveMoveReparentsByIdWithoutReadingPayload(bool folder)
+    {
+        var patches = 0;
+        using var http = new HttpClient(new DelegateHandler(async (req, token) =>
+        {
+            var path = Uri.UnescapeDataString(req.RequestUri!.AbsolutePath);
+            Assert.IsFalse(path.Contains("/content"));
+            if (req.Method == HttpMethod.Patch)
+            {
+                patches++;
+                Assert.AreEqual("etag", req.Headers.GetValues("If-Match").Single());
+                using var body = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(token));
+                Assert.AreEqual("parent", body.RootElement.GetProperty("parentReference").GetProperty("id").GetString());
+                Assert.AreEqual("new", body.RootElement.GetProperty("name").GetString());
+                return Json(Item("src", "new", 0, "etag2", folder));
+            }
+            Assert.AreEqual(HttpMethod.Get, req.Method);
+            if (path.EndsWith(":/old:")) return Json(Item("src", "old", 0, "etag", folder));
+            if (path.EndsWith(":/Team:")) return Json(Item("parent", "Team", 0, "etag1", true));
+            if (path.EndsWith(":/Team/new:") && patches > 0) return Json(Item("src", "new", 0, "etag2", folder));
+            if (path.EndsWith("/children")) return Json(new { value = new[] { Item("nested", "child", 12, "rev", false) } });
+            return Json(new { error = new { code = "itemNotFound" } }, HttpStatusCode.NotFound);
+        }));
+        IConnectorDriveMove endpoint = new OneDriveTransferEndpoint(Client(http), Location with { FolderId = "subfolder", Path = "Sub" });
+        using var control = new CloudOperationControl(default);
+        control.SetPaused(true);
+        var move = endpoint.MoveWithinDriveAsync(new("src", "old", "etag", 0, DateTimeOffset.UnixEpoch, IsFolder: folder),
+            new("parent", "Team", "etag1", 0, DateTimeOffset.UnixEpoch, IsFolder: true), "Team/new", control, control.Token);
+        Assert.AreEqual(0, patches);
+        Assert.IsFalse(move.IsCompleted);
+        control.SetPaused(false);
+        await move;
+        Assert.AreEqual(1, patches);
+    }
+
+    [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
     public async Task WebOrganizationPersistsTheOutcomeAndNeverReissuesAConfirmedMutation(bool move)
     {
         var mutations = 0;

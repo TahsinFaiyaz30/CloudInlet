@@ -121,6 +121,7 @@ public sealed partial class B2CloudStore
             CancellationToken = cancellationToken
         }, async (index, workerToken) =>
         {
+            await progress.CheckpointAsync(workerToken).ConfigureAwait(false);
             var chunkOffset = index * chunkSize;
             var count = Math.Min(chunkSize, file.Size - chunkOffset);
             long written = 0, lastProgress = 0;
@@ -131,7 +132,7 @@ public sealed partial class B2CloudStore
                     await RandomAccess.WriteAsync(destination.SafeFileHandle, data, chunkOffset + written, ct).ConfigureAwait(false);
                     hash.AppendData(data.Span);
                     written += data.Length;
-                }, progress is null ? null : new DownloadProgress(value =>
+                }, progress is null ? null : new DownloadProgress(progress, value =>
                 {
                     lock (progressGate)
                     {
@@ -242,6 +243,7 @@ public sealed partial class B2CloudStore
                     {
                         while (copied < count)
                         {
+                            await progress.CheckpointAsync(token).ConfigureAwait(false);
                             var read = await ReadDownloadNetworkAsync(input,
                                 buffer.AsMemory(0, (int)Math.Min(buffer.Length, count - copied)), token).ConfigureAwait(false);
                             if (read == 0) throw new HttpRequestException("The download ended before its declared length.");
@@ -309,8 +311,10 @@ public sealed partial class B2CloudStore
         finally { ArrayPool<byte>.Shared.Return(buffer); TransferResources.Hashing.Release(); }
     }
 
-    private sealed class DownloadProgress(Action<TransferProgress> report) : IProgress<TransferProgress>
+    private sealed class DownloadProgress(IProgress<TransferProgress> sink, Action<TransferProgress> report)
+        : IProgress<TransferProgress>, ICloudOperationCheckpoint
     {
+        public ValueTask WaitAsync(CancellationToken token) => sink.CheckpointAsync(token);
         public void Report(TransferProgress value) => report(value);
     }
 }

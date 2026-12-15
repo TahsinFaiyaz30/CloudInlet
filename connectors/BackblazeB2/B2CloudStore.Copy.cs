@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace CloudInlet.Core.B2;
 
-public sealed partial class B2CloudStore
+public sealed partial class B2CloudStore : ICloudMoveStore
 {
     private B2TransferIntentJournal? _transferIntents;
     private readonly ConcurrentDictionary<string, B2TransferIntentJournal.Entry> _volatileIntents = new(StringComparer.Ordinal);
@@ -36,7 +36,7 @@ public sealed partial class B2CloudStore
 
     private async Task<CloudObject> CopyToCoreAsync(string destinationBucketId, string destinationKey, CloudObject source,
         string operationId, CancellationToken cancellationToken, string? trashPath = null,
-        IProgress<CloudDeletionProgress>? progress = null)
+        IProgress<CloudDeletionProgress>? progress = null, bool moving = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ValidateKey(destinationKey); ValidateAccess(destinationBucketId, destinationKey, "writeFiles");
@@ -44,7 +44,7 @@ public sealed partial class B2CloudStore
         ValidateKey(source.Key); ValidatePrefix(source.Key);
         if (operationId is not { Length: 64 } || !operationId.All(Uri.IsHexDigit))
             throw new ArgumentException("A stable SHA256 import operation ID is required.", nameof(operationId));
-        if (source.Action != "upload" || string.IsNullOrWhiteSpace(source.FileId) || (trashPath is null && !IsSha1(source.Sha1)))
+        if (source.Action != "upload" || string.IsNullOrWhiteSpace(source.FileId) || (!moving && trashPath is null && !IsSha1(source.Sha1)))
             throw new ArgumentException("Copy requires an immutable content version with its whole-file SHA1.", nameof(source));
         if (source.Size is < 0 or > MaxLargeFileSize) throw new ArgumentOutOfRangeException(nameof(source));
         operationId = operationId.ToLowerInvariant();
@@ -71,7 +71,7 @@ public sealed partial class B2CloudStore
         var sourceBucket = RequiredString(sourceInfo.RootElement, "bucketId");
         ValidateAccess(sourceBucket, actualSource.Key, "readFiles");
         ValidateAcknowledgment(sourceInfo.RootElement, sourceBucket, source.Key, source.Size, checksum, source.FileId);
-        if (trashPath is not null && sourceBucket != destinationBucketId)
+        if ((moving || trashPath is not null) && sourceBucket != destinationBucketId)
             throw new InvalidDataException("Trash must stay in the source bucket.");
         if (actualSource.ModifiedUtc.ToUnixTimeMilliseconds() != source.ModifiedUtc.ToUnixTimeMilliseconds())
             throw new InvalidDataException("The source timestamp does not match the immutable version selected for import.");
@@ -80,6 +80,7 @@ public sealed partial class B2CloudStore
         if (sourceBucket == destinationBucketId && source.Key == destinationKey)
             throw new ArgumentException("An import destination cannot be the source cloud path.", nameof(destinationKey));
         var metadata = CopyMetadata(sourceInfo.RootElement, entry);
+        if (moving) { metadata.Remove("cloudinlet_copy"); metadata.Remove("cloudinlet_trash_path"); }
         if (trashPath is not null) metadata["cloudinlet_trash_path"] = trashPath;
         void Persist(B2TransferIntentJournal.Entry value)
         { entry = value; _volatileIntents[memoryId] = value; if (journal is not null) journal.Write(path!, value); }
@@ -91,7 +92,7 @@ public sealed partial class B2CloudStore
         // copy while an older connector's single POST might still finish.
         async Task<CloudObject> AwaitReceiptAsync(Exception? cause = null)
         {
-            if (trashPath is not null)
+            if (moving || trashPath is not null)
             {
                 progress?.Report(new(CloudDeletionStage.AwaitingConfirmation, TotalBytes: source.Size));
                 foreach (var seconds in new[] { 1, 2, 4, 8, 15, 20, 30 })
@@ -106,14 +107,15 @@ public sealed partial class B2CloudStore
 
         // Long single-copy requests can outlive the metadata timeout. Use the
         // existing resumable copy pipeline for large Trash moves as well.
-        var multipartTrash = trashPath is not null && source.Size >= 256L * 1024 * 1024 &&
+        var multipartMove = (moving || trashPath is not null) && source.Size >= 256L * 1024 * 1024 &&
             source.Size / 2 >= Current.MinimumPartSize && !entry.RequestPending;
-        if (source.Size < MaxPartSize && entry.PartSize == 0 && !multipartTrash)
+        if (source.Size < MaxPartSize && entry.PartSize == 0 && !multipartMove)
         {
             if (entry.RequestPending) return await AwaitReceiptAsync().ConfigureAwait(false);
             var creatingAcknowledged = false;
             try
             {
+                await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
                 await _uploadRequests.EnterAsync(cancellationToken).ConfigureAwait(false);
                 JsonDocument copied;
                 try
@@ -162,6 +164,7 @@ public sealed partial class B2CloudStore
         }
         if (entry.FileId is null)
         {
+            await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
             Persist(entry with { RequestPending = true });
             try
             {
@@ -189,11 +192,12 @@ public sealed partial class B2CloudStore
         {
             for (var i = 0; i < hashes.Length; i++)
                 if (hashes[i] is not null) confirmed += Math.Min(partSize, source.Size - i * partSize);
-            if (confirmed > 0) progress.Report(new(CloudDeletionStage.CopyingToTrash, confirmed, source.Size));
+            if (confirmed > 0) progress.Report(new(moving ? CloudDeletionStage.CopyingInStorage : CloudDeletionStage.CopyingToTrash, confirmed, source.Size));
         }
         await Parallel.ForEachAsync(Enumerable.Range(0, hashes.Length).Where(i => hashes[i] is null),
             new ParallelOptions { MaxDegreeOfParallelism = Volatile.Read(ref _connections), CancellationToken = cancellationToken }, async (i, token) =>
             {
+                await progress.CheckpointAsync(token).ConfigureAwait(false);
                 await _uploadRequests.EnterAsync(token).ConfigureAwait(false);
                 try
                 {
@@ -205,10 +209,11 @@ public sealed partial class B2CloudStore
                         throw new InvalidDataException("Backblaze returned a mismatched copied part acknowledgment.");
                     hashes[i] = RequiredString(copied.RootElement, "contentSha1");
                     if (progress is not null)
-                        lock (hashes) progress.Report(new(CloudDeletionStage.CopyingToTrash, confirmed += count, source.Size));
+                        lock (hashes) progress.Report(new(moving ? CloudDeletionStage.CopyingInStorage : CloudDeletionStage.CopyingToTrash, confirmed += count, source.Size));
                 }
                 finally { _uploadRequests.Exit(); }
             }).ConfigureAwait(false);
+        await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
         var finished = await FinishAsync(entry.FileId!, hashes.Select(h => h!).ToArray(), cancellationToken).ConfigureAwait(false);
         if (finished.FileId != entry.FileId || finished.Key != destinationKey || finished.Size != source.Size ||
             checksum.Length > 0 && !checksum.Equals(finished.Sha1, StringComparison.OrdinalIgnoreCase))

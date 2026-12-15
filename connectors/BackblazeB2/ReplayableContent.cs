@@ -21,6 +21,7 @@ internal sealed class ReplayableContent(ITransferSourceFile source, long offset,
     private CancellationTokenSource? _preparationCancellation;
     private Task? _producer;
     private bool _serializationStarted;
+    internal IProgress<TransferProgress>? Control { get; init; }
     internal TransferInactivity? Inactivity { get; set; }
     internal string? Sha1 { get; private set; }
     internal long SentBytes { get; private set; }
@@ -85,7 +86,11 @@ internal sealed class ReplayableContent(ITransferSourceFile source, long offset,
                 try
                 {
                     Inactivity?.Suspend();
-                    try { await limiter.WaitAsync(block.Count, ct).ConfigureAwait(false); }
+                    try
+                    {
+                        await Control.CheckpointAsync(ct).ConfigureAwait(false);
+                        await limiter.WaitAsync(block.Count, ct).ConfigureAwait(false);
+                    }
                     finally { Inactivity?.Reset(); }
                     await destination.WriteAsync(block.Buffer.AsMemory(0, block.Count), ct).ConfigureAwait(false);
                     Inactivity?.Reset();

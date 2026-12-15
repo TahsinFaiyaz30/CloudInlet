@@ -103,7 +103,7 @@ public static class NativeTransferAdapters
             try
             {
                 await DownloadFileAsync(store, file, destination, completedChunks, checkpoint,
-                    new DownloadBoundaryProgress(value =>
+                    new DownloadBoundaryProgress(progress, value =>
                     {
                         if (value.TotalBytes != file.Size || value.Bytes < 0 || value.Bytes > file.Size)
                             throw new InvalidDataException("The provider reported an invalid download byte count.");
@@ -116,8 +116,12 @@ public static class NativeTransferAdapters
         return new(payloadCompleted.Task, CompleteAsync());
     }
 
-    private sealed class DownloadBoundaryProgress(Action<TransferProgress> report) : IProgress<TransferProgress>
-    { public void Report(TransferProgress value) => report(value); }
+    private sealed class DownloadBoundaryProgress(IProgress<TransferProgress>? sink, Action<TransferProgress> report)
+        : IProgress<TransferProgress>, ICloudOperationCheckpoint
+    {
+        public void Report(TransferProgress value) => report(value);
+        public ValueTask WaitAsync(CancellationToken token) => sink.CheckpointAsync(token);
+    }
 
     private static void ValidateSource(FileStream source, long length)
     {

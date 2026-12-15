@@ -247,6 +247,7 @@ public sealed partial class B2CloudStore
                         var partLength = Math.Min(partSize, length - index * partSize);
                         for (var attempt = 0; ; attempt++)
                         {
+                            await progress.CheckpointAsync(workersCts.Token).ConfigureAwait(false);
                             session ??= await GetUploadSessionAsync(bucketId, fileId, workersCts.Token).ConfigureAwait(false);
                             long sentThisAttempt = 0;
                             using var request = UploadRequest(session, source, sourceLock, partStart, partLength, hashes[index], n =>
@@ -257,7 +258,7 @@ public sealed partial class B2CloudStore
                                     transferred += n;
                                     progress?.Report(new(Math.Min(transferred, length), length));
                                 }
-                            }, workersCts.Token);
+                            }, workersCts.Token, progress);
                             request.Headers.TryAddWithoutValidation("X-Bz-Part-Number", (index + 1).ToString(CultureInfo.InvariantCulture));
                             try
                             {
@@ -292,6 +293,7 @@ public sealed partial class B2CloudStore
                 finally { if (entered) _uploadRequests.Exit(); }
             }).ToArray();
             await Task.WhenAll(workers).ConfigureAwait(false);
+            await progress.CheckpointAsync(token).ConfigureAwait(false);
             var file = await FinishAsync(fileId, hashes, token).ConfigureAwait(false);
             ValidateCompletedCheckpoint(file, key, length, sha1, fileId);
             finished = true;

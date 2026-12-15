@@ -128,11 +128,13 @@ public sealed partial class B2CloudStore
         try
         {
             progress?.Report(new(CloudDeletionStage.CopyingToTrash, TotalBytes: current.Size));
+            await progress.CheckpointAsync(token).ConfigureAwait(false);
             copy = await CopyToCoreAsync(bucketId, key, current, operation, token, encoded, progress).ConfigureAwait(false);
         }
         finally { _uploads.Exit(); }
 
         progress?.Report(new(CloudDeletionStage.VerifyingTrash, current.Size, current.Size));
+        await progress.CheckpointAsync(token).ConfigureAwait(false);
         // Confirm the visible receipt, including its recovery path, before
         // removing anything. CopyToCore also verifies the immutable source,
         // resumes B2 copy_part uploads and reconciles lost acknowledgments.
@@ -154,6 +156,7 @@ public sealed partial class B2CloudStore
             RequiredString(chain[0], "fileId") != expected.FileId || RequiredString(chain[0], "action") != "upload")
             throw new IOException("A newer version arrived during the move. The Trash copy was kept.");
         progress?.Report(new(CloudDeletionStage.RemovingOriginal, current.Size, current.Size));
+        await progress.CheckpointAsync(token).ConfigureAwait(false);
         // Deleting a B2 head can expose an older upload. Preserve the entire
         // prior history under a hide marker in that case, or for a write-only
         // backup grant that cannot remove individual versions.

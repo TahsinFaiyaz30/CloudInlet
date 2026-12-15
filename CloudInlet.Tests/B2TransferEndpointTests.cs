@@ -1380,6 +1380,7 @@ public sealed class B2TransferEndpointTests
         public bool LoseCopyAcknowledgment;
         public bool CopyHasNoWholeFileHash;
         public Dictionary<string, string> KeyPrefixes { get; } = new();
+        public Dictionary<string, object> HiddenVersions { get; } = new();
         public ConcurrentDictionary<int, string> CopiedRanges { get; } = new();
         public long RecommendedPartSize = 5_000_000;
         private string _largeBucket = "bucket";
@@ -1506,8 +1507,19 @@ public sealed class B2TransferEndpointTests
                     if (NewerCurrentVersion && listed.Length > 0)
                         listed = [JsonSerializer.SerializeToElement(Metadata("newer", listed[0].GetProperty("fileName").GetString()!, 127, PatternHash(127), new()))];
                     return Json(new { files = listed.Take(body.GetProperty("maxFileCount").GetInt32()).ToArray(), nextFileName = (string?)null });
+                case "b2_hide_file":
+                    var hiddenName = body.GetProperty("fileName").GetString()!;
+                    var hiddenId = Files.Single(f => JsonSerializer.SerializeToElement(f.Value).GetProperty("fileName").GetString() == hiddenName).Key;
+                    Assert.IsTrue(Files.TryRemove(hiddenId, out var hidden));
+                    HiddenVersions.Add(hiddenName, hidden!);
+                    return Json(new { bucketId = body.GetProperty("bucketId").GetString(), fileName = hiddenName, fileId = "marker-" + hiddenId, action = "hide" });
                 case "b2_list_file_versions":
                     Interlocked.Increment(ref VersionListCalls);
+                    if (body.TryGetProperty("startFileId", out var marker) && marker.GetString()?.StartsWith("marker-") == true)
+                    {
+                        var name = body.GetProperty("prefix").GetString()!;
+                        return Json(new { files = new object[] { new { fileName = name, fileId = marker.GetString(), action = "hide" }, HiddenVersions[name] } });
+                    }
                     if (VersionListOverride is not null) return VersionListOverride(body);
                     var starts = IncludeStartsInVersionListing ? _starts.Select(s => (object)new { accountId = "account", bucketId = "bucket", fileId = s.Key,
                         fileName = s.Value.Key, action = "start", contentLength = 0, contentSha1 = "none", uploadTimestamp = 0, fileInfo = s.Value.Info }).ToArray() : [];

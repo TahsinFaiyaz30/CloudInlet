@@ -323,7 +323,7 @@ public sealed partial class B2CloudStore : ICloudStore
                 long bytes = 0;
                 progress?.Report(new(0, length) { IsBaseline = true });
                 using var request = UploadRequest(session, source, sourceLock, start, length, sha1,
-                    n => { var sent = Interlocked.Add(ref bytes, n); progress?.Report(new(sent, length)); }, token);
+                    n => { var sent = Interlocked.Add(ref bytes, n); progress?.Report(new(sent, length)); }, token, progress);
                 request.Headers.TryAddWithoutValidation("X-Bz-File-Name", EncodeName(key));
                 request.Headers.TryAddWithoutValidation("X-Bz-Info-src_last_modified_millis", modifiedUtc.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
                 request.Headers.TryAddWithoutValidation("X-Bz-Info-cloudbay_upload_id", operationId);
@@ -463,14 +463,19 @@ public sealed partial class B2CloudStore : ICloudStore
     public Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
         DeleteReviewedAsync(bucketId, expected, false, null, token);
 
-    public Task DeleteReviewedAsync(string bucketId, CloudObject expected, bool permanently,
+    public async Task DeleteReviewedAsync(string bucketId, CloudObject expected, bool permanently,
         IProgress<CloudDeletionProgress>? progress, CancellationToken token)
     {
         progress?.Report(new(CloudDeletionStage.Checking));
-        if (permanently) return DeleteHistoryCoreAsync(bucketId, expected, progress, token);
-        if (_syncTrash is { } sync) return MoveToTrashAsync(sync, bucketId, expected, progress, token);
-        progress?.Report(new(CloudDeletionStage.RemovingOriginal));
-        return HideCurrentAsync(bucketId, expected, token);
+        await progress.CheckpointAsync(token).ConfigureAwait(false);
+        if (permanently) await DeleteHistoryCoreAsync(bucketId, expected, progress, token).ConfigureAwait(false);
+        else if (_syncTrash is { } sync) await MoveToTrashAsync(sync, bucketId, expected, progress, token).ConfigureAwait(false);
+        else
+        {
+            progress?.Report(new(CloudDeletionStage.RemovingOriginal));
+            await progress.CheckpointAsync(token).ConfigureAwait(false);
+            await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
+        }
     }
 
     private async Task HideCurrentAsync(string bucketId, CloudObject expected, CancellationToken token, bool verifyPrevious = false)
@@ -748,13 +753,13 @@ public sealed partial class B2CloudStore : ICloudStore
     }
 
     private HttpRequestMessage UploadRequest(UploadSession session, Stream source, SemaphoreSlim sourceLock, long start,
-        long length, string sha1, Action<int>? progress, CancellationToken token)
+        long length, string sha1, Action<int>? progress, CancellationToken token, IProgress<TransferProgress>? control)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, session.Url);
         request.Headers.ExpectContinue = false;
         request.Headers.TryAddWithoutValidation("Authorization", session.Token);
         request.Headers.TryAddWithoutValidation("X-Bz-Content-Sha1", sha1.ToLowerInvariant());
-        request.Content = new SegmentContent(source, sourceLock, start, length, sha1, _uploadLimit, progress, token);
+        request.Content = new SegmentContent(source, sourceLock, start, length, sha1, _uploadLimit, progress, token) { Control = control };
         request.Content.Headers.ContentLength = length;
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("b2/x-auto");
         return request;

@@ -654,6 +654,8 @@ public sealed class B2TransportTests
     [DataTestMethod]
     [DataRow("ordinary")]
     [DataRow("delayed-trash")]
+    [DataRow("pause-resume")]
+    [DataRow("stop")]
     [DataRow("restricted")]
     [DataRow("missing-checksum")]
     [DataRow("new-version")]
@@ -753,6 +755,37 @@ public sealed class B2TransportTests
         }));
         await store.ConnectBackupAsync(new("id", "key"), "my-bucket", "CloudInlet/", default);
         var progress = new DeletionLog();
+        if (scenario is "pause-resume" or "stop")
+        {
+            using var control = new CloudOperationControl(default);
+            var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sink = new ControlledProgress<CloudDeletionProgress>(control, value =>
+            {
+                if (value.Stage == CloudDeletionStage.RemovingOriginal)
+                {
+                    control.TogglePause();
+                    paused.TrySetResult();
+                }
+            });
+            var job = store.DeleteReviewedAsync("bucket", File, false, sink, control.Token);
+            await Task.WhenAny(paused.Task, job).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(copied && control.IsPaused);
+            Assert.IsFalse(job.IsCompleted || deleted || hidden);
+            if (scenario == "stop")
+            {
+                control.Cancel();
+                try { await job; Assert.Fail("Stop did not cancel the removal."); }
+                catch (OperationCanceledException) when (control.IsStopping) { }
+                Assert.IsFalse(deleted || hidden);
+            }
+            else
+            {
+                control.TogglePause();
+                await job;
+                Assert.IsTrue(deleted);
+            }
+            return;
+        }
         if (scenario == "permanent")
         {
             await store.DeleteReviewedAsync("bucket", File, true, progress, default);
