@@ -332,6 +332,27 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         }
     }
 
+    public Task RebindMovedFileAsync(string fullPath, CloudObject source, CloudObject verified, CancellationToken token)
+    {
+        var path = ValidateFilePath(fullPath);
+        token.ThrowIfCancellationRequested();
+        var bytes = Serialize(verified);
+        // An oplock open can recall the entire file. Open its reparse point with
+        // FILE_READ_ATTRIBUTES | WRITE_DAC and deny concurrent writes and renames.
+        using var handle = CreateFileW(path, 0x40080, 1, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var file = ReadProjection(handle, false)?.File;
+        if (file?.FileId != source.FileId || file.Key != source.Key || verified.Size != source.Size)
+            throw new IOException("The moved placeholder changed. Review the destination.");
+        if (!GetFileInformationByHandle(handle.DangerousGetHandle(), out var local))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (local.Size != source.Size || Math.Abs(local.Modified - source.ModifiedUtc.UtcDateTime.ToFileTimeUtc()) >= TimeSpan.TicksPerMillisecond)
+            throw new IOException("The local file changed during the move.");
+        token.ThrowIfCancellationRequested();
+        Check(CfUpdateIdentity(handle, IntPtr.Zero, bytes, (uint)bytes.Length, IntPtr.Zero, 0, UpdateMarkInSync, IntPtr.Zero, IntPtr.Zero));
+        return Task.CompletedTask;
+    }
+
     public async Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default)
     {
         var path = ValidateFilePath(fullPath);

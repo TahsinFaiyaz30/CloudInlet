@@ -18,6 +18,16 @@ public sealed partial class SyncEngine
         foreach (var (path, issue) in _retryActions)
         {
             if (issue.Id != id || issue.Requested || !_retryActions.TryUpdate(path, issue with { Requested = true }, issue)) continue;
+            if (_stopped.ContainsKey(path))
+            {
+                try { _manifest.SetStopped(path, false); }
+                catch
+                {
+                    _retryActions.TryUpdate(path, issue, issue with { Requested = true });
+                    throw;
+                }
+                _stopped.TryRemove(path, out _);
+            }
             _activity(new(DateTimeOffset.UtcNow, ActivityKind.Retrying, path, "Retry requested. Checking this item again.") { SyncActionId = id });
             Interlocked.Exchange(ref _retryRequested, 1);
             Wake();
@@ -69,8 +79,9 @@ public sealed partial class SyncEngine
             var action = new RetryAction(active?.Id ?? Guid.NewGuid(), message);
             _retryActions[path] = action;
             id = action.Id;
+            if (message == StoppedMessage) kind = ActivityKind.Cancelled;
         }
-        else if (kind is ActivityKind.Delete or ActivityKind.Download or ActivityKind.Upload ||
+        else if (kind is ActivityKind.Move or ActivityKind.Delete or ActivityKind.Download or ActivityKind.Upload ||
                  kind == ActivityKind.Information && path.Length > 0)
             _retryActions.TryRemove(path, out _);
         _activity(new(DateTimeOffset.UtcNow, kind, path, message, bytes) { SyncActionId = id });

@@ -21,6 +21,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
     private readonly SemaphoreSlim _mutation = new(1);
     private readonly HashSet<Task> _requests = [];
     private Task _accept = Task.CompletedTask;
+    private Task _recovery = Task.CompletedTask;
     private bool _mapped;
     private int _port;
     private string Device => _letter + ":";
@@ -34,6 +35,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
     {
         if (letter is < 'D' or > 'Z') throw new ArgumentOutOfRangeException(nameof(letter));
         _drive = drive;
+        drive.Shutdown = _stop.Token;
         _letter = letter;
     }
 
@@ -61,6 +63,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
         try
         {
             await host.ConnectAsync(token).ConfigureAwait(false);
+            host._recovery = host.RecoverDriveAsync();
             return host;
         }
         catch { await host.DisposeAsync().ConfigureAwait(false); throw; }
@@ -243,6 +246,13 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
         }
     }
 
+    private async Task RecoverDriveAsync()
+    {
+        await _mutation.WaitAsync().ConfigureAwait(false);
+        try { await _drive.ResumePendingAsync(_stop.Token).ConfigureAwait(false); }
+        finally { _mutation.Release(); }
+    }
+
     internal async Task EjectAsync()
     {
         if (_mapped)
@@ -250,6 +260,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
             await Task.Run(() => Disconnect(Device, Remote, false)).ConfigureAwait(false);
             _mapped = false;
         }
+        _drive.Shutdown = default; // Ejection explicitly stops work on this drive.
         await DisposeAsync().ConfigureAwait(false);
     }
 
@@ -266,6 +277,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
             _stop.Cancel();
             _http.Close();
             await _accept.ConfigureAwait(false);
+            await _recovery.ConfigureAwait(false);
             Task[] outstanding;
             lock (_requests) outstanding = _requests.ToArray();
             await Task.WhenAll(outstanding).ConfigureAwait(false);

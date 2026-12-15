@@ -57,6 +57,48 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task DesktopActivityAcceptsOnlyCommandsForTheMatchingLiveOperation()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        var location = new TransferLocation("community", "account", "container", "", "public", "Library");
+        await fixture.Store.ConnectLiveAsync(location, new("fixture-v1", null, null), "1.0.0", true, null, default);
+        var reporter = fixture.Store.ActivityFor(location, "public/");
+        using var control = new CloudOperationControl(default);
+        var row = new TransferSnapshot("private", "PC", "report.pdf", ActivityKind.Upload, TransferPhase.Uploading, 4, 20)
+            { Control = control };
+        var requested = "pause";
+        string? first = null;
+        fixture.ActivityResponse = body =>
+        {
+            using var data = JsonDocument.Parse(body);
+            var entry = data.RootElement.GetProperty("items")[0];
+            var id = entry.GetProperty("id").GetString()!;
+            first ??= id;
+            return new { watching = true, commands = new[] { new { id = "different", command = "cancel" }, new { id = first, command = requested } } };
+        };
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        Assert.IsTrue(control.IsPaused);
+        Assert.IsFalse(control.IsStopping);
+        requested = "resume";
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        Assert.IsFalse(control.IsPaused);
+        requested = "cancel";
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        Assert.IsTrue(control.IsStopping);
+        reporter.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Error, row.RelativePath, "Stopped."));
+        await reporter.DrainAsync();
+        using var later = new CloudOperationControl(default);
+        reporter.Publish(row with { Control = later });
+        await reporter.DrainAsync();
+        Assert.IsFalse(later.IsStopping, "The next operation on the same path needs a fresh command ID.");
+    }
+
+    [TestMethod]
     public void OwnerAndBrowserKeysMatchOtherImplementations()
     {
         var owner = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
@@ -387,6 +429,7 @@ public sealed class WebWorkspaceTests
         public readonly List<Request> Calls = [];
         public readonly HttpClient Client;
         public readonly WebWorkspace Store;
+        public Func<string, object>? ActivityResponse;
         public string? LosePathOnce;
         public WebPairingStatus[] SignIns = [];
         public object PairingState = new { state = "waiting" };
@@ -414,7 +457,7 @@ public sealed class WebWorkspaceTests
                 "/api/shares" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/live-connections" => new { id = ConnectionId },
-                "/api/changes/" + ConnectionId + "/activity" => new { watching = true },
+                "/api/changes/" + ConnectionId + "/activity" => ActivityResponse?.Invoke(body) ?? new { watching = true },
                 "/api/pairings" => new { id = PairId, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5) },
                 "/api/pairings/" + PairId + "/status" => PairingState,
                 "/api/pairings/" + PairId + "/close" => PairingState,

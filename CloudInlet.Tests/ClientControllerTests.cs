@@ -574,7 +574,8 @@ public sealed class ClientControllerTests
         internal Task DownloadAsync() => ((Task)typeof(ClientController)
             .GetMethod("HydrateTrackedAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(Controller, [_cloud, File, "CloudInlet/", "Projects", 0L, File.Size, Stream, CancellationToken.None,
-                new ActivityLocation(Controller.Settings.RootPath, "Projects", "", "test-bucket", "CloudInlet/")])!)
+                new ActivityLocation(Controller.Settings.RootPath, "Projects", "", "test-bucket", "CloudInlet/"),
+                Controller.Web.ActivityFor(new("b2", "test-account", "test-bucket", "", "CloudInlet", "Projects"), "CloudInlet/")])!)
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         public async ValueTask DisposeAsync()

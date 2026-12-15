@@ -1745,6 +1745,16 @@ public sealed partial class MainWindow : Window
         catch (Exception error) { ShowError(error); }
     }
 
+    private void OperationPause_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item }) item.TogglePause();
+    }
+
+    private void OperationCancel_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item }) item.Cancel();
+    }
+
     private async void ActivityRow_Loaded(object sender, RoutedEventArgs args)
     {
         if (sender is FrameworkElement { DataContext: IActivityActionRow row })

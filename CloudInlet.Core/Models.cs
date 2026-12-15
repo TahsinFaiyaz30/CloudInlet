@@ -4,13 +4,15 @@ public enum TransferPhase { Queued, Hashing, Uploading, Downloading, Verifying, 
 public sealed record TransferSnapshot(string Id, string RootName, string RelativePath,
     ActivityKind Kind, TransferPhase Phase, long Bytes, long TotalBytes)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CloudOperationControl? Control { get; init; }
     public double BytesPerSecond { get; init; }
     public string? LocalRoot { get; init; }
     public CloudDeletionProgress? Deletion { get; init; }
     public string? OperationLabel { get; init; }
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
-public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync, Review, Waiting, Retrying }
+public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync, Review, Waiting, Retrying, Move, Copy, Cancelled }
 /// <summary>The exact root and cloud namespace that produced an event. Contains no credentials.</summary>
 public sealed record ActivityLocation(string RootPath, string? BackupName, string RelativePath, string BucketId, string Prefix);
 public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, string Path, string Message,

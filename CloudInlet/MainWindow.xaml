@@ -94,6 +94,14 @@
                                            TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
                             </StackPanel>
                             <views:ActionWrapPanel Spacing="6">
+                                <Button MinHeight="32" Visibility="{Binding PauseVisibility}"
+                                        ToolTipService.ToolTip="{Binding PauseLabel}" AutomationProperties.Name="{Binding PauseLabel}" Click="OperationPause_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="{Binding PauseGlyph}" FontSize="15" /><TextBlock Text="{Binding PauseLabel}" /></StackPanel>
+                                </Button>
+                                <Button MinHeight="32" Visibility="{Binding CancelVisibility}"
+                                        ToolTipService.ToolTip="Cancel" AutomationProperties.Name="Cancel" Click="OperationCancel_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE711;" FontSize="15" /><TextBlock Text="Cancel" /></StackPanel>
+                                </Button>
                                 <Button x:Name="ActivityIssue" MinHeight="32" Visibility="{Binding Actions.IssueVisibility}"
                                         Style="{StaticResource AccentButtonStyle}" Click="ActivityIssue_Click" AutomationProperties.Name="{Binding Actions.IssueLabel}">
                                     <StackPanel Orientation="Horizontal" Spacing="7">

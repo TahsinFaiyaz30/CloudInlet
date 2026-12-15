@@ -8,7 +8,7 @@ using static CloudInlet.Windows.CloudFiles.CloudFilesNative;
 
 namespace CloudInlet.Windows.CloudFiles;
 
-public sealed partial class WindowsPlaceholderService
+public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
 {
     private const string TrashFolder = ".cloudinlet";
     private static bool IsTrashFolder(string path) =>
@@ -140,12 +140,20 @@ public sealed partial class WindowsPlaceholderService
         await MarkDirectoryInSyncAsync(root, token);
     }
 
-    private Projection? TrashIdentity(string path)
+    private Projection? TrashIdentity(string path) => ReadProjection(path, true);
+    public CloudObject? ReadMoveIdentity(string path) => ReadProjection(path, false)?.File;
+
+    private Projection? ReadProjection(string path, bool trash)
     {
         ValidateFilePath(path);
         if (!IsPlaceholder(path)) return null;
         using var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return ReadProjection(handle, trash);
+    }
+
+    private static Projection? ReadProjection(Microsoft.Win32.SafeHandles.SafeFileHandle handle, bool trash)
+    {
         var buffer = Marshal.AllocHGlobal(4160);
         try
         {
@@ -155,7 +163,8 @@ public sealed partial class WindowsPlaceholderService
             var bytes = new byte[info.FileIdentityLength];
             Marshal.Copy(IntPtr.Add(buffer, 60), bytes, 0, bytes.Length);
             var identity = JsonSerializer.Deserialize<CloudObject>(bytes);
-            return identity is { IsTrashPlaceholder: true } ? new(info.FileId, identity) : null;
+            return identity is not null && identity.IsTrashPlaceholder == trash &&
+                (trash || info.ModifiedDataSize == 0) ? new(info.FileId, identity) : null;
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }

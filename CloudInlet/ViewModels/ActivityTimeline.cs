@@ -19,6 +19,7 @@ internal static class ActivityTimeline
     }
 
     internal static bool Unfinished(ActivityEvent item) => !item.Completed ||
+        item.Kind == ActivityKind.Cancelled && item.SyncActionId.HasValue ||
         item.Kind is ActivityKind.Error or ActivityKind.Waiting or ActivityKind.Retrying or ActivityKind.Review;
 
     internal static ActivityEvent[] Rows(IReadOnlyList<ActivityEvent> history,

@@ -22,6 +22,10 @@ public static class ActivityFilters
 
     public static ActivityFilter For(object item) => item switch
     {
+        TransferItem { Transfer.Control.IsPaused: true } => ActivityFilter.Paused,
+        TransferItem { Transfer.Phase: TransferPhase.Paused } => ActivityFilter.Paused,
+        TransferItem { Transfer.Kind: ActivityKind.Copy } => ActivityFilter.Copying,
+        TransferItem { Transfer.Kind: ActivityKind.Move } => ActivityFilter.Moving,
         TransferItem { Transfer.Kind: ActivityKind.Delete } => ActivityFilter.Deleting,
         TransferItem file => file.Transfer.Phase switch
         {
@@ -38,6 +42,8 @@ public static class ActivityFilters
         },
         ActivityItem history => history.Event.Kind switch
         {
+            ActivityKind.Cancelled => ActivityFilter.Cancelled,
+            ActivityKind.Move or ActivityKind.Copy => ActivityFilter.Completed,
             ActivityKind.Review => ActivityFilter.Review, ActivityKind.Waiting or ActivityKind.Retrying => ActivityFilter.Retrying,
             ActivityKind.Upload => history.Event.Completed ? ActivityFilter.Uploaded : ActivityFilter.Uploading,
             ActivityKind.Download => history.Event.Completed ? ActivityFilter.Downloaded : ActivityFilter.Downloading,

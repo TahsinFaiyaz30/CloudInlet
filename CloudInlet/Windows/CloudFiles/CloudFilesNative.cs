@@ -190,6 +190,8 @@ internal static class CloudFilesNative
     [DllImport("cldapi.dll")] internal static extern int CfUpdatePlaceholder(ProtectedHandle handle, in Metadata metadata, byte[] identity, uint identityLength, IntPtr ranges, uint count, uint flags, IntPtr usn, IntPtr overlapped);
     [DllImport("cldapi.dll", EntryPoint = "CfUpdatePlaceholder")]
     internal static extern int CfUpdateIdentity(ProtectedHandle handle, IntPtr metadata, byte[] identity, uint identityLength, IntPtr ranges, uint count, uint flags, IntPtr usn, IntPtr overlapped);
+    [DllImport("cldapi.dll", EntryPoint = "CfUpdatePlaceholder")]
+    internal static extern int CfUpdateIdentity(SafeFileHandle handle, IntPtr metadata, byte[] identity, uint identityLength, IntPtr ranges, uint count, uint flags, IntPtr usn, IntPtr overlapped);
     [DllImport("cldapi.dll")] internal static extern int CfSetInSyncState(ProtectedHandle handle, uint state, uint flags, IntPtr usn);
     [DllImport("cldapi.dll")] internal static extern int CfSetPinState(ProtectedHandle handle, uint state, uint flags, IntPtr overlapped);
     [DllImport("cldapi.dll", EntryPoint = "CfSetPinState")]

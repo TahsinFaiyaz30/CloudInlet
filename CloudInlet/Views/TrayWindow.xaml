@@ -100,6 +100,14 @@
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{Binding Location}" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}" Visibility="{Binding PauseVisibility}"
+                                ToolTipService.ToolTip="{Binding PauseLabel}" AutomationProperties.Name="{Binding PauseLabel}" Click="OperationPause_Click">
+                            <FontIcon Glyph="{Binding PauseGlyph}" FontSize="15" />
+                        </Button>
+                        <Button Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}" Visibility="{Binding CancelVisibility}"
+                                ToolTipService.ToolTip="Cancel" AutomationProperties.Name="Cancel" Click="OperationCancel_Click">
+                            <FontIcon Glyph="&#xE711;" FontSize="15" />
+                        </Button>
                         <Button x:Name="TrayActivityOpenFolder" Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}"
                                 Visibility="{Binding Actions.OpenFolderVisibility}" ToolTipService.ToolTip="{Binding Actions.OpenFolderToolTip}"
                                 AutomationProperties.Name="Open activity folder" Click="ActivityOpenFolder_Click">

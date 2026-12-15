@@ -11,6 +11,13 @@ public interface ICloudTrashView
     Task RefreshTrashAsync(IAsyncEnumerable<(string Path, CloudObject File)> items, CancellationToken token);
 }
 
+/// <summary>Read the immutable metadata that follows a same-root file rename without opening file data.</summary>
+public interface IMovePlaceholderService
+{
+    CloudObject? ReadMoveIdentity(string path);
+    Task RebindMovedFileAsync(string path, CloudObject source, CloudObject verified, CancellationToken token);
+}
+
 public interface IPlaceholderService : IAsyncDisposable
 {
     Task ConnectAsync(string rootPath, string accountIdentity, HydrationHandler hydrate, CancellationToken cancellationToken = default);

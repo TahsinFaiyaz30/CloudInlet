@@ -222,13 +222,8 @@ public sealed class ConnectorDriveTests
         }
     }
 
-    [DataTestMethod]
-    [DataRow(4_230_000_007L)]
-    [DataRow(5_000_000_007L)]
-    public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference(long length)
+    private static void ListFixtureFiles(B2TransferEndpointTests.Server server)
     {
-        using var server = new B2TransferEndpointTests.Server();
-        server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
         server.ListOverride = body =>
         {
             var prefix = body.GetProperty("prefix").GetString()!;
@@ -238,6 +233,59 @@ public sealed class ConnectorDriveTests
                 .Take(body.GetProperty("maxFileCount").GetInt32()).ToArray();
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { files, nextFileName = (string?)null })) };
         };
+    }
+
+    [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task DriveMoveOnlyResumesAnInterruptedOperationAfterQuit(bool quit)
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
+        ListFixtureFiles(server);
+        using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
+        await store.ConnectAsync(new("fixture", "fixture"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
+        var binding = await store.OpenWindowsSyncAsync(location, default);
+        using var stop = new CancellationTokenSource();
+        var work = Directory.CreateTempSubdirectory("CloudInlet-Drive-");
+        try
+        {
+            var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
+            {
+                WorkDirectory = work.FullName, Shutdown = stop.Token,
+                DeletionChanged = (_, snapshot) =>
+                {
+                    if (snapshot?.Transfers.SingleOrDefault() is not { OperationLabel: "Finishing the move" } row) return;
+                    if (quit) stop.Cancel(); else row.Control!.Cancel();
+                }
+            };
+            var entry = await drive.FindAsync("report.bin", default);
+            try { await drive.TransferAsync(entry!, "result.bin", null, true, stop.Token); Assert.Fail(); }
+            catch (OperationCanceledException) { }
+            Assert.AreEqual(1, server.CopyCalls);
+            Assert.AreEqual(quit, File.Exists(Path.Combine(work.FullName, "pending.dat")));
+            Assert.IsFalse(server.HiddenVersions.ContainsKey("docs/report.bin"));
+            var restarted = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
+                { WorkDirectory = work.FullName };
+            await restarted.ResumePendingAsync(default);
+            Assert.AreEqual(quit, server.HiddenVersions.ContainsKey("docs/report.bin"));
+            Assert.IsFalse(File.Exists(Path.Combine(work.FullName, "pending.dat")));
+            Assert.AreEqual(1, server.CopyCalls);
+            Assert.AreEqual(0, server.DownloadCalls);
+            Assert.AreEqual(0, server.UploadCalls);
+        }
+        finally { work.Delete(true); }
+    }
+
+    [DataTestMethod]
+    [DataRow(4_230_000_007L)]
+    [DataRow(5_000_000_007L)]
+    public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference(long length)
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
+        ListFixtureFiles(server);
         using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
         await store.ConnectAsync(new("fixture", "fixture"));
         var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
@@ -251,6 +299,11 @@ public sealed class ConnectorDriveTests
         var original = await drive.FindAsync("report.bin", default);
         await drive.TransferAsync(original!, "renamed.bin", null, true, default);
         Assert.AreEqual(1, server.CopyCalls);
+        Assert.IsTrue(server.HiddenVersions.ContainsKey("docs/report.bin"));
+        Assert.IsTrue(updates.OfType<SyncSnapshot>().SelectMany(s => s.Transfers).Any(item =>
+            item.RelativePath == "renamed.bin" && item.Kind == ActivityKind.Move && item.Control is not null));
+        Assert.IsNull(updates.Last());
+        updates.Clear();
         Assert.IsNull(await drive.FindAsync("report.bin", default));
         var renamed = await drive.FindAsync("renamed.bin", default);
         await drive.DeleteAsync(renamed!, default);

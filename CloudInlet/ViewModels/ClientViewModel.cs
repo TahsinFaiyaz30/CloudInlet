@@ -80,10 +80,14 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         {
             ClientState.NotConnected => "Ready to connect",
             ClientState.Connecting => "Connecting to your cloud",
+            ClientState.Syncing when snapshot.Transfers.Count > 0 && snapshot.Transfers.All(row => row.Control?.IsPaused == true)
+                => "Transfers paused",
             ClientState.Syncing when snapshot.Deletion is not null => "Syncing your files",
             ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
             ClientState.Paused => "Syncing is paused",
+            ClientState.Attention when snapshot.Message.StartsWith("Sync stopped for selected items.", StringComparison.Ordinal)
+                => "Items stopped",
             ClientState.Offline => "Waiting for a connection",
             _ => "Your attention is needed"
         };
@@ -353,6 +357,9 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
         ActivityKind.Upload => Event.Completed ? "Uploaded" : "Uploading",
         ActivityKind.Download => Event.Completed ? "Downloaded" : "Downloading",
         ActivityKind.Delete when Event.Message.StartsWith("Permanently deleted", StringComparison.Ordinal) => "Permanently deleted",
+        ActivityKind.Cancelled => "Cancelled",
+        ActivityKind.Copy => "Copied",
+        ActivityKind.Move => "Moved",
         ActivityKind.Delete => "Removed",
         ActivityKind.Restore => "Restored",
         ActivityKind.Backup when Event.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",
@@ -390,12 +397,15 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
     public string SizeText => Event.Bytes > 0 ? ClientViewModel.FormatSize(Event.Bytes) : "";
     public string Summary => string.Join(" · ", new[] { Title, SizeText, TimeText }.Where(value => value.Length > 0));
     public string StatusLine => Summary;
-    public Microsoft.UI.Xaml.Visibility DetailVisibility => Event.Kind is ActivityKind.Error or ActivityKind.Conflict or ActivityKind.Delete or ActivityKind.Waiting or ActivityKind.Retrying or ActivityKind.Review
+    public Microsoft.UI.Xaml.Visibility DetailVisibility => Event.Kind is ActivityKind.Cancelled or ActivityKind.Error or ActivityKind.Conflict or ActivityKind.Delete or ActivityKind.Waiting or ActivityKind.Retrying or ActivityKind.Review
         ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string Glyph => Event.Kind switch
     {
         ActivityKind.Upload => "\uE898",
         ActivityKind.Download => "\uE896",
+        ActivityKind.Cancelled => "\uE711",
+        ActivityKind.Copy => "\uE8C8",
+        ActivityKind.Move => "\uE8DE",
         ActivityKind.Delete => "\uE74D",
         ActivityKind.Restore => "\uE777",
         ActivityKind.Backup or ActivityKind.FolderSync => "\uE8B7",
@@ -419,8 +429,32 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public string FileName => _transfer.RelativePath.Replace('\\', '/').Split('/').Last();
     public string Path => _transfer.RelativePath;
     public string Location => string.IsNullOrEmpty(_transfer.RootName) ? Path : $"{_transfer.RootName} · {Path}";
-    public string Glyph => _transfer.Kind == ActivityKind.Delete ? "\uE74D" : _transfer.Kind == ActivityKind.Download ? "\uE896" : "\uE898";
-    public string Phase => _transfer.OperationLabel ?? _transfer.Phase switch
+    public string Glyph => _transfer.Kind switch
+    {
+        ActivityKind.Copy => "\uE8C8",
+        ActivityKind.Move => "\uE8DE",
+        ActivityKind.Delete => "\uE74D",
+        ActivityKind.Download => "\uE896",
+        _ => "\uE898"
+    };
+    public Microsoft.UI.Xaml.Visibility PauseVisibility => _transfer.Control is { CanPause: true, IsStopping: false, IsClosed: false }
+        ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public Microsoft.UI.Xaml.Visibility CancelVisibility => _transfer.Control is { IsStopping: false, IsClosed: false }
+        ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string PauseLabel => _transfer.Control?.IsPaused == true ? "Resume" : "Pause";
+    public string PauseGlyph => _transfer.Control?.IsPaused == true ? "\uE768" : "\uE769";
+    public void TogglePause()
+    {
+        _transfer.Control?.TogglePause();
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+    public void Cancel()
+    {
+        _transfer.Control?.Cancel();
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
+    }
+    public string Phase => _transfer.Control?.IsStopping == true ? "Stopping…" :
+        _transfer.Control?.IsPaused == true ? "Paused" : _transfer.OperationLabel ?? _transfer.Phase switch
     {
         TransferPhase.Queued => _transfer.Kind == ActivityKind.Download ? "Queued for download" : "Queued for upload",
         TransferPhase.Hashing => _transfer.Kind == ActivityKind.Download ? "Preparing download" : "Preparing upload",
@@ -436,13 +470,13 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public string ProgressLabel => ProgressPresentation.ForTransfer(_transfer).Label;
     public Microsoft.UI.Xaml.Visibility ProgressLabelVisibility => ProgressLabel.Length > 0 && _transfer.Phase != TransferPhase.Queued
         ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string SpeedText => _transfer.Phase is TransferPhase.Uploading or TransferPhase.Downloading &&
+    public string SpeedText => _transfer.Control?.IsPaused != true && _transfer.Phase is TransferPhase.Uploading or TransferPhase.Downloading &&
         _transfer.BytesPerSecond > 0 ? ClientViewModel.FormatSpeed(_transfer.BytesPerSecond) : "";
     public string StatusLine => string.Join(" · ", new[] { Summary, SpeedText,
         ProgressLabelVisibility == Microsoft.UI.Xaml.Visibility.Visible ? ProgressLabel : "" }.Where(value => value.Length > 0));
     public Microsoft.UI.Xaml.Visibility SpeedVisibility => SpeedText.Length > 0 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public double Progress => ProgressPresentation.ForTransfer(_transfer).Value;
-    public bool IsIndeterminate => ProgressPresentation.ForTransfer(_transfer).IsIndeterminate;
+    public bool IsIndeterminate => _transfer.Control?.IsPaused != true && ProgressPresentation.ForTransfer(_transfer).IsIndeterminate;
     public Microsoft.UI.Xaml.Visibility ProgressVisibility =>
         _transfer.Phase == TransferPhase.Queued || (_transfer.Phase is TransferPhase.Paused or TransferPhase.Retrying && _transfer.TotalBytes <= 0)
             ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
@@ -452,7 +486,7 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public string ProgressAccessibleName => $"{Location}: {Summary}{(ProgressLabel.Length > 0 ? $" · {ProgressLabel}" : "")}{(SpeedText.Length > 0 ? $" · {SpeedText}" : "")}";
     public void Update(TransferSnapshot transfer)
     {
-        if (_transfer == transfer) return;
+        if (_transfer == transfer && transfer.Control is null) return;
         _transfer = transfer;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }

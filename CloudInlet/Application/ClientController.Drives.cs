@@ -174,10 +174,20 @@ public sealed partial class ClientController
                     objects.Prefix != Core.Sync.ConnectorPaths.NormalizePrefix(location.Path)))
                     throw new IOException("The connector selected a different storage location.");
             }
+            string? work = null;
+            if (writable && objects is not null)
+            {
+                var scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { letter.ToString(),
+                    location.Provider, location.AccountId, location.FolderId, objects.StorageIdentity, objects.Container, objects.Prefix }));
+                work = Path.Combine(_storage.DirectoryPath, "State", "DriveWork", Convert.ToHexString(scope));
+                if (objects.Store is IBackupSession session)
+                    session.ConfigureResumableUploads(Path.Combine(work, "Parts"));
+            }
             var live = Web.ActivityFor(location, location.Path);
             var drive = new ConnectorDrive(endpoint, writable ? provider.Capabilities : DriveCapabilities,
                 () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location), plan.Label)
             {
+                WorkDirectory = work,
                 DeletionFinished = live.Events(AddActivity),
                 DeletionChanged = (id, snapshot) =>
                 {

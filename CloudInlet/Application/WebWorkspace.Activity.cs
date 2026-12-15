@@ -1,6 +1,5 @@
 using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text;
 using CloudInlet.Core;
 using CloudInlet.Core.Transfers;
 
@@ -10,9 +9,14 @@ internal sealed partial class WebWorkspace
 {
     internal ActivityPublisher ActivityFor(TransferLocation location, string prefix,
         Func<TransferLocation, bool>? sameAccount = null) => new(this, location, prefix, sameAccount);
-    private sealed record Presence(bool Watching);
+    private sealed record Command(string Id)
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("command")]
+        public string? Action { get; init; }
+    }
+    private sealed record Presence(bool Watching, Command[]? Commands = null);
     private sealed record Step(string Phase, string? Message, long? Bytes, long? TotalBytes, int? Versions, int? TotalVersions);
-    private sealed record Report(string Id, string Path, string State, string Operation, Step Step);
+    private sealed record Report(string Id, string Path, string State, string Operation, Step Step, bool Controllable);
 
     // The desktop credential never leaves the workspace API. Independent gateways
     // expose their own owner-ticket feed instead of receiving the desktop proof.
@@ -22,7 +26,9 @@ internal sealed partial class WebWorkspace
         private readonly Dictionary<string, Report> _batch = new(StringComparer.Ordinal);
         private Task? _sending;
         private long _nextProgress;
-        private readonly string _session = Guid.NewGuid().ToString("N");
+        private readonly Dictionary<string, (Report Last, CloudOperationControl Control)> _active = new(StringComparer.Ordinal);
+        private bool _pulsing;
+        private volatile bool _watching;
 
         internal Action<SyncSnapshot> Status(Action<SyncSnapshot> forward) => value =>
         {
@@ -40,7 +46,7 @@ internal sealed partial class WebWorkspace
             if (snapshot.State is ClientState.UpToDate or ClientState.NotConnected)
             {
                 // Forget cancelled or superseded work without inventing completion.
-                lock (_gate) _operations.Clear();
+                lock (_gate) { _operations.Clear(); _active.Clear(); }
             }
             foreach (var item in snapshot.Transfers)
                 if (item.Phase is not (TransferPhase.Queued or TransferPhase.Retrying)) Publish(item);
@@ -49,62 +55,133 @@ internal sealed partial class WebWorkspace
         internal void Finish(ActivityEvent item)
         {
             if (item.Kind is not (ActivityKind.Upload or ActivityKind.Download or ActivityKind.Delete or
-                ActivityKind.Restore or ActivityKind.Error or ActivityKind.Waiting) || item.Path.Length == 0) return;
-            var state = item.Kind is ActivityKind.Error or ActivityKind.Waiting ? "failed" : "completed";
+                ActivityKind.Restore or ActivityKind.Move or ActivityKind.Copy or ActivityKind.Cancelled or ActivityKind.Error or ActivityKind.Waiting) || item.Path.Length == 0) return;
+            var state = item.Kind switch
+            {
+                ActivityKind.Cancelled => "cancelled",
+                ActivityKind.Error or ActivityKind.Waiting => "failed",
+                _ => "completed"
+            };
             Queue(item.Path.TrimEnd('/'), state, item.Kind.ToString().ToLowerInvariant(), new("finished", null, null, null, null, null));
         }
+
+        internal void Cancelled(string relative) =>
+            Queue(relative, "cancelled", "download", new("stopped", null, null, null, null, null));
 
         internal void Publish(TransferSnapshot item)
         {
             var del = item.Deletion;
             var phase = del?.Stage switch
             {
-                CloudDeletionStage.CopyingToTrash => "copying",
+                CloudDeletionStage.CopyingInStorage or CloudDeletionStage.CopyingToTrash => "copying",
                 CloudDeletionStage.AwaitingConfirmation => "waiting",
                 CloudDeletionStage.DeletingVersions => "deleting",
                 CloudDeletionStage.RemovingOriginal => "removing",
-                CloudDeletionStage.VerifyingTrash => "verifying",
+                CloudDeletionStage.VerifyingCopy or CloudDeletionStage.VerifyingTrash => "verifying",
                 CloudDeletionStage.Checking => "checking",
                 _ => item.Phase.ToString().ToLowerInvariant()
             };
-            var copying = del?.Stage == CloudDeletionStage.CopyingToTrash;
+            var copying = del?.Stage is CloudDeletionStage.CopyingToTrash or CloudDeletionStage.CopyingInStorage;
             var transfer = del is null && item.Phase is TransferPhase.Downloading or TransferPhase.Uploading;
-            Queue(item.RelativePath, item.Phase == TransferPhase.Paused ? "paused" : "running",
+            if (del is null && item.Kind is ActivityKind.Move or ActivityKind.Copy)
+                phase = item.Phase == TransferPhase.Verifying ? "verifying" : "copying";
+            if (item.Control?.IsStopping == true) phase = "cancelling";
+            else if (item.Control?.IsPaused == true) phase = "paused";
+            Queue(item.RelativePath, item.Control?.IsStopping == true ? "cancelling" : phase == "paused" ? "paused" : "running",
                 del?.Stage == CloudDeletionStage.DeletingVersions ? "purge" : item.Kind.ToString().ToLowerInvariant(),
                 new(phase, item.OperationLabel,
                     copying && del!.BytesCopied > 0 ? del.BytesCopied : transfer ? item.Bytes : null,
                     copying ? del!.TotalBytes : transfer ? item.TotalBytes : null,
-                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions));
+                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control);
         }
 
-        private readonly Dictionary<string, (string Name, string Phase)> _operations = new(StringComparer.Ordinal);
-        private void Queue(string relative, string state, string operation, Step step)
+        private readonly Dictionary<string, (string Name, string Phase, string Id)> _operations = new(StringComparer.Ordinal);
+        private void Queue(string relative, string state, string operation, Step step, CloudOperationControl? control = null)
         {
             if (relative.Length is 0 or > 1024 || relative.Contains('\\') || relative.StartsWith('/') ||
                 relative.Split('/').Any(p => p is "." or "..") || relative.Any(char.IsControl)) return;
             lock (_gate)
             {
-                var terminal = state is "completed" or "failed";
+                var terminal = state is "completed" or "failed" or "cancelled";
                 var known = _operations.TryGetValue(relative, out var previous);
+                var id = previous.Id;
+                var controlled = control is { CanPause: true, IsStopping: false, IsClosed: false };
+                _active.TryGetValue(relative, out var active);
                 if (terminal)
                 {
                     if (!known) return;
                     _operations.Remove(relative);
+                    _active.Remove(relative);
+                    if (state == "failed" && (active.Control?.IsStopping == true || previous.Phase == "cancelling")) state = "cancelled";
                     operation = previous.Name;
                 }
                 else
                 {
                     if (!known && step.Phase == "verifying" && operation is "upload" or "download") return;
-                    if (known && previous == (operation, step.Phase) && Environment.TickCount64 < _nextProgress) return;
+                    if (!known || controlled && !ReferenceEquals(active.Control, control))
+                        id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                    else if (previous.Name == operation && previous.Phase == step.Phase &&
+                             controlled == (active.Control is not null) && state != "cancelling" &&
+                             Environment.TickCount64 < _nextProgress) return;
                     if (!known && _operations.Count >= 128) return;
-                    _operations[relative] = (operation, step.Phase);
+                    _operations[relative] = (operation, step.Phase, id);
                 }
                 if (_batch.Count >= 128 && !_batch.ContainsKey(relative)) _batch.Remove(_batch.Keys.First());
-                var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_session + relative)));
-                _batch[relative] = new(id, relative, state, operation, step);
+                var report = new Report(id, relative, state, operation, step, controlled);
+                _batch[relative] = report;
+                if (controlled)
+                {
+                    _active[relative] = (report, control!);
+                    if (!_pulsing && workspace.IsConfigured)
+                    {
+                        _pulsing = true;
+                        _ = Task.Run(HeartbeatAsync);
+                    }
+                }
+                else _active.Remove(relative);
                 _sending ??= Task.Run(SendAsync);
             }
         }
+        // A paused operation has no byte callbacks. Keep the same scoped ID alive
+        // while it exists so the owner can resume it, even after reloading Web.
+        private async Task HeartbeatAsync()
+        {
+            var first = true;
+            while (true)
+            {
+                await Task.Delay(first || _watching ? 1200 : 15000).ConfigureAwait(false);
+                first = false;
+                lock (_gate)
+                {
+                    foreach (var (path, active) in _active.ToArray())
+                    {
+                        if (active.Control.IsClosed || active.Control.IsStopping)
+                        {
+                            _active.Remove(path);
+                            continue;
+                        }
+                        _batch.TryAdd(path, active.Last);
+                    }
+                    if (_active.Count == 0) { _pulsing = false; return; }
+                    _sending ??= Task.Run(SendAsync);
+                }
+            }
+        }
+
+        private void Apply(Command command, List<Report> sent)
+        {
+            if (!sent.Any(r => r.Id == command.Id && r.Controllable)) return;
+            (Report Last, CloudOperationControl Control) active;
+            lock (_gate) active = _active.Values.FirstOrDefault(value => value.Last.Id == command.Id);
+            if (active.Control is not { IsClosed: false, IsStopping: false } control) return;
+            switch (command.Action)
+            {
+                case "pause": control.SetPaused(true); break;
+                case "resume": control.SetPaused(false); break;
+                case "cancel": control.Cancel(); break;
+            }
+        }
+
         internal Task DrainAsync() { lock (_gate) return _sending ?? Task.CompletedTask; }
 
         private async Task SendAsync()
@@ -142,24 +219,32 @@ internal sealed partial class WebWorkspace
                                 items.Add(row with { Path = key[scope.Length..] });
                             }
                             if (items.Count == 0) continue;
-                            watching |= await workspace.SendActivityAsync(profile, id, items).ConfigureAwait(false);
+                            var presence = await workspace.SendActivityAsync(profile, id, items).ConfigureAwait(false);
+                            watching |= presence?.Watching == true;
+                            if (presence?.Commands is { Length: <= 64 } commands)
+                                foreach (var command in commands) Apply(command, items);
                         }
                     }
                 }
                 catch (Exception) { /* Activity is best effort. It cannot fail or block a file operation. */ }
-                lock (_gate) _nextProgress = Environment.TickCount64 + (watching ? 800 : 15000);
+                lock (_gate)
+                {
+                    _watching = watching;
+                    _nextProgress = Environment.TickCount64 + (watching ? 800 : 15000);
+                }
                 await Task.Delay(300).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task<bool> SendActivityAsync(WebProfile profile, string connection, List<Report> items)
+    private async Task<Presence?> SendActivityAsync(WebProfile profile, string connection, List<Report> items)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         using var request = Authorized(profile, HttpMethod.Post, "/api/changes/" + connection + "/activity?workspaceId=" + profile.WorkspaceId);
         request.Content = JsonContent.Create(new { items }, options: Json);
         using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
-        return response.IsSuccessStatusCode &&
-            (await response.Content.ReadFromJsonAsync<Presence>(cancellationToken: timeout.Token).ConfigureAwait(false))?.Watching == true;
+        return response.IsSuccessStatusCode
+            ? await response.Content.ReadFromJsonAsync<Presence>(cancellationToken: timeout.Token).ConfigureAwait(false)
+            : null;
     }
 }

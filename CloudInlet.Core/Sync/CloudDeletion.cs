@@ -14,9 +14,9 @@ public static class CloudDeletion
         };
 
     public static async Task RunAsync(ICloudStore store, string bucket, CloudObject file, bool permanent,
-        string path, Action<string, CloudDeletionProgress> report, CancellationToken token)
+        string path, Action<string, CloudDeletionProgress> report, CancellationToken token, CloudOperationControl? control = null)
     {
-        var progress = new DeletionReporter(value =>
+        var progress = new DeletionReporter(control, value =>
         {
             var action = value.Stage switch
             {
@@ -32,13 +32,16 @@ public static class CloudDeletion
         progress.Report(new(CloudDeletionStage.Checking));
         try
         {
+            await progress.WaitAsync(token).ConfigureAwait(false);
             await store.DeleteReviewedAsync(bucket, file, permanent, progress, token).ConfigureAwait(false);
         }
         finally { progress.Close(); }
     }
 
-    private sealed class DeletionReporter(Action<CloudDeletionProgress> report) : IProgress<CloudDeletionProgress>
+    private sealed class DeletionReporter(CloudOperationControl? control, Action<CloudDeletionProgress> report)
+        : IProgress<CloudDeletionProgress>, ICloudOperationCheckpoint
     {
+        public ValueTask WaitAsync(CancellationToken token) => control?.WaitAsync(token) ?? ValueTask.CompletedTask;
         private readonly object _gate = new();
         private bool _closed;
         public void Report(CloudDeletionProgress value) { lock (_gate) if (!_closed) report(value); }

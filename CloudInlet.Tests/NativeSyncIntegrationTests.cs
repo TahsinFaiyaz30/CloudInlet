@@ -216,6 +216,88 @@ public sealed class NativeSyncIntegrationTests
         Assert.IsFalse(StorageProviderSyncRootManager.GetCurrentSyncRoots().Any(r => r.Id == h.Placeholders.RegistrationId));
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    [Timeout(120000)]
+    public async Task NativeCutUsesOnlyProviderCopyAndPreservesResidency(bool resident)
+    {
+        await using var h = await Harness.CreateAsync();
+        h.Cloud.Seed("report.txt", "my cloud report");
+        await h.Engine.SyncNowAsync();
+        if (resident) Assert.AreEqual("my cloud report", await File.ReadAllTextAsync(h.Path("report.txt")));
+        Assert.AreEqual(resident, h.Placeholders.IsHydrated(h.Path("report.txt")));
+        var before = h.Cloud.DownloadCount;
+        Directory.CreateDirectory(h.Path("folder"));
+        var target = h.Path("folder/report.txt");
+        File.Move(h.Path("report.txt"), target);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Cloud.Moves);
+        Assert.AreEqual(before, h.Cloud.DownloadCount);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+        Assert.IsFalse(h.Engine.ReadVerifiedEntries().ContainsKey("report.txt"));
+        Assert.IsFalse(File.Exists(h.Path("report.txt")));
+        Assert.AreEqual("my cloud report", h.Cloud.Text("folder/report.txt"));
+        Assert.AreEqual(resident, h.Placeholders.IsHydrated(target));
+        Assert.AreEqual("my cloud report", await File.ReadAllTextAsync(target));
+    }
+
+    [TestMethod]
+    [Timeout(60000)]
+    public async Task NativeCutStopKeepsTheOriginalUntilAnExplicitRetry()
+    {
+        await using var h = await Harness.CreateAsync();
+        h.Cloud.Seed("report.txt", "original");
+        await h.Engine.SyncNowAsync();
+        File.Move(h.Path("report.txt"), h.Path("moved.txt"));
+        h.Cloud.BeforeCopy = () =>
+        {
+            var row = h.Snapshot.DeletionItem!;
+            Assert.AreEqual(ActivityKind.Move, row.Kind);
+            row.Control!.Cancel();
+        };
+        await h.Engine.SyncNowAsync();
+        h.Cloud.BeforeCopy = null;
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.AreEqual(0, h.Cloud.Moves);
+        Assert.IsTrue(h.History.Any(item => item.Kind == ActivityKind.Cancelled && item.SyncActionId.HasValue));
+        Assert.AreEqual("original", h.Cloud.Text("report.txt"));
+        Assert.IsFalse(h.Placeholders.IsHydrated(h.Path("moved.txt")));
+        Assert.IsTrue(h.Engine.Retry(h.Engine.PendingRetryIds.Single()));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Cloud.Moves);
+        Assert.AreEqual(0, h.Cloud.DownloadCount);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+    }
+
+    [TestMethod]
+    [Timeout(60000)]
+    public async Task NativeCutRecoversAcceptedCopyAfterRestartWithoutASecondCopy()
+    {
+        await using var h = await Harness.CreateAsync();
+        h.Cloud.Seed("report.txt", "original");
+        await h.Engine.SyncNowAsync();
+        File.Move(h.Path("report.txt"), h.Path("moved.txt"));
+        using var quit = new CancellationTokenSource();
+        h.Cloud.AfterCopy = quit.Cancel;
+        await h.Engine.SyncNowAsync(quit.Token);
+        Assert.AreEqual(1, h.Cloud.Copies);
+        Assert.AreEqual(0, h.Cloud.Moves);
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual(1, h.Cloud.Copies);
+        Assert.AreEqual(1, h.Cloud.Moves);
+        Assert.AreEqual("original", h.Cloud.Text("moved.txt"));
+        Assert.AreEqual(0, h.Cloud.DownloadCount);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "CloudInlet-NativeEngine-" + Guid.NewGuid().ToString("N"));
@@ -223,16 +305,23 @@ public sealed class NativeSyncIntegrationTests
         public string Recovery => System.IO.Path.Combine(_directory, "Recovery");
         public VersionedCloud Cloud { get; } = new();
         public WindowsPlaceholderService Placeholders { get; } = new();
-        public SyncEngine Engine { get; }
+        public SyncEngine Engine { get; private set; }
+        public System.Collections.Concurrent.ConcurrentBag<ActivityEvent> History { get; } = [];
         public bool Unregistered;
         public SyncSnapshot Snapshot { get; private set; } = new(ClientState.NotConnected, "");
         private Harness()
         {
             Directory.CreateDirectory(Root);
-            Engine = new(Cloud, Placeholders, new SyncManifest(System.IO.Path.Combine(_directory, "state.sqlite")),
-                new AppSettings { RootPath = Root, KeyId = "key", BucketId = "bucket" }, Recovery,
-                _ => { }, value => Snapshot = value);
+            Engine = NewEngine();
         }
+        public async Task RestartAsync()
+        {
+            await Engine.DisposeAsync();
+            Engine = NewEngine();
+        }
+        private SyncEngine NewEngine() => new(Cloud, Placeholders, new SyncManifest(System.IO.Path.Combine(_directory, "state.sqlite")),
+                new AppSettings { RootPath = Root, KeyId = "key", BucketId = "bucket" }, Recovery,
+                History.Add, value => Snapshot = value);
         public static async Task<Harness> CreateAsync()
         {
             var h = new Harness();
@@ -257,8 +346,43 @@ public sealed class NativeSyncIntegrationTests
         }
     }
 
-    private sealed class VersionedCloud : ICloudStore
+    private sealed class VersionedCloud : ICloudStore, ICloudMoveStore
     {
+        public int DownloadCount, FileUploads, Moves, Copies;
+        public Action? BeforeCopy, AfterCopy;
+        public Task<CloudObject> CopyForMoveAsync(string bucket, CloudObject source, string destination,
+            string operationId, IProgress<CloudDeletionProgress>? progress, CancellationToken token)
+        {
+            BeforeCopy?.Invoke();
+            token.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                Assert.AreEqual(source.FileId, _latest[source.Key].FileId);
+                if (_latest.TryGetValue(destination, out var existing))
+                {
+                    Assert.AreEqual(operationId, existing.FileId);
+                    return Task.FromResult(existing);
+                }
+                Copies++;
+                var copied = source with { FileId = operationId, Key = destination };
+                _latest.Add(destination, copied);
+                _versions.Add(copied.FileId, _versions[source.FileId]);
+                AfterCopy?.Invoke();
+                return Task.FromResult(copied);
+            }
+        }
+
+        public Task FinishMoveAsync(string bucket, CloudObject source, CloudObject destination, string operationId, CancellationToken token)
+        {
+            lock (_gate)
+            {
+                Assert.AreEqual(operationId, _latest[destination.Key].FileId);
+                Assert.AreEqual(source.FileId, _latest[source.Key].FileId);
+                _latest.Remove(source.Key);
+                Moves++;
+                return Task.CompletedTask;
+            }
+        }
         private readonly object _gate = new();
         private readonly Dictionary<string, CloudObject> _latest = new(StringComparer.Ordinal);
         private readonly Dictionary<string, byte[]> _versions = new(StringComparer.Ordinal);
@@ -290,6 +414,7 @@ public sealed class NativeSyncIntegrationTests
         public async Task<CloudObject> UploadAsync(string bucket, string key, Stream source, long length, string sha1, DateTimeOffset modified,
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
         {
+            if (!key.EndsWith('/')) Interlocked.Increment(ref FileUploads);
             using var output = new MemoryStream();
             await source.CopyToAsync(output, cancellationToken);
             var file = new CloudObject(Guid.NewGuid().ToString("N"), key, length, sha1,
@@ -300,6 +425,7 @@ public sealed class NativeSyncIntegrationTests
         public async Task DownloadAsync(CloudObject file, Stream destination, long offset = 0, long? length = null,
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref DownloadCount);
             byte[] bytes; lock (_gate) bytes = _versions[file.FileId];
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length - offset)), cancellationToken);
         }

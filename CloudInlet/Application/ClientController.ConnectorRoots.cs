@@ -116,10 +116,12 @@ public sealed partial class ClientController
         SyncEngine? engine = null;
         try
         {
+            if (binding.Store is IBackupSession session)
+                session.ConfigureResumableUploads(Path.Combine(_storage.DirectoryPath, "State", "connector-" + plan.Id, "Parts"));
             native.ConfigureTransferLimits(TransferLimits.For(settings).Downloads);
             await native.ConnectAsync(plan.Path, RootIdentity(plan), (file, offset, count, stream, token) =>
                 HydrateTrackedAsync(binding.Store, file, plan.Prefix, plan.Location.DisplayName, offset, count, stream, token,
-                    new(plan.Path, null, "", plan.Container, plan.Prefix)), ct, manifest.PrepareForNewRegistration, true);
+                    new(plan.Path, null, "", plan.Container, plan.Prefix), Web.ActivityFor(plan.Location, plan.Prefix)), ct, manifest.PrepareForNewRegistration, true);
             var live = Web.ActivityFor(plan.Location, plan.Prefix);
             engine = new SyncEngine(binding.Store, native, manifest, settings, Path.Combine(_storage.DirectoryPath, "Recovery", plan.Id),
                 live.Events(evt => AddActivity(evt with { Location = new(plan.Path, null, evt.Path, plan.Container, plan.Prefix) })),

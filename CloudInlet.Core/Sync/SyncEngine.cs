@@ -56,6 +56,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _changeFeed = cloud as ICloudChangeFeed ?? changeFeed;
         _rootName = rootDisplayName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(settings.RootPath));
         _transfers = new(settings.RootPath, _rootName);
+        foreach (var path in manifest.StoppedItems()) _stopped.TryAdd(path, 1);
         if (placeholders is ICloudTrashView view) view.SetTrashDeleteHandler(PurgeTrashItemAsync);
     }
 
@@ -699,13 +700,70 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 Record(ActivityKind.Error, relative, error.Message);
             }
         }
+        var handledMoves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (replacements is null && _cloud is ICloudMoveStore mover && _placeholders is IMovePlaceholderService native)
+        {
+            // A placeholder carries its source version through File.Move, including moves made
+            // while CloudInlet was closed. Resolve both ends before either can be planned as
+            // a delete or an upload. An unrelated file with matching bytes is not a rename.
+            foreach (var (target, disk) in local)
+            {
+                if (!disk.IsPlaceholder || baseline.ContainsKey(target) ||
+                    PathRules.IsExcluded(target, settings) || localSnapshot.IsUnavailable(target)) continue;
+                var path = PathRules.FullPath(settings.RootPath, target);
+                string? source = null;
+                try
+                {
+                    var identity = native.ReadMoveIdentity(path);
+                    if (identity is null || !identity.Key.StartsWith(settings.Prefix, StringComparison.Ordinal)) continue;
+                    source = PathRules.FromKey(identity.Key, settings.Prefix);
+                    if (source.Equals(target, StringComparison.OrdinalIgnoreCase) || local.ContainsKey(source) ||
+                        !baseline.TryGetValue(source, out var old) || old.Remote.FileId != identity.FileId ||
+                        old.Remote.Key != identity.Key || old.NativeMarkPending ||
+                        PathRules.IsExcluded(source, settings) || localSnapshot.IsUnavailable(source) ||
+                        registrationRecovery.Contains("F:" + source) || !IsAbsent(PathRules.FullPath(settings.RootPath, source)) ||
+                        !(Relevant(source) || Relevant(target))) continue;
+                    handledMoves.Add(source);
+                    handledMoves.Add(target);
+                    if (deferred.Contains("F:" + source) || deferred.Contains("F:" + target)) { HoldFolder(target); continue; }
+                    ThrowIfStopped(target);
+                    if (disk.Size != old.LocalSize || disk.WriteUtc != old.LocalWriteUtc ||
+                        remote.TryGetValue(source, out var origin) && origin.FileId != identity.FileId)
+                        throw new IOException("The source changed during the move. Review both locations.");
+                    var moved = await MovePlaceholderAsync(mover, native, settings, old, target, ct);
+                    remote.Remove(source);
+                    remote[target] = moved;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error)
+                {
+                    errors++;
+                    handledMoves.Add(target);
+                    PendingPath(target);
+                    if (source is not null)
+                    {
+                        handledMoves.Add(source);
+                        if (_stopped.ContainsKey(target)) HoldFolder(source);
+                        else PendingPath(source);
+                    }
+                    Record(ActivityKind.Error, target, error.Message);
+                }
+            }
+        }
         var uploads = new List<string>();
         var downloads = new List<RemoteChange>();
         if (replacements is null) SetStatus(_snapshot with { Message = "Comparing local and cloud files" });
         foreach (var relative in local.Keys.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            if (!Relevant(relative) || deferred.Contains("F:" + relative) || PathRules.IsExcluded(relative, settings) || localSnapshot.IsUnavailable(relative)) continue;
+            if (_stopped.ContainsKey(relative) && !handledMoves.Contains(relative) && Relevant(relative))
+            {
+                errors++;
+                PendingPath(relative);
+                Record(ActivityKind.Error, relative, StoppedMessage);
+                continue;
+            }
+            if (handledMoves.Contains(relative) || !Relevant(relative) || deferred.Contains("F:" + relative) || PathRules.IsExcluded(relative, settings) || localSnapshot.IsUnavailable(relative)) continue;
             local.TryGetValue(relative, out var disk);
             remote.TryGetValue(relative, out var cloud);
             baseline.TryGetValue(relative, out var last);
@@ -874,7 +932,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         foreach (var path in scanIssues) unresolved.TryAdd(path, 0);
         var pending = new HashSet<string>(unresolved.Keys, StringComparer.OrdinalIgnoreCase);
-        if (pending.Count > 0) ScheduleRetry();
+        if (pending.Any(path => !_stopped.ContainsKey(path))) ScheduleRetry();
         else { _nextRetry = DateTimeOffset.MaxValue; _retryAttempts = 0; }
         if (waitingForReview)
         {
@@ -897,6 +955,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         return new(errors == 0 && !waitingForReview ? (busyFiles > 0 ? ClientState.Syncing : ClientState.UpToDate) : ClientState.Attention,
             waitingForReview ? $"Review required: {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")}." :
+            pending.Any(_stopped.ContainsKey) ? "Sync stopped for selected items. Choose Retry in Activity to continue." :
             busyFiles > 0 && errors == 0 ? $"Waiting for {busyFiles:N0} open file(s). Changes will retry automatically." : errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
                 ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
                 : $"{errors} {(errors == 1 ? "item needs" : "items need")} attention. Failed changes will retry.",
@@ -978,7 +1037,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         var previous = _snapshot;
         if (_localInventory is not { } snapshot || changes.Length > 64 ||
             previous.State != ClientState.UpToDate && _outstanding.Count == 0 ||
-            changes.Any(p => _outstanding.Contains(p) || Ancestors(p).Any(_outstanding.Contains))) return false;
+            changes.Any(p => _stopped.ContainsKey(p) || _outstanding.Contains(p) || Ancestors(p).Any(_outstanding.Contains))) return false;
         CheckRoot(settings);
         var uploads = new List<(string Relative, long Size)>();
         long cloudDelta = 0;
@@ -999,7 +1058,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             var prior = _manifest.ReadAll(relative).GetValueOrDefault(relative);
             if (prior is null)
             {
-                if (!disk.Hydrated || Ancestors(relative).Any(dir => !snapshot.Directories.Contains(dir) || PathRules.IsExcluded(dir, settings, true)) ||
+                if (disk.IsPlaceholder || !disk.Hydrated || Ancestors(relative).Any(dir => !snapshot.Directories.Contains(dir) || PathRules.IsExcluded(dir, settings, true)) ||
                     await FindCurrentAsync(settings.BucketId, settings.Prefix + relative, ct) is not null) return false;
                 uploads.Add((relative, disk.Size)); cloudDelta += disk.Size; added++;
                 continue;
@@ -1169,6 +1228,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
         var permanent = settings.PermanentlyDeleteCloudHistory;
         var path = file.Key[settings.Prefix.Length..].TrimEnd('/');
         var prior = _snapshot;
+        ThrowIfStopped(path);
+        using var control = new CloudOperationControl(ct);
+        control.Changed += () => SetStatus(_snapshot);
         try
         {
             await CloudDeletion.RunAsync(_cloud, settings.BucketId, file, permanent, path,
@@ -1176,10 +1238,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 {
                     State = ClientState.Syncing, Message = message, Deletion = value,
                     DeletionItem = CloudDeletion.Item("delete:" + settings.RootPath + "|" + path, _rootName,
-                        settings.RootPath, path, message, value)
-                }), ct);
+                        settings.RootPath, path, message, value) with { Control = control }
+                }), control.Token, control);
             if (!permanent) _refreshTrash = true;
         }
+        catch (OperationCanceledException) when (control.IsStopping && !ct.IsCancellationRequested)
+        { throw Stopped(path); }
         finally { SetStatus(prior with { Message = "Finishing cloud changes" }); }
     }
 
@@ -1189,7 +1253,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             throw new InvalidDataException("Select a cloud Trash file.");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(request, _lifetime.Token);
         stop.CancelAfter(TimeSpan.FromSeconds(45));
-        var token = stop.Token;
+        using var control = new CloudOperationControl(stop.Token, canPause: false);
+        var token = control.Token;
         var settings = _settings;
         var path = ".cloudinlet/" + relative;
         if (!await _cycleGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
@@ -1204,7 +1269,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             {
                 State = ClientState.Syncing, Message = "Deleting from cloud Trash", Deletion = progress,
                 DeletionItem = CloudDeletion.Item("trash:" + item.FileId, _rootName, settings.RootPath,
-                    path, "Deleting from cloud Trash", progress)
+                    path, "Deleting from cloud Trash", progress) with { Control = control }
             });
             token.ThrowIfCancellationRequested();
             await _cloud.PurgeTrashItemAsync(settings.BucketId, settings.Prefix, item, token).ConfigureAwait(false);
@@ -1579,9 +1644,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private async Task<UploadedLocal> UploadPreparedLocalAsync(PreparedLocal prepared, AppSettings settings, CancellationToken ct)
     {
         var (relative, source, sha1, modified) = prepared;
-        SetPhase(relative, ActivityKind.Upload, TransferPhase.Uploading);
-        var file = await NativeTransferAdapters.UploadPreparedAsync(_cloud, settings.BucketId, settings.Prefix + relative, source, source.Length,
-            sha1, modified, new InlineProgress(p => UpdateProgress(relative, ActivityKind.Upload, p)), ct);
+        ThrowIfStopped(relative);
+        using var control = TrackTransfer(relative, ct);
+        CloudObject file;
+        try
+        {
+            SetPhase(relative, ActivityKind.Upload, TransferPhase.Uploading);
+            await control.WaitAsync(ct);
+            file = await NativeTransferAdapters.UploadPreparedAsync(_cloud, settings.BucketId, settings.Prefix + relative, source, source.Length,
+                sha1, modified, new ControlledProgress<TransferProgress>(control, p => UpdateProgress(relative, ActivityKind.Upload, p)), control.Token);
+        }
+        catch (OperationCanceledException) when (control.IsStopping && !ct.IsCancellationRequested)
+        { throw Stopped(relative); }
+        finally { _controls.TryRemove(relative, out _); }
         var size = source.Length;
         SetPhase(relative, ActivityKind.Upload, TransferPhase.Verifying);
         // The handle closes when this method returns, before the acknowledgment waits in the
@@ -1685,24 +1760,33 @@ public sealed partial class SyncEngine : IAsyncDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var metadataOnly = !change.ReviewLocalEdit && settings.FilesOnDemand && (!File.Exists(path) || _placeholders.IsPlaceholder(path));
         if (metadataOnly) return new(change, null, null);
+        ThrowIfStopped(relative);
         var staging = await DownloadStaging.OpenAsync(settings.RootPath, relative, cloud, ct);
+        var control = TrackTransfer(relative, ct);
         try
         {
+            SetStatus(_snapshot);
             var transfer = NativeTransferAdapters.BeginDownload(_cloud, cloud, staging.Stream, staging.Chunks, staging.CheckpointAsync,
-                new InlineProgress(p =>
+                new ControlledProgress<TransferProgress>(control, p =>
                 {
                     if (p.Bytes == p.TotalBytes) SetPhase(relative, ActivityKind.Download, TransferPhase.Verifying);
                     UpdateProgress(relative, ActivityKind.Download, p);
-                }), ct);
-            return new(change, staging, transfer);
+                }), control.Token);
+            return new(change, staging, transfer, control);
         }
-        catch { await staging.DisposeAsync(); throw; }
+        catch
+        {
+            _controls.TryRemove(relative, out _);
+            control.Dispose();
+            await staging.DisposeAsync();
+            throw;
+        }
     }
 
     private async Task ApplyPreparedRemoteAsync(PendingRemote remote, AppSettings settings,
         Action<(string Relative, long Size)> preserveEdit, CancellationToken ct)
     {
-        var (change, staging, transfer) = remote;
+        var (change, staging, transfer, control) = remote;
         var (relative, cloud, _, _, _) = change;
         var path = PathRules.FullPath(settings.RootPath, relative);
         var metadataOnly = staging is null;
@@ -1713,7 +1797,13 @@ public sealed partial class SyncEngine : IAsyncDisposable
             var temporary = verifiedStaging.Path;
             try
             {
-                await transfer!.Completion;
+                try
+                {
+                    await transfer!.Completion;
+                    await control!.WaitAsync(ct);
+                }
+                catch (OperationCanceledException) when (control!.IsStopping && !ct.IsCancellationRequested)
+                { throw Stopped(relative); }
                 ct.ThrowIfCancellationRequested();
                 await verifiedStaging.Stream.DisposeAsync();
                 File.SetLastWriteTimeUtc(temporary, cloud.ModifiedUtc.UtcDateTime);
@@ -1767,13 +1857,21 @@ public sealed partial class SyncEngine : IAsyncDisposable
             metadataOnly ? 0 : cloud.Size);
     }
 
-    private static async Task DisposeRemoteAsync(PendingRemote remote)
+    private async Task DisposeRemoteAsync(PendingRemote remote)
     {
         // Cancellation must stop and observe the provider before its FileStream closes. The
         // acknowledged partial and checkpoint remain; only successful installation forgets them.
         try { if (remote.Transfer is not null) await remote.Transfer.Completion; }
         catch { /* Its owning worker records failure, or the cancelled cycle retains recovery state. */ }
-        finally { if (remote.Staging is not null) await remote.Staging.DisposeAsync(); }
+        finally
+        {
+            if (remote.Control is not null)
+            {
+                _controls.TryRemove(remote.Change.Relative, out _);
+                remote.Control.Dispose();
+            }
+            if (remote.Staging is not null) await remote.Staging.DisposeAsync();
+        }
     }
 
     private void SaveBaseline(string relative, CloudObject file)
@@ -1933,7 +2031,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
         {
             if (_paused) value = value with { State = ClientState.Paused, Message = "Sync paused" };
             if (value.State == ClientState.Paused) _transfers.Pause();
-            _snapshot = _transfers.Apply(value); _status(_snapshot);
+            _snapshot = _transfers.Apply(value);
+            if (!_controls.IsEmpty)
+                _snapshot = _snapshot with { Transfers = _snapshot.Transfers.Select(row =>
+                    _controls.TryGetValue(row.RelativePath, out var control) ? row with { Control = control } : row).ToArray() };
+            _status(_snapshot);
         }
     }
     public async ValueTask DisposeAsync()
@@ -1955,7 +2057,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private sealed record RemoteChange(string Relative, CloudObject File, LocalFile? Observed, CloudObject? LastVersion = null,
         bool ReviewLocalEdit = false);
     private sealed record PendingRemote(RemoteChange Change,
-        DownloadStaging? Staging, NativeTransferAdapters.PendingDownload? Transfer);
+        DownloadStaging? Staging, NativeTransferAdapters.PendingDownload? Transfer, CloudOperationControl? Control = null);
     private sealed record PreparedLocal(string Relative, FileStream Source, string Sha1, DateTimeOffset Modified);
     private sealed class LocalSnapshot
     {
@@ -2011,6 +2113,13 @@ public sealed partial class SyncEngine : IAsyncDisposable
             Directories.RemoveWhere(path => _unavailable.Contains(path) || Ancestors(path).Any(_unavailable.Contains));
         }
     }
-    private sealed class InlineProgress(Action<TransferProgress> action) : IProgress<TransferProgress>
-    { public void Report(TransferProgress value) => action(value); }
+    private readonly ConcurrentDictionary<string, CloudOperationControl> _controls = new(StringComparer.OrdinalIgnoreCase);
+
+    private CloudOperationControl TrackTransfer(string relative, CancellationToken token)
+    {
+        var control = new CloudOperationControl(token);
+        _controls[relative] = control;
+        control.Changed += () => SetStatus(_snapshot);
+        return control;
+    }
 }

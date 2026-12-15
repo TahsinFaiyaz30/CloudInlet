@@ -381,6 +381,16 @@ public sealed partial class TrayWindow : Window
         catch (Exception error) { ShowError(error); }
     }
 
+    private void OperationPause_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item }) item.TogglePause();
+    }
+
+    private void OperationCancel_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item }) item.Cancel();
+    }
+
     private async void ActivityRow_Loaded(object sender, RoutedEventArgs args)
     {
         if (sender is FrameworkElement { DataContext: IActivityActionRow row })
@@ -578,8 +588,9 @@ public sealed partial class TrayWindow : Window
 
             var live = ClientPreview.TransferQueue();
             var copyProgress = new CloudDeletionProgress(CloudDeletionStage.CopyingToTrash, 1_073_741_824, 4_294_967_296);
+            using var demoControl = new CloudOperationControl(CancellationToken.None);
             var deletion = Core.Sync.CloudDeletion.Item("trash-demo", "Personal", live.Settings.RootPath,
-                "Projects/Release footage.mkv", "Copying to cloud Trash", copyProgress);
+                "Projects/Release footage.mkv", "Copying to cloud Trash", copyProgress) with { Control = demoControl };
             _viewModel.SetPreview(live with
             {
                 Settings = live.Settings with { Theme = theme.ToString() },
@@ -599,6 +610,15 @@ public sealed partial class TrayWindow : Window
                 ActivityFilters.For(_viewModel.RecentTransfers.Single()) != ActivityFilter.Deleting)
                 throw new InvalidOperationException("A cloud deletion must occupy one live Activity row without duplicate header progress.");
             await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-cloud-trash{suffix}.png"));
+            var controlledItem = _viewModel.RecentTransfers.Single();
+            controlledItem.TogglePause();
+            if (!demoControl.IsPaused || controlledItem.PauseLabel != "Resume" || controlledItem.Phase != "Paused" ||
+                ActivityFilters.For(controlledItem) != ActivityFilter.Paused)
+                throw new InvalidOperationException("Paused cloud work must expose Resume and Cancel.");
+            controlledItem.TogglePause();
+            controlledItem.Cancel();
+            if (!demoControl.IsStopping || controlledItem.CancelVisibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Cancel must stop the active operation and prevent duplicate commands.");
             foreach (var cloudOnlyState in new[] { ClientState.Syncing, ClientState.Paused })
             {
                 _viewModel.SetPreview(live with

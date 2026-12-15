@@ -20,7 +20,7 @@ public sealed partial class SyncManifest
         _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString();
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
+        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS stopped_items (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
         command.ExecuteNonQuery();
     }
 
@@ -71,6 +71,27 @@ public sealed partial class SyncManifest
         while(reader.Read()) add(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
         return true;
     }
+    internal string[] StoppedItems()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT path FROM stopped_items";
+        using var reader = cmd.ExecuteReader();
+        var paths = new List<string>();
+        while (reader.Read()) paths.Add(reader.GetString(0));
+        return paths.ToArray();
+    }
+
+    internal void SetStopped(string path, bool stopped)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = stopped ? "INSERT OR IGNORE INTO stopped_items(path) VALUES($path)" :
+            "DELETE FROM stopped_items WHERE path=$path";
+        cmd.Parameters.AddWithValue("$path", path);
+        cmd.ExecuteNonQuery();
+    }
+
     internal string[] PendingLocalChanges()
     {
         using var db=Open(); using var cmd=db.CreateCommand();

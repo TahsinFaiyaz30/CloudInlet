@@ -321,7 +321,9 @@ public sealed partial class ClientController : IAsyncDisposable
                 async (file, offset, length, destination, token) =>
                 {
                     await HydrateTrackedAsync(cloud, file, settings.Prefix, BuildInfo.ProductName, offset, length, destination, token,
-                        new(settings.RootPath, null, "", settings.BucketId, settings.Prefix));
+                        new(settings.RootPath, null, "", settings.BucketId, settings.Prefix),
+                        Web.ActivityFor(GetB2TransferRoot(settings.BucketId, settings.BucketName), settings.Prefix,
+                            loc => loc.AccountId == settings.AccountId || UsesBackupBucket(loc)));
                 }, ct, manifest.PrepareForNewRegistration, SyncRootMigrationIdentity.IsCanonical(settings, settings.RootPath), explorerIcon);
             _cloud = cloud; _placeholders = placeholders; Settings = settings;
             if (explorerIcon is not null)
@@ -613,7 +615,9 @@ public sealed partial class ClientController : IAsyncDisposable
                 async (file, offset, length, destination, token) =>
                 {
                     await HydrateTrackedAsync(cloud, file, folder.Prefix, folder.Name, offset, length, destination, token,
-                        new(folder.SourcePath, folder.Name, "", activitySettings.BucketId, folder.Prefix));
+                        new(folder.SourcePath, folder.Name, "", activitySettings.BucketId, folder.Prefix),
+                        Web.ActivityFor(GetB2TransferRoot(activitySettings.BucketId, activitySettings.BucketName), folder.Prefix,
+                            loc => loc.AccountId == activitySettings.AccountId || UsesBackupBucket(loc)));
                 }, ct, manifest.PrepareForNewRegistration, SyncRootMigrationIdentity.IsCanonical(Settings, folder.SourcePath));
             var live = Web.ActivityFor(GetB2TransferRoot(activitySettings.BucketId, activitySettings.BucketName), folder.Prefix,
                 loc => loc.AccountId == activitySettings.AccountId || UsesBackupBucket(loc));
@@ -934,16 +938,25 @@ public sealed partial class ClientController : IAsyncDisposable
     }
 
     private async Task HydrateTrackedAsync(ICloudStore cloud, CloudObject file, string prefix, string rootName,
-        long offset, long length, Stream destination, CancellationToken token, ActivityLocation? location = null)
+        long offset, long length, Stream destination, CancellationToken token, ActivityLocation? location, WebWorkspace.ActivityPublisher live)
     {
         var relative = file.Key.StartsWith(prefix, StringComparison.Ordinal) ? file.Key[prefix.Length..] : file.Key;
         location = location is null ? null : location with { RelativePath = relative };
+        using var control = new CloudOperationControl(token);
+        token = control.Token;
+
         var id = "hydrate|" + rootName + "|" + file.FileId + "|" + Guid.NewGuid().ToString("N");
         var speed = new TransferSpeedMeter();
         long previousBytes = 0;
+        void PublishHydration()
+        {
+            if (_hydrations.TryGetValue(id, out var current)) live.Publish(current);
+            PublishAggregate();
+        }
+        control.Changed += PublishHydration;
         _hydrationSpeeds[id] = speed;
-        _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Queued, 0, length) { LocalRoot = location?.RootPath };
-        PublishAggregate();
+        _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Queued, 0, length) { LocalRoot = location?.RootPath, Control = control };
+        PublishHydration();
         var admitted = false;
         var awaitingValidation = destination is HydrationStream;
         if (destination is HydrationStream native)
@@ -951,7 +964,7 @@ public sealed partial class ClientController : IAsyncDisposable
             // Monitor before transport starts: a failed transport checksum can trigger
             // a successful CFAPI restart. Only the service's final validation outcome
             // decides whether this attempt is completed, cancelled, or a real error.
-            var completion = FinalizeNativeHydrationAsync(id, rootName, relative, length, native.ValidationCompletion, location);
+            var completion = FinalizeNativeHydrationAsync(id, rootName, relative, length, native.ValidationCompletion, location, live);
             _hydrationFinalizations[id] = completion;
             _ = completion.ContinueWith(_ => _hydrationFinalizations.TryRemove(id, out var removed),
                 CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -960,7 +973,8 @@ public sealed partial class ClientController : IAsyncDisposable
         {
             await TransferResources.NativeHydration.WaitAsync(token);
             admitted = true;
-            await cloud.DownloadAsync(file, destination, offset, length, new HydrationProgress(value =>
+            await control.WaitAsync(token);
+            await cloud.DownloadAsync(file, destination, offset, length, new HydrationProgress(control, value =>
             {
                 var previous = Interlocked.Exchange(ref previousBytes, value.Bytes);
                 if (value.IsBaseline)
@@ -979,20 +993,28 @@ public sealed partial class ClientController : IAsyncDisposable
                     }
                 }
                 _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Downloading,
-                    value.Bytes, value.TotalBytes);
-                PublishAggregate();
+                    value.Bytes, value.TotalBytes) { LocalRoot = location?.RootPath, Control = control };
+                PublishHydration();
             }), token);
-            _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Verifying, length, length);
-            PublishAggregate();
+            _hydrations[id] = new(id, rootName, relative, ActivityKind.Download, TransferPhase.Verifying, length, length) { LocalRoot = location?.RootPath };
+            PublishHydration();
             // Return to CFAPI so it can persist and validate the assembled cache; the
             // independent monitor keeps its row visible through ACK without a deadlock.
             if (!awaitingValidation)
+            {
+                live.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Download, relative, ""));
                 AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Download, rootName + "/" + relative, "Downloaded on demand", length)
                 { Location = location });
+            }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            live.Cancelled(relative);
+            throw;
+        }
         catch (Exception error)
         {
+            if (!awaitingValidation) live.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Error, relative, ""));
             if (!awaitingValidation)
                 AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, rootName + "/" + relative, error.Message) { Location = location });
             throw;
@@ -1008,17 +1030,19 @@ public sealed partial class ClientController : IAsyncDisposable
         }
     }
     private async Task FinalizeNativeHydrationAsync(string id, string rootName, string relative, long length, Task validation,
-        ActivityLocation? location = null)
+        ActivityLocation? location, WebWorkspace.ActivityPublisher live)
     {
         try
         {
             await validation.ConfigureAwait(false);
+            live.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Download, relative, ""));
             AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Download, rootName + "/" + relative, "Downloaded on demand", length)
             { Location = location });
         }
-        catch (OperationCanceledException) { /* Interruption or a bounded native restart has its own next live request. */ }
+        catch (OperationCanceledException) { live.Cancelled(relative); }
         catch (Exception error)
         {
+            live.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Error, relative, ""));
             AddActivity(new(DateTimeOffset.UtcNow, ActivityKind.Error, rootName + "/" + relative, error.Message) { Location = location });
         }
         finally
@@ -1028,8 +1052,10 @@ public sealed partial class ClientController : IAsyncDisposable
             PublishAggregate();
         }
     }
-    private sealed class HydrationProgress(Action<TransferProgress> report) : IProgress<TransferProgress>
+    private sealed class HydrationProgress(CloudOperationControl control, Action<TransferProgress> report)
+        : IProgress<TransferProgress>, ICloudOperationCheckpoint
     {
+        public ValueTask WaitAsync(CancellationToken token) => control.WaitAsync(token);
         private long _last;
         public void Report(TransferProgress value)
         {
