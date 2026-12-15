@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.3",
+  "previousTag": "v1.5.2",
+  "summary": "Move cloud files in Explorer without downloading them and control active transfers from Activity or the tray.",
+  "categories": [
+    {
+      "title": "Moving files in Explorer",
+      "items": [
+        {
+          "text": "Cut and paste an unchanged file within the same Backblaze B2 sync root. Online-only files stay online-only, and files already on this PC keep their local data. CloudInlet verifies the destination before retiring the original.",
+          "commits": [
+            "5ed63cae0bcec9eade61466bc95df337a85410b1",
+            "8cb6765a277bad612737f67293399dd436acdcca"
+          ]
+        },
+        {
+          "text": "On a CloudInlet drive, B2 can copy large files in parts inside storage. OneDrive can move files and folders within the same drive and verify the new location without reading the folder contents.",
+          "commits": [
+            "5ed63cae0bcec9eade61466bc95df337a85410b1",
+            "8cb6765a277bad612737f67293399dd436acdcca"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Transfer controls and recovery",
+      "items": [
+        {
+          "text": "Follow copies, moves, uploads, downloads and Trash operations in Activity and the tray. Pause, resume or cancel supported work from its row. Paired Web owners can also control live Windows operations when their gateway supports it.",
+          "commits": [
+            "8cb6765a277bad612737f67293399dd436acdcca",
+            "5ed63cae0bcec9eade61466bc95df337a85410b1"
+          ]
+        },
+        {
+          "text": "Windows keeps working in the tray when the window closes. After a full quit, CloudInlet can recover interrupted sync moves and supported drive transfers on this PC. Cancelled sync items wait for Retry. Windows does not require a Web connection.",
+          "commits": [
+            "8cb6765a277bad612737f67293399dd436acdcca"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connector support",
+      "items": [
+        {
+          "text": "Connector SDK 1.7 adds optional controls for transfers, verified moves in object storage and moves within a mounted drive. Update CloudInlet before installing the new connectors.",
+          "commits": [
+            "5ed63cae0bcec9eade61466bc95df337a85410b1"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet to 1.5.3 first. In Settings → Updates and about, install Backblaze B2 1.0.14 or OneDrive 1.0.6 for the services you use.",
+    "A pause takes effect at the next safe step. An accepted storage request may still finish. Cancel keeps changes that already completed.",
+    "Choose the EXE, MSI or portable ZIP to run CloudInlet. GitHub’s source archives contain the project source."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build passed. Isolated tests covered online-only and local moves, interruption after a confirmed copy, cancellation and restart. Provider tests used simulated B2 and OneDrive responses. Live accounts were outside this validation.",
+      "Tray checks passed in light and dark themes. The Web production build, 38 automated tests and six browser tests passed.",
+      "All 153 release script assertions and the connector publication and recovery checks passed."
+    ],
+    "links": [
+      {
+        "label": "Windows sync integration tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/8cb6765a277bad612737f67293399dd436acdcca/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "Drive recovery tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/8cb6765a277bad612737f67293399dd436acdcca/CloudInlet.Tests/ConnectorDriveTests.cs"
+      },
+      {
+        "label": "Connector development guide",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/5ed63cae0bcec9eade61466bc95df337a85410b1/docs/CONNECTORS.md"
+      }
+    ]
+  }
+}
