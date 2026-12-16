@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.4",
+  "previousTag": "v1.5.3",
+  "summary": "Move online-only files within a backup more reliably, stop unwanted retries and manage connectors in one place.",
+  "categories": [
+    {
+      "title": "Files in Explorer",
+      "items": [
+        {
+          "text": "CloudInlet recognizes more Explorer cuts and copies during both quick checks and full syncs. With Backblaze B2 1.0.15, moving an unchanged online-only file within its backup can stay in storage, including when moving it out of Trash.",
+          "commits": [
+            "e81dd5595b23828fa82852dc302a39b3e8bac63f"
+          ]
+        },
+        {
+          "text": "CloudInlet checks the destination before removing the exact B2 version from Trash. If it cannot confirm a move, it keeps the source for review.",
+          "commits": [
+            "e81dd5595b23828fa82852dc302a39b3e8bac63f",
+            "a8d54fb1fc5e04d9074e2c77bfc9bd00b36d5794"
+          ]
+        },
+        {
+          "text": "Mapped drives use the account name in Explorer and refresh when you rename the account. A name you chose specifically for the drive takes precedence.",
+          "commits": [
+            "a8d54fb1fc5e04d9074e2c77bfc9bd00b36d5794"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Activity and recovery",
+      "items": [
+        {
+          "text": "When you cancel a Windows cloud download, the affected sync item waits for Retry, including after a restart. Finished activity rows no longer show empty buttons or a Cancel action.",
+          "commits": [
+            "e81dd5595b23828fa82852dc302a39b3e8bac63f",
+            "a8d54fb1fc5e04d9074e2c77bfc9bd00b36d5794",
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        },
+        {
+          "text": "Activity distinguishes Pausing from Paused while supported storage requests finish. Connector SDK 1.8 lets providers block new requests and track outstanding work, including parallel copy parts.",
+          "commits": [
+            "e81dd5595b23828fa82852dc302a39b3e8bac63f"
+          ]
+        },
+        {
+          "text": "If startup recovery is interrupted, CloudInlet keeps verified preferences visible and blocks unsafe writes. If the settings file is missing but a previous copy remains, CloudInlet preserves it for review.",
+          "commits": [
+            "a8d54fb1fc5e04d9074e2c77bfc9bd00b36d5794",
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Cloud services and Inlet Gallery",
+      "items": [
+        {
+          "text": "Cloud services now focuses on installed connectors. Browse Inlet Gallery to add another service. Each page remembers its own Grid, Cards or List view. Hold the pointer over a connector for a quick preview.",
+          "commits": [
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        },
+        {
+          "text": "Open a connector to see its features, release notes, dependencies and publisher. Review required packages together before installation. Open a catalog link in your browser or copy its address and signature details.",
+          "commits": [
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        },
+        {
+          "text": "Connect accounts, manage updates, repair or remove a connector from Cloud services. Update checks flag incomplete catalogs and incompatible versions. When activation requires a restart, you can restart CloudInlet directly.",
+          "commits": [
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        },
+        {
+          "text": "Windows notifications can take you to available connector updates or restart CloudInlet to finish installing them. Control these alerts separately in notification settings.",
+          "commits": [
+            "b3da50f8632b65c247fc87584c4440934c0da1da"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet first. In Cloud services, check for updates and install Backblaze B2 1.0.15 if you use B2. Restart CloudInlet if prompted.",
+    "A request already accepted by storage can finish while the operation is pausing. Cancelling keeps completed changes.",
+    "Choose the EXE, MSI or portable ZIP to run CloudInlet. GitHub’s source archives contain the project source."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build passed. All 1,458 non-live tests passed, including Explorer moves in an isolated sync root. Provider tests used simulated storage.",
+      "Light and dark Windows UI checks covered the three preview layouts, dependency review, installation, removal and restart prompts. The Web production build, 39 automated tests and six browser tests passed.",
+      "All 153 release script checks and the connector publication and recovery simulations passed. Live provider transfers, Windows notification delivery, Store upgrades and certification were outside these checks."
+    ],
+    "links": [
+      {
+        "label": "Explorer integration tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b3da50f8632b65c247fc87584c4440934c0da1da/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "Cloud services UI checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b3da50f8632b65c247fc87584c4440934c0da1da/CloudInlet/MainWindow.ConnectorValidation.cs"
+      },
+      {
+        "label": "Connector development guide",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b3da50f8632b65c247fc87584c4440934c0da1da/docs/CONNECTORS.md"
+      }
+    ]
+  }
+}
