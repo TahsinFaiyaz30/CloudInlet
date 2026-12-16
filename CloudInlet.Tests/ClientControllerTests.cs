@@ -17,6 +17,84 @@ namespace CloudInlet.Tests;
 [DoNotParallelize]
 public sealed class ClientControllerTests
 {
+    [TestMethod]
+    public async Task ConnectorViewsSurviveRestartWithoutChangingBackupSettings()
+    {
+        var state = CreateState();
+        try
+        {
+            var storage = new ClientStorage(state);
+            storage.SaveSettings(new() { RootPath = Path.Combine(state, "Root"), Theme = "Dark", UploadConcurrency = 7 });
+            var path = Path.Combine(state, "settings.json");
+            var before = File.ReadAllBytes(path);
+            await using (var first = new ClientController(storage, manageStartup: false))
+            {
+                Assert.AreEqual(new ClientController.ServiceViews("List", "Cards"), first.LoadServiceViews());
+                first.SaveServiceViews(new("Grid", "List"));
+            }
+            await using var second = new ClientController(storage, manageStartup: false);
+            Assert.AreEqual(new ClientController.ServiceViews("Grid", "List"), second.LoadServiceViews());
+            File.WriteAllText(Path.Combine(state, "connector-views.json"), "{");
+            Assert.AreEqual(new ClientController.ServiceViews(), second.LoadServiceViews());
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+        }
+        finally { Directory.Delete(state, true); }
+    }
+
+    [DataTestMethod]
+    [DataRow("backup-pending.json")]
+    [DataRow("disconnect-pending.json")]
+    public async Task FailedStartupRecoveryKeepsVerifiedPreferencesAndBlocksWrites(string pending)
+    {
+        var state = CreateState();
+        try
+        {
+            var storage = new ClientStorage(state);
+            storage.SaveSettings(new()
+            {
+                RootPath = Path.Combine(state, "Root"), Theme = "Dark", ReviewRemoteChanges = false,
+                PauseOnMetered = false, UploadMode = UploadMode.Manual, UploadConcurrency = 7,
+                Notifications = new() { Enabled = false }
+            });
+            var path = Path.Combine(state, "settings.json");
+            var original = File.ReadAllBytes(path);
+            var journal = Path.Combine(state, pending);
+            File.WriteAllText(journal, "{");
+            await using var client = new ClientController(storage, manageStartup: false);
+            Assert.AreEqual(ClientState.Attention, client.Snapshot.State);
+            Assert.AreEqual("Dark", client.Settings.Theme);
+            Assert.AreEqual(7, client.Settings.UploadConcurrency);
+            Assert.IsFalse(client.Settings.Notifications.Enabled);
+            Assert.IsFalse(client.Settings.PauseOnMetered);
+            await Assert.ThrowsExceptionAsync<IOException>(() => client.UpdatePreferencesAsync(new() { Theme = "Light" }));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+            Assert.AreEqual("{", File.ReadAllText(journal));
+        }
+        finally { Directory.Delete(state, true); }
+    }
+
+    [TestMethod]
+    public async Task MissingSettingsAfterRestartNeverAdoptsOldDeletionPolicyOrWritesDefaults()
+    {
+        var state = CreateState();
+        try
+        {
+            var storage = new ClientStorage(state);
+            var path = Path.Combine(state, "settings.json");
+            storage.SaveSettings(new() { RootPath = Path.Combine(state, "Root"), PermanentlyDeleteCloudHistory = true });
+            storage.SaveSettings(storage.LoadSettings() with { PermanentlyDeleteCloudHistory = false });
+            var backup = File.ReadAllBytes(path + ".bak");
+            File.Move(path, path + ".unavailable");
+            await using var client = new ClientController(storage, manageStartup: false);
+            Assert.AreEqual(ClientState.Attention, client.Snapshot.State);
+            Assert.IsFalse(client.Settings.PermanentlyDeleteCloudHistory);
+            await Assert.ThrowsExceptionAsync<IOException>(() => client.UpdatePreferencesAsync(new() { Theme = "Light" }));
+            Assert.IsFalse(File.Exists(path));
+            CollectionAssert.AreEqual(backup, File.ReadAllBytes(path + ".bak"));
+        }
+        finally { Directory.Delete(state, true); }
+    }
+
     [DataTestMethod]
     [DataRow("{\"SchemaVersion\":1,\"CustomBackups\":null}")]
     [DataRow("{\"SchemaVersion\":1,\"Backups\":[null]}")]

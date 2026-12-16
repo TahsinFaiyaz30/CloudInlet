@@ -1,14 +1,33 @@
 using CloudInlet.Core.Connectors;
 using CloudInlet.Views;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace CloudInlet;
 
 public sealed partial class MainWindow
 {
+    private void ConnectorSummary_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (ConnectorUpdateActions?.Parent is not Grid grid || grid.ActualWidth <= 0) return;
+        // Use the natural button widths so a wrapped row never changes the breakpoint.
+        var width = 0d;
+        foreach (var button in ConnectorUpdateActions.Children.Where(c => c.Visibility == Visibility.Visible))
+        {
+            button.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            width += button.DesiredSize.Width + ConnectorUpdateActions.Spacing;
+        }
+        var stacked = grid.ActualWidth < 320 * Math.Max(1, _uiSettings.TextScaleFactor) + width;
+        Grid.SetColumnSpan(ConnectorUpdateInfo, stacked ? 2 : 1);
+        Grid.SetRow(ConnectorUpdateActions, stacked ? 1 : 0);
+        Grid.SetColumn(ConnectorUpdateActions, stacked ? 0 : 1);
+        Grid.SetColumnSpan(ConnectorUpdateActions, stacked ? 2 : 1);
+        grid.RowSpacing = stacked && width > 0 ? 12 : 0;
+    }
+
     private void RenderConnectorUpdates()
     {
-        if (_settingsRoute != "about" || ConnectorUpdateTitle is null || _controller is null) return;
+        if (ConnectorUpdateTitle is null || _controller is null) return;
 
         var state = Manager.Snapshot;
         var installed = state.Installed.Count;
@@ -37,7 +56,16 @@ public sealed partial class MainWindow
             (_, _, _, _, _, > 0) => ("No compatible updates available", "info"),
             _ => ("Your connectors are up to date", "checkmark")
         };
+        var restart = state.Installed.Keys.Any(Manager.NeedsRestart);
+        if (Manager.CatalogIncomplete && updates.Count == 0 && subscribed.Length > 0 && !_checkingConnectorCatalog)
+            (title, icon) = ("Update check incomplete", "info");
+        if (restart) (title, icon) = ("Restart to finish updating", "sync");
         ConnectorUpdateTitle.Text = title;
+        ConnectorUpdateLink.Description = title;
+        RestartConnectors.Visibility = restart ? Visibility.Visible : Visibility.Collapsed;
+        RestartConnectors.IsEnabled = !_connectorBusy;
+        CheckConnectorUpdates.Visibility = subscribed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomaticConnectorCard.Visibility = !_galleryOpen && _serviceId is null && subscribed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (FluentIcons.KindOf(ConnectorUpdateIcon) != icon)
         {
             ConnectorUpdateIcon.IconSource = FluentIcons.Source(icon);
@@ -47,35 +75,52 @@ public sealed partial class MainWindow
             : subscribed.Length == 0 ? "Enable a catalog connector to receive updates. Local imports update by importing a newer pack."
             : $"{installed:N0} {(installed == 1 ? "connector" : "connectors")} installed";
 
+        if (Manager.LastCatalogCheck is { } last && subscribed.Length > 0)
+            ConnectorUpdateDescription.Text += $"  ·  Checked {last.ToLocalTime():g}";
         var notices = new List<string>();
+        if (Manager.CatalogIncomplete) notices.Add("Some sources could not be checked. Try again when connected.");
         if (!_checkingConnectorCatalog && missing > 0)
             notices.Add(missing == 1 ? "Catalog information is missing for one connector." : $"Catalog information is missing for {missing:N0} connectors.");
         if (!_checkingConnectorCatalog && incompatible > 0)
             notices.Add(incompatible == 1 ? "One connector has a newer version that cannot be installed with this setup." :
                 $"{incompatible:N0} connectors have newer versions that cannot be installed with this setup.");
-        if (state.Installed.Keys.Any(Manager.NeedsRestart)) notices.Add("Restart CloudInlet to activate installed changes.");
         ConnectorUpdateFeedback.Text = string.Join(" ", notices);
         ConnectorUpdateFeedback.Visibility = notices.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        ReviewConnectorUpdates.Visibility = updates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ReviewConnectorUpdates.Visibility = updates.Count > 0 && ActiveServiceFilter != ServiceFilter.Updates ? Visibility.Visible : Visibility.Collapsed;
         ReviewConnectorUpdates.IsEnabled = !_connectorBusy;
-        ConnectorUpdateActions.Visibility = subscribed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectorUpdateActions.Visibility = Visibility.Visible;
         CheckConnectorUpdates.IsEnabled = !_connectorBusy;
         AutoConnectorUpdates.IsOn = state.Automatic;
         AutoConnectorUpdates.IsEnabled = !_connectorBusy;
-        ManageUpdateConnectors.Content = installed == 0 ? "Browse cloud services" : "Manage installed connectors";
+        ManageUpdateConnectors.Content = "Open Cloud services";
     }
 
     private void OpenServiceFilter(ServiceFilter filter)
     {
+        _serviceTrail.Clear();
+        _serviceId = null;
+        _galleryOpen = filter == ServiceFilter.All;
         _servicesPage = 0;
         ConnectorSearch.Text = "";
-        ConnectorFilter.SelectedIndex = (int)filter;
-        RequestNavigationRoute("services");
+        ConnectorFilter.SelectedIndex = _galleryOpen ? 0 : (int)filter;
+        if (_currentPage != "services") RequestNavigationRoute("services");
+        else
+        {
+            EnterConnectors();
+            ServicesPage.ChangeView(null, 0, null, true);
+        }
     }
 
     private void ReviewConnectorUpdates_Click(object sender, RoutedEventArgs args) => OpenServiceFilter(ServiceFilter.Updates);
     private void ManageUpdateConnectors_Click(object sender, RoutedEventArgs args) =>
-        OpenServiceFilter(Manager.Snapshot.Installed.Count == 0 ? ServiceFilter.All : ServiceFilter.Installed);
+        OpenServiceFilter(ServiceFilter.Installed);
+
+    private void ShowGallery_Click(object sender, RoutedEventArgs args) => OpenServiceFilter(ServiceFilter.All);
+    private async void RestartConnectors_Click(object sender, RoutedEventArgs args)
+    {
+        try { await ((App)Microsoft.UI.Xaml.Application.Current).RestartForConnectorsAsync(); }
+        catch (Exception error) { ShowError(error); }
+    }
 
     private async void AutoConnectorUpdates_Toggled(object sender, RoutedEventArgs args)
     {

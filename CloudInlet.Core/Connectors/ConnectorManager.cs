@@ -20,6 +20,9 @@ public sealed class ConnectorManager
     public ConnectorSource[] Sources { get { lock (_gate) return _state.Sources.Concat(_official is null ? [] : new[] { _official }).DistinctBy(s => s.Location).ToArray(); } }
     public event Action<string>? Progress;
     public event Action? RegistryChanged;
+    public event Action? CatalogChanged;
+    public DateTimeOffset? LastCatalogCheck { get; private set; }
+    public bool CatalogIncomplete { get; private set; }
     public ConnectorManager(string directory, ConnectorSource? official = null)
     {
         _root = Path.GetFullPath(directory);
@@ -107,8 +110,16 @@ public sealed class ConnectorManager
                 lock (_gate) if (Sources.Contains(source)) _catalogs[source.Location] = offers;
             }
             catch (Exception e) when (e is not OperationCanceledException)
-            { lock (_gate) _catalogs.Remove(source.Location); failures.Add(source.Location + " · " + e.Message); }
+            {
+                lock (_gate) _catalogs.Remove(source.Location);
+                var label = Uri.TryCreate(source.Location, UriKind.Absolute, out var address) && address.IsFile
+                    ? address.LocalPath : source.Location;
+                failures.Add(label + " · " + e.Message);
+            }
         }
+        LastCatalogCheck = DateTimeOffset.UtcNow;
+        CatalogIncomplete = failures.Count > 0;
+        CatalogChanged?.Invoke();
         if (failures.Count == 0) return;
         var message = string.Join(Environment.NewLine, failures);
         if (Offers.Length == 0) throw new IOException(message);
@@ -290,9 +301,13 @@ public sealed class ConnectorManager
             ct.ThrowIfCancellationRequested();
             Commit(next);
             lock (_gate) foreach (var o in selected) _loadErrors.Remove(o.Hash);
-            Progress?.Invoke(selected.Any(o => NeedsRestart(o.Manifest.Id)) ? "Installed · restart CloudInlet to activate the update." : "Connectors ready.");
         }
-        finally { CleanUnused(); }
+        finally
+        {
+            CleanUnused();
+            // Registry state supplies the lasting result. Never leave transient install text on screen.
+            Progress?.Invoke(string.Empty);
+        }
     }
 
     public static void CheckRemoval(ConnectorRegistry state, string id, bool uninstall, Func<string, string?>? inUse)

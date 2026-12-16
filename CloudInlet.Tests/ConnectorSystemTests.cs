@@ -507,6 +507,7 @@ public sealed class ConnectorSystemTests
         await using var controller = new ClientController(storage, _ => Assert.Fail(), false, _ => null, manager);
         await controller.CheckAutomaticConnectorsAsync(default);
         Assert.AreEqual(old.Hash, manager.Snapshot.Installed["example.readonly"].Current.Hash);
+        CollectionAssert.Contains(controller.AvailableConnectorUpdates(false), "example.readonly");
         manager.SetAutomatic(true); manager.Change("example.readonly", "automatic");
         await controller.CheckAutomaticConnectorsAsync(default);
         Assert.AreEqual(old.Hash, manager.Snapshot.Installed["example.readonly"].Current.Hash);
@@ -700,7 +701,10 @@ public sealed class ConnectorSystemTests
         var id = host.CustomAccounts("b2").Single().Id;
         Assert.AreEqual("bucket", host.SavedB2BucketName(id));
         Assert.AreEqual("bucket", host.CustomAccounts("b2").Single().Name);
-        host.UpdateAccountLabel("b2", id, "My photos", true);
+        await host.UpdateAccountLabelAsync("b2", id, "My photos", true);
+        var drive = new TransferLocation("b2", id, "bucket", "", "", "old name");
+        Assert.AreEqual("My photos", host.DriveDisplayLabel(drive));
+        Assert.AreEqual("Archive", host.DriveDisplayLabel(drive, "Archive"));
         await host.SaveB2TransferAccountAsync(id, "new", "fixture", default);
         await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveB2TransferAccountAsync(id, "other", "fixture", default));
         Assert.AreEqual(id, host.CustomAccounts("b2").Single().Id);

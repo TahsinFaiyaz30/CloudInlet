@@ -18,6 +18,14 @@ internal static class FluentIconMotion
     private static readonly ConditionalWeakTable<UIElement, Interaction> Interactions = new();
     private static readonly ConditionalWeakTable<MenuFlyout, object> Flyouts = new();
 
+    private static readonly ConditionalWeakTable<Panel, IconElement> RowIcons = new();
+
+    internal static void TrackRow(Panel row, IconElement icon)
+    {
+        row.Background ??= new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        RowIcons.Add(row, icon);
+    }
+
     internal static void Attach(UIElement root) => Interactions.GetValue(root, element => new Interaction(element));
 
     internal static void PlayEntrance(UIElement root, UIElement? surface = null)
@@ -201,6 +209,7 @@ internal static class FluentIconMotion
             {
                 if (current is FrameworkElement { Tag: "StatusArtwork" }) return null;
                 if (current is Control { IsEnabled: false }) return null;
+                if (current is Panel panel && RowIcons.TryGetValue(panel, out var leading)) return leading;
                 if (current is IconElement icon) direct = icon;
                 if (current is NavigationViewItem navigation) return navigation.Icon;
                 if (current is AutoSuggestBox search) return search.QueryIcon;

@@ -161,11 +161,12 @@ internal sealed class CloudLocationPicker : IDisposable
         AutomationProperties.SetName(change, "Change " + _heading.ToLowerInvariant());
         change.Click += (_, _) => { if (!IsWorking) ShowChoices(); };
         Grid.SetColumn(change, 1); heading.Children.Add(change); _view.Children.Add(heading);
-        _view.Children.Add(SourceImportDialog.Text(choice.Name));
+        _view.Children.Add(ConnectorBranding.WithIcon(SourceImportDialog.Heading(choice.Name),
+            choice.Provider == "local" ? FluentIcons.Create("desktop", 36) : ConnectorBranding.Icon(choice.LogoPng, 36)));
         if (_purge && !choice.Connected) { _view.Children.Add(SourceImportDialog.Text(choice.Detail, true)); return; }
         if (choice.Provider != "local" && _controller.Connectors.Issue(choice.Provider) is { } reason)
         {
-            _view.Children.Add(SourceImportDialog.Text(reason, true));
+            _view.Children.Add(ConnectorPresentation.Line("apps", "Connector required", reason));
             if (_connect is null) return;
             var install = SourceImportDialog.ActionButton("Install required connectors");
             install.Click += (_, _) => _connect("install:" + choice.Provider);
@@ -173,7 +174,7 @@ internal sealed class CloudLocationPicker : IDisposable
         }
         if (!choice.Connected)
         {
-            _view.Children.Add(SourceImportDialog.Text("Connect this service to choose an account and folder.", true));
+            _view.Children.Add(ConnectorPresentation.Line("link", "Connect an account", "Then choose the folder to use for this transfer."));
             if (_connect is null) return;
             var connect = SourceImportDialog.ActionButton("Connect " + choice.Name);
             connect.Click += (_, _) => _connect(choice.Provider);

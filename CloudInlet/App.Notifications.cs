@@ -9,6 +9,38 @@ namespace CloudInlet;
 
 public partial class App
 {
+    private readonly ConnectorNotifications _connectorNotices = new();
+    private int _catalogDirty = 1;
+    private NotificationPreferences? _connectorPreferences;
+    private void ConnectorNoticesChanged()
+    {
+        Interlocked.Exchange(ref _catalogDirty, 1);
+        PumpNotifications();
+    }
+
+    internal async Task RestartForConnectorsAsync()
+    {
+        if (_controller is null || MainWindow is null || _exiting || _isUiSmoke) return;
+        if (_updates?.Snapshot.State == Core.Updates.UpdateState.Installing)
+            throw new InvalidOperationException("Wait for the CloudInlet update to finish before restarting.");
+        var manager = _controller.Connectors;
+        if (!manager.Snapshot.Installed.Keys.Any(manager.NeedsRestart))
+        {
+            MainWindow.ShowCloudServices();
+            return;
+        }
+        using var current = System.Diagnostics.Process.GetCurrentProcess();
+        var launch = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+        {
+            UseShellExecute = false,
+            ArgumentList = { $"--wait-for-exit={current.Id},{current.StartTime.ToUniversalTime().Ticks}", "--show-services" }
+        };
+        if (_isUiLive)
+            launch.ArgumentList.Add(Environment.GetCommandLineArgs().Contains("--connector-lab") ? "--connector-lab" : "--ui-live");
+        using var child = System.Diagnostics.Process.Start(launch) ?? throw new IOException("CloudInlet could not restart.");
+        await QuitAsync();
+    }
+
     private WindowsNotifications? _notifications;
     private NotificationPolicy? _notificationPolicy;
     private bool _notificationCanInstallUpdates;
@@ -91,6 +123,8 @@ public partial class App
                     if (_controller.Settings.IsConfigured)
                     { await _controller.StartAsync(); await _controller.SyncNowAsync(); }
                     break;
+                case NotificationAction.ViewConnectors: MainWindow.ShowCloudServices(); break;
+                case NotificationAction.RestartConnectors: await RestartForConnectorsAsync(); break;
                 case NotificationAction.ViewUpdates: MainWindow.ShowUpdates(); break;
                 case NotificationAction.DownloadUpdate:
                 case NotificationAction.InstallUpdate:
@@ -107,6 +141,8 @@ public partial class App
     private void StartNotificationPolicy()
     {
         if (_notifications is null || _controller is null) return;
+        _controller.Connectors.CatalogChanged += ConnectorNoticesChanged;
+        _controller.Connectors.RegistryChanged += ConnectorNoticesChanged;
         _notificationPolicy = new(_controller.Snapshot, _controller.Activity);
         if (_notificationRegistrationWarning is { } warning) MainWindow?.ShowNotificationStatus(warning);
         _notificationTimer = new Timer(_ => PumpNotifications(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -126,6 +162,25 @@ public partial class App
                 {
                     var preferences = controller.Settings.Notifications;
                     var batch = policy.Observe(controller.Snapshot, controller.Activity, _updates?.Snapshot, preferences, DateTimeOffset.UtcNow, _notificationCanInstallUpdates);
+                    if (Interlocked.Exchange(ref _catalogDirty, 0) != 0 || _connectorPreferences != preferences)
+                    {
+                        _connectorPreferences = preferences;
+                        var manager = controller.Connectors;
+                        var available = controller.AvailableConnectorUpdates(false).ToHashSet();
+                        var states = manager.Snapshot.Installed.Select(pair =>
+                        {
+                            var m = pair.Value.Current.Manifest;
+                            string? next = null;
+                            if (available.Contains(m.Id))
+                            {
+                                try { next = manager.Plan([m.Id], true).Ordered.FirstOrDefault(o => o.Manifest.Id == m.Id)?.Manifest.Version; }
+                                catch (InvalidDataException) { /* Catalog changed while the list was open. */ }
+                            }
+                            return new ConnectorNoticeState(m.Id, m.Name, m.Version, next, manager.NeedsRestart(m.Id));
+                        }).ToArray();
+                        var connectors = _connectorNotices.Observe(states, preferences);
+                        batch = new([.. batch.Notices, .. connectors.Notices], [.. batch.ClearGroups, .. connectors.ClearGroups]);
+                    }
                     await service.PublishAsync(batch);
                     if (!_exiting) _notificationTimer?.Change(policy.HasPending ? TimeSpan.FromSeconds(3) : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 }

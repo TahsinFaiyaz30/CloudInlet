@@ -323,7 +323,8 @@ public partial class App : Microsoft.UI.Xaml.Application
             StartNotificationPolicy();
             var notificationActivation = commandLine.Any(value => value.StartsWith("----AppNotificationActivated:", StringComparison.Ordinal)) ||
                 _firstNotification.Task.IsCompleted;
-            if (ShouldShowLaunchWindow(commandLine, notificationActivation)) MainWindow.ShowWindow();
+            if (commandLine.Contains("--show-services")) MainWindow.ShowCloudServices();
+            else if (ShouldShowLaunchWindow(commandLine, notificationActivation)) MainWindow.ShowWindow();
             _startupStage = "Start client controller";
             var clientStartup = _controller.StartAsync();
             _notificationCommandsReady = true;
@@ -667,6 +668,11 @@ public partial class App : Microsoft.UI.Xaml.Application
         if (_exiting) return; _exiting = true;
         ApprovalWindow.DismissAll();
         _lifetime.Cancel();
+        if (_controller is not null)
+        {
+            _controller.Connectors.RegistryChanged -= ConnectorNoticesChanged;
+            _controller.Connectors.CatalogChanged -= ConnectorNoticesChanged;
+        }
         _notificationTimer?.Dispose();
         if (_notifications is not null) await _notifications.DisposeAsync();
         if (_controller is not null) _controller.Changed -= Controller_Changed;

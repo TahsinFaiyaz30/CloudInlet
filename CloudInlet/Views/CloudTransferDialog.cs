@@ -107,7 +107,10 @@ internal sealed class CloudTransferDialog : ContentDialog
         {
             var install = SourceImportDialog.ActionButton("Install required connectors");
             install.Click += (_, _) => RequestConnection("install:" + missing[0]);
-            _body.Children.Insert(2, install);
+            var recovery = new StackPanel { Spacing = 10 };
+            recovery.Children.Add(ConnectorPresentation.Line("apps", "Connectors needed", "Your selections will be kept while you review the required packages."));
+            recovery.Children.Add(install);
+            _body.Children.Insert(2, SourceImportDialog.Surface(recovery));
         }
         _scroll.ChangeView(null, 0, null, true);
         SelectionChanged();

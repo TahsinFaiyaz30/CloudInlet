@@ -11,6 +11,16 @@ namespace CloudInlet.Application;
 
 public sealed partial class ClientController
 {
+    internal sealed record ServiceViews(string Installed = "List", string Gallery = "Cards");
+    private string ServiceViewsFile => Path.Combine(_storage.DirectoryPath, "connector-views.json");
+    internal ServiceViews LoadServiceViews()
+    {
+        try { return JsonSerializer.Deserialize<ServiceViews>(File.ReadAllBytes(ServiceViewsFile)) ?? new(); }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+    }
+    internal void SaveServiceViews(ServiceViews views) =>
+        ClientStorage.AtomicWrite(ServiceViewsFile, JsonSerializer.SerializeToUtf8Bytes(views));
+
     private readonly Func<HttpMessageHandler>? _connectorTransport;
     public ConnectorManager Connectors { get; }
 
@@ -103,7 +113,7 @@ public sealed partial class ClientController
         Require(destination.Provider, ConnectorCapabilities.Write | ConnectorCapabilities.Verify);
     }
 
-    private DateTimeOffset _nextConnectorCheck;
+    private DateTimeOffset _nextConnectorCheck, _nextConnectorNoticeCheck;
     public string[] AvailableConnectorUpdates(bool automatic)
     {
         var state = Connectors.Snapshot;
@@ -129,14 +139,18 @@ public sealed partial class ClientController
 
     public async Task CheckAutomaticConnectorsAsync(CancellationToken token)
     {
-        if (DateTimeOffset.UtcNow < _nextConnectorCheck) return;
         var state = Connectors.Snapshot;
-        if (!state.Automatic || !state.Installed.Values.Any(i => i.Enabled && i.Automatic && i.Current.Source != ConnectorManager.Local)) return;
-        _nextConnectorCheck = DateTimeOffset.UtcNow.AddHours(6);
+        var install = state.Automatic && state.Installed.Values.Any(i => i.Enabled && i.Automatic && i.Current.Source != ConnectorManager.Local);
+        if (!install && (!(Settings.Notifications.Enabled && Settings.Notifications.ConnectorUpdates) ||
+            !state.Installed.Values.Any(i => i.Enabled && i.Current.Source != ConnectorManager.Local))) return;
+        var now = DateTimeOffset.UtcNow;
+        if (now < (install ? _nextConnectorCheck : _nextConnectorNoticeCheck)) return;
+        _nextConnectorNoticeCheck = now.AddHours(6);
+        if (install) _nextConnectorCheck = _nextConnectorNoticeCheck;
         try
         {
             await Connectors.RefreshAsync(token);
-            var ids = AvailableConnectorUpdates(true);
+            var ids = install && Connectors.Snapshot.Automatic ? AvailableConnectorUpdates(true) : [];
             if (ids.Length > 0)
             {
                 var plan = Connectors.Plan(ids, update: true);

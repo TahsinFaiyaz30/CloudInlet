@@ -52,6 +52,7 @@ internal sealed class WindowsNotifications : IAsyncDisposable
                 var current = _preferences();
                 if (!current.Enabled || !(notice.Group switch
                 {
+                    ConnectorNotifications.Group => current.ConnectorUpdates,
                     NotificationPolicy.PairingGroup => current.BrowserPairing,
                     NotificationPolicy.ProblemsGroup => current.BackupProblems, NotificationPolicy.FoldersGroup => current.FolderChanges,
                     NotificationPolicy.SyncGroup => current.SyncCompleted, NotificationPolicy.UpdatesGroup => current.Updates, _ => false

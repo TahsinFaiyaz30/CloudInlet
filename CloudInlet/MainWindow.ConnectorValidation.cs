@@ -81,6 +81,11 @@ public sealed partial class MainWindow
         if (WelcomePanel.Visibility != Visibility.Visible || Action(WelcomePanel, "Open Cloud services") is null)
             throw new InvalidOperationException("Home must offer one provider-neutral way to get started.");
         Invoke(Action(WelcomePanel, "Open Cloud services")!);
+        await Until(() => ConnectorWelcome.Visibility == Visibility.Visible && BrowseFirstConnector.ActualWidth > 0);
+        if (ConnectorList.Visibility == Visibility.Visible) throw new InvalidOperationException("The empty library exposed catalog rows.");
+        await Task.Delay(350); // Let WinUI decode the shell and welcome artwork on the first frame.
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "empty-services.png"));
+        Invoke(BrowseFirstConnector);
         await Until(() => !_connectorBusy && Action(ConnectorRows, "Install") is not null);
         AssertNavigationPresentation("services");
         bool ShowsCatalogArtwork(CloudServiceRow row) => FindDescendant<ImageIcon>(row, i => i.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 }) is not null;
@@ -88,6 +93,71 @@ public sealed partial class MainWindow
         bool LogosMatch(Panel rows) => rows.Children.OfType<CloudServiceRow>().All(row => ShowsCatalogArtwork(row) == brandedIds.Contains((string)row.Tag));
         await Until(() => LogosMatch(ConnectorRows));
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "available-services.png"));
+        async Task ChangeView(RadioButton choice, ConnectorLayout layout, string file)
+        {
+            choice.IsChecked = true;
+            await Until(() => AvailableServiceRows.Layout == layout && ConnectorRows.Layout == layout && !_connectorBusy);
+            await Task.Delay(350);
+            RootGrid.UpdateLayout();
+            foreach (var shelf in new[] { AvailableServiceRows, ConnectorRows })
+                foreach (var row in shelf.Children.OfType<CloudServiceRow>())
+                {
+                    var bounds = row.TransformToVisual(shelf).TransformBounds(new(0, 0, row.ActualWidth, row.ActualHeight));
+                    if (bounds.Width < 1 || bounds.Right > shelf.ActualWidth + 1 || bounds.Bottom > shelf.ActualHeight + 1)
+                        throw new InvalidOperationException("A connector card overflows the current layout.");
+                }
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, file + ".png"));
+            var target = AvailableServiceRows.Children.Concat(ConnectorRows.Children).OfType<CloudServiceRow>()
+                .First(r => (string)r.Tag == "b2");
+            var requestPreview = target.RequestPreview ?? throw new InvalidOperationException("The connector has no preview.");
+            // Keep the physical cursor from replacing a scripted dwell as the window resizes.
+            ConnectorList.IsHitTestVisible = ConnectorPreviewLayer.IsHitTestVisible = false;
+            var targetBounds = target.TransformToVisual(ServicesPage).TransformBounds(new(0, 0, target.ActualWidth, target.ActualHeight));
+            if (targetBounds.Top < 0 || targetBounds.Bottom > ServicesPage.ViewportHeight)
+            {
+                target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                await Task.Delay(300);
+            }
+            if (file == "gallery-grid")
+            {
+                var pending = requestPreview();
+                DismissConnectorPreview();
+                await pending;
+                if (ConnectorPreviewLayer.Children.Count != 0) throw new InvalidOperationException("A cancelled hover opened late.");
+            }
+            await requestPreview();
+            await Task.Delay(290);
+            if (ConnectorPreviewLayer.Children.SingleOrDefault() is not Border frame || !frame.IsLoaded ||
+                FindDescendant<Button>(frame, b => AutomationProperties.GetName(b) == "View Backblaze B2 details") is null)
+            {
+                await File.WriteAllTextAsync(Path.Combine(output, "preview-failure.txt"),
+                    $"{file}: children={ConnectorPreviewLayer.Children.Count}, active={_previewSource == target}, loaded={target.IsLoaded}, busy={_connectorBusy}, viewport={ServicesPage.ViewportHeight}");
+                throw new InvalidOperationException("Missing preview for " + file);
+            }
+            var expanded = frame.TransformToVisual(ServicesPage).TransformBounds(new(0, 0, frame.ActualWidth, frame.ActualHeight));
+            if (expanded.Left < 0 || expanded.Right > ServicesPage.ActualWidth || expanded.Top < 0 || expanded.Bottom > ServicesPage.ActualHeight)
+                throw new InvalidOperationException("The preview extends outside the viewport for " + file);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, file + "-hover.png"));
+            ConnectorList.IsHitTestVisible = ConnectorPreviewLayer.IsHitTestVisible = true;
+            if (file == "gallery-wide")
+            {
+                Invoke(Action(frame, "Install")!);
+                await Until(() => _activeDialog is ConnectorInstallDialog);
+                _activeDialog!.Hide();
+                await Until(() => !_connectorBusy && _activeDialog is null);
+                if (Manager.Snapshot.Installed.Count > 0) throw new InvalidOperationException("Dismissed review installed a package.");
+            }
+            else DismissConnectorPreview();
+            if (ConnectorPreviewLayer.Children.Count > 0) throw new InvalidOperationException("The preview did not dismiss.");
+        }
+        await ChangeView(GridViewChoice, ConnectorLayout.Grid, "gallery-grid");
+        await ChangeView(ListViewChoice, ConnectorLayout.List, "gallery-list");
+        await ChangeView(CardsViewChoice, ConnectorLayout.Cards, "gallery-cards");
+        var originalSize = AppWindow.Size;
+        AppWindow.Resize(new(580, 720));
+        await ChangeView(GridViewChoice, ConnectorLayout.Grid, "gallery-narrow");
+        AppWindow.Resize(originalSize);
+        await ChangeView(CardsViewChoice, ConnectorLayout.Cards, "gallery-wide");
         if (Manager.Offers.Select(o => o.Manifest.Id).Distinct().Count() > ServicesPerPage)
         {
             if (ConnectorRows.Children.Count != ServicesPerPage || !NextConnectorPage.IsEnabled)
@@ -99,6 +169,43 @@ public sealed partial class MainWindow
             await Until(() => _servicesPage == 0 && ConnectorRows.Children.Count == 1 && (string)((CloudServiceRow)ConnectorRows.Children[0]).Tag == idOnSecondPage);
             ConnectorSearch.Text = "";
         }
+        if (Manager.Offers.Any(o => o.Manifest.Id == "fixture.dependent"))
+        {
+            OpenConnectorDetail("fixture.dependent");
+            await Until(() => FindDescendant<HyperlinkButton>(ServiceDetail, b => AutomationProperties.GetName(b) == "View Shared Storage Library details") is { IsLoaded: true });
+            await Task.Delay(220);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "dependencies.png"));
+            Invoke(FindDescendant<HyperlinkButton>(ServiceDetail, b => AutomationProperties.GetName(b) == "View Shared Storage Library details")!);
+            await Until(() => _serviceId == "fixture.shared" && Action(ServiceDetail, "Install") is { IsLoaded: true });
+            if (FindDescendant<TextBlock>(ServiceDetail, t => t.Text == "Used by") is not null)
+                throw new InvalidOperationException("The detail page must only show forward dependencies.");
+            NavigateToParent();
+            await Until(() => _serviceId == "fixture.dependent" && Action(ServiceDetail, "Install") is { IsLoaded: true });
+            Invoke(Action(ServiceDetail, "Install")!);
+            await Until(() => _activeDialog is ConnectorInstallDialog dialog && Action(dialog, "Install") is not null);
+            var review = (ConnectorInstallDialog)_activeDialog!;
+            if (!review.SelectedPlan.Ordered.Select(o => o.Manifest.Id).SequenceEqual(new[] { "fixture.shared", "fixture.dependent" }))
+                throw new InvalidOperationException("Connector review must include only required packages, dependencies first.");
+            await Task.Delay(280);
+            await UiSmokeCapture.SaveAsync(review, Path.Combine(output, "review-dependencies.png"));
+            Invoke(Action(review, "Install")!);
+            await Until(() => !_connectorBusy && Manager.Snapshot.Installed.Count == 2 && Manager.Issue("fixture.dependent") is null);
+            await Until(() => Action(ServiceDetail, "Connect account") is { IsLoaded: true });
+            Invoke(Action(ServiceDetail, "Connect account")!);
+            await Until(() => CurrentRoute == "settings/provider-fixture.dependent" && Action(TransferAccountDetail, "Connect account") is { IsLoaded: true });
+            await Task.Delay(280);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "connect-account.png"));
+            _controller.ChangeConnector("fixture.dependent", "uninstall");
+            _controller.ChangeConnector("fixture.shared", "uninstall");
+            OpenServiceFilter(ServiceFilter.All);
+            await Until(() => !_connectorBusy && Action(ConnectorRows, "Install") is not null);
+        }
+        const string remote = "https://example.com/catalog.json";
+        var verification = ConnectorPresentation.Verification(new string('0', 64), remote);
+        var field = (Grid)((StackPanel)verification.Content).Children[1];
+        if (((StackPanel)field.Children[0]).Children[1] is not HyperlinkButton { NavigateUri.AbsoluteUri: remote } ||
+            field.Children[1] is not Button copy || AutomationProperties.GetName(copy) != "Copy Catalog")
+            throw new InvalidOperationException("The catalog must support both opening and copying.");
         await CheckPickerAsync("source", false);
         await CheckPickerAsync("destination", false);
         if (InstalledServicesSection.Visibility != Visibility.Collapsed ||
@@ -107,30 +214,63 @@ public sealed partial class MainWindow
         ConnectorSearch.Text = "Backblaze";
         await Until(() => ConnectorRows.Children.Count == 1 && Action(ConnectorRows, "Install") is not null);
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "catalog.png"));
-        Invoke(Action(ConnectorRows, "Install")!);
+        Invoke(FindDescendant<Button>(ConnectorRows, b => AutomationProperties.GetName(b) == "View Backblaze B2 details")!);
+        await Until(() => ServiceDetail.Visibility == Visibility.Visible && Action(ServiceDetail, "Install") is not null);
+        await Task.Delay(300);
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "gallery-details.png"));
+        Invoke(Action(ServiceDetail, "Install")!);
         await Until(() => _activeDialog is { } dialog && Action(dialog, "Install") is not null);
+        await Task.Delay(300);
         await UiSmokeCapture.SaveAsync(_activeDialog!, Path.Combine(output, "publisher-review.png"));
+        if (FindDescendant<TextBlock>(_activeDialog!, t => t.Text.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) is not null)
+            throw new InvalidOperationException("The package dialog exposed an internal URI.");
         Invoke(Action(_activeDialog!, "Install")!);
         await Until(() => !_connectorBusy && Manager.Snapshot.Installed.ContainsKey("b2"));
+        OpenServiceFilter(ServiceFilter.Installed);
         await Until(() => AvailableServiceRows.Children.Count == 1 && Action(AvailableServiceRows, "Connect account") is not null);
         await CheckPickerAsync("source", true);
         await CheckPickerAsync("destination", true);
         await SelectOptionAsync("Backblaze B2", "Connector details");
-        await Until(() => _activeDialog is { } dialog && FindDescendant<TextBlock>(dialog, t => t.Text == "Publisher fingerprint") is not null);
-        _activeDialog!.Hide();
-        await Until(() => !_connectorBusy);
+        await Until(() => ServiceDetail.Visibility == Visibility.Visible &&
+            FindDescendant<Expander>(ServiceDetail, _ => true) is not null);
+        await Task.Delay(300);
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "installed-details.png"));
+        var proof = FindDescendant<Expander>(ServiceDetail, _ => true)!;
+        proof.IsExpanded = true;
+        await Until(() => FindDescendant<TextBlock>(ServiceDetail, t => t.Text == "Publisher fingerprint") is { IsLoaded: true });
+        proof.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        await Task.Delay(350);
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "verification.png"));
+        NavigateToParent();
+        await Until(() => !_connectorBusy && ServiceDetail.Visibility == Visibility.Collapsed);
+        await SelectOptionAsync("Backblaze B2", "Repair");
+        await Until(() => _activeDialog is ConnectorInstallDialog repair && Action(repair, "Repair") is not null);
+        await Task.Delay(300);
+        await UiSmokeCapture.SaveAsync(_activeDialog!, Path.Combine(output, "repair-review.png"));
+        Invoke(Action(_activeDialog!, "Repair")!);
+        await Until(() => !_connectorBusy && _activeDialog is null && Manager.Issue("b2") is null);
         await SelectOptionAsync("Backblaze B2", "Disable");
         await Until(() => !_connectorBusy && !Manager.Snapshot.Installed["b2"].Enabled);
         RequestNavigationRoute("settings/about");
-        await Until(() => ConnectorUpdateTitle.Text == "No catalog updates to check");
+        await Until(() => ManageUpdateConnectors.ActualWidth > 0);
         if (FindDescendant<TextBlock>(ConnectorUpdatesPanel, t => t.Text.Contains("Backblaze B2")) is not null)
             throw new InvalidOperationException("The update overview must not enumerate installed providers.");
         Invoke(ManageUpdateConnectors);
         await Until(() => ActiveServiceFilter == ServiceFilter.Installed && Action(AvailableServiceRows, "Enable") is not null);
+        Invoke(Action(AvailableServiceRows, "Enable")!);
+        await Until(() => _activeDialog is ConnectorInstallDialog enable && Action(enable, "Enable") is not null);
+        await Task.Delay(240);
+        await UiSmokeCapture.SaveAsync(_activeDialog!, Path.Combine(output, "enable-review.png"));
+        Invoke(Action(_activeDialog!, "Cancel")!);
+        await Until(() => !_connectorBusy && _activeDialog is null);
         await SelectOptionAsync("Backblaze B2", "Uninstall");
         await Until(() => _activeDialog is { } dialog && Action(dialog, "Uninstall") is not null);
+        await Task.Delay(240);
+        await UiSmokeCapture.SaveAsync(_activeDialog!, Path.Combine(output, "uninstall-review.png"));
         Invoke(Action(_activeDialog!, "Uninstall")!);
-        await Until(() => !_connectorBusy && Manager.Snapshot.Installed.Count == 0);
+        await Until(() => !_connectorBusy && Manager.Snapshot.Installed.Count == 0 && ConnectorWelcome.ActualWidth > 0);
+        if (ConnectorWelcome.Visibility != Visibility.Visible || ConnectorList.Visibility == Visibility.Visible)
+            throw new InvalidOperationException("Removing the last connector must restore the gallery invitation.");
 
         var previous = Manager.Offers.Where(o => o.Manifest.Id is "b2" or "onedrive").GroupBy(o => o.Manifest.Id)
             .Where(group => group.Select(o => o.Manifest.Version).Distinct().Count() > 1)
@@ -138,7 +278,7 @@ public sealed partial class MainWindow
         if (previous.Length > 0)
         {
             await Manager.InstallAsync(new ConnectorPlan(previous, []), ConnectorToken);
-            RequestNavigationRoute("settings/about");
+            OpenServiceFilter(ServiceFilter.Installed);
             await Until(() => ReviewConnectorUpdates.Visibility == Visibility.Visible && ReviewConnectorUpdates.ActualWidth > 40 && CheckConnectorUpdates.ActualWidth > 40);
             ConnectorUpdatesPanel.StartBringIntoView();
             await Task.Delay(250);
@@ -180,9 +320,15 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("The reviewed plan must make both transfer connectors available.");
         OpenServiceFilter(ServiceFilter.Installed);
         await Until(() => AvailableServiceRows.Children.Count == 2 && DiscoverServicesSection.Visibility == Visibility.Collapsed);
-        await Until(() => LogosMatch(AvailableServiceRows));
+        await Until(() => LogosMatch(AvailableServiceRows) && !_connectorBusy && CheckConnectorUpdates.IsEnabled);
+        await Task.Delay(300);
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "installed-services.png"));
-        RequestNavigationRoute("settings/about");
+        await ChangeView(GridViewChoice, ConnectorLayout.Grid, "installed-grid");
+        if (_controller.LoadServiceViews() is not { Installed: "Grid", Gallery: "Cards" })
+            throw new InvalidOperationException("The two connector layouts were not saved independently.");
+        await ChangeView(CardsViewChoice, ConnectorLayout.Cards, "installed-cards");
+        await ChangeView(ListViewChoice, ConnectorLayout.List, "installed-list");
+        OpenServiceFilter(ServiceFilter.Installed);
         await Until(() => ConnectorUpdateTitle.Text == "Your connectors are up to date" && ReviewConnectorUpdates.Visibility == Visibility.Collapsed && CheckConnectorUpdates.ActualWidth > 40);
         bool automatic = Manager.Snapshot.Automatic;
         AutoConnectorUpdates.IsOn = !automatic;
@@ -192,5 +338,25 @@ public sealed partial class MainWindow
         ConnectorUpdatesPanel.StartBringIntoView();
         await Task.Delay(250);
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "connector-updates.png"));
+        if (previous.Length > 0)
+        {
+            var original = previous.FirstOrDefault(o => o.Manifest.Id == "onedrive") ?? previous[0];
+            var provider = original.Manifest;
+            _controller.ChangeConnector(provider.Id, "uninstall");
+            await Manager.InstallAsync(new ConnectorPlan([original], []), ConnectorToken);
+            _ = Manager.Provider(provider.Id);
+            await Manager.InstallAsync(Manager.Plan([provider.Id], update: true), ConnectorToken);
+            if (!Manager.NeedsRestart(provider.Id)) _controller.ChangeConnector(provider.Id, "rollback");
+            await Until(() => !_connectorBusy && RestartConnectors.Visibility == Visibility.Visible &&
+                Action(AvailableServiceRows, "Restart CloudInlet") is { IsLoaded: true });
+            await Task.Delay(300);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "pending-restart.png"));
+            OpenConnectorDetail(provider.Id);
+            await Until(() => Action(ServiceDetail, "Restart CloudInlet") is { IsLoaded: true });
+            await Task.Delay(250);
+            await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "restart-details.png"));
+            _controller.ChangeConnector(provider.Id, "rollback");
+            await Until(() => RestartConnectors.Visibility == Visibility.Collapsed && Action(ServiceDetail, "Restart CloudInlet") is null);
+        }
     }
 }

@@ -31,8 +31,54 @@ public sealed class NotificationTests
     public void DefaultsAvoidTransferCompletionNoiseAndSound()
     {
         var value = new NotificationPreferences();
-        Assert.IsTrue(value.Enabled && value.BackupProblems && value.FolderChanges && value.Updates);
+        Assert.IsTrue(value.Enabled && value.BackupProblems && value.FolderChanges && value.Updates && value.ConnectorUpdates);
         Assert.IsFalse(value.SyncCompleted || value.Sound);
+    }
+
+    [TestMethod]
+    public void ConnectorNoticesOfferManageDismissAndRestartOnlyWhenNeeded()
+    {
+        var policy = new ConnectorNotifications();
+        var initial = new ConnectorNoticeState("sample", "Sample & Co", "1.0.0", null, false);
+        Assert.AreEqual(0, policy.Observe([initial], new()).Notices.Count);
+        var update = initial with { Available = "1.1.0" };
+        var notice = policy.Observe([update], new(Updates: false)).Notices.Single();
+        Assert.AreEqual(NotificationAction.ViewConnectors, notice.Command.Action);
+        var xml = XElement.Parse(NotificationContent.CreateXml(notice, false));
+        var actions = xml.Descendants("action").ToArray();
+        Assert.AreEqual(2, actions.Length);
+        Assert.AreEqual("Manage", (string?)actions[0].Attribute("content"));
+        Assert.AreEqual("cbn1:connectors", (string?)actions[0].Attribute("arguments"));
+        Assert.AreEqual("Close", (string?)actions[1].Attribute("content"));
+        Assert.AreEqual("dismiss", (string?)actions[1].Attribute("arguments"));
+        Assert.AreEqual("system", (string?)actions[1].Attribute("activationType"));
+        Assert.AreEqual(0, policy.Observe([update], new()).Notices.Count);
+        var installed = initial with { Installed = "1.1.0", Restart = true };
+        var restart = policy.Observe([installed], new()).Notices.Single();
+        Assert.AreEqual("Restart", restart.Buttons.First().Text);
+        Assert.AreEqual(NotificationAction.RestartConnectors, restart.Buttons.First().Command.Action);
+        Assert.AreEqual(0, policy.Observe([installed], new()).Notices.Count);
+        Assert.AreEqual(ConnectorNotifications.Group, policy.Observe([installed with { Restart = false }], new()).ClearGroups.Single());
+        Assert.IsFalse(NotificationCommandCodec.TryDecode("cbn1:restart-connectors:anything", out _));
+    }
+
+    [TestMethod]
+    public void ConnectorNoticesRespectBothSwitchesAndClearRemovedPackages()
+    {
+        var policy = new ConnectorNotifications();
+        var item = new ConnectorNoticeState("sample", "Sample", "1.0.0", "1.2.0", false);
+        Assert.AreEqual(0, policy.Observe([item], new(ConnectorUpdates: false)).Notices.Count);
+        Assert.AreEqual(0, policy.Observe([item], new(Enabled: false)).Notices.Count);
+        Assert.AreEqual(1, policy.Observe([item], new()).Notices.Count);
+        Assert.AreEqual(ConnectorNotifications.Group, policy.Observe([item], new(ConnectorUpdates: false)).ClearGroups.Single());
+        var ready = item with { Installed = "1.2.0", Available = null };
+        var notice = policy.Observe([ready], new()).Notices.Single();
+        Assert.AreEqual(NotificationAction.ViewConnectors, notice.Buttons.Single().Command.Action);
+        StringAssert.Contains(notice.Title, "installed");
+        Assert.AreEqual(0, policy.Observe([ready], new()).ClearGroups.Count);
+        Assert.AreEqual(ConnectorNotifications.Group, policy.Observe([], new()).ClearGroups.Single());
+        Assert.AreEqual(0, policy.Observe([ready], new()).Notices.Count);
+        Assert.AreEqual(0, policy.Observe([ready with { Installed = "1.0.0" }], new()).Notices.Count);
     }
 
     [TestMethod]

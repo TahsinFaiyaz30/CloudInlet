@@ -12,8 +12,14 @@ public sealed partial class MainWindow
     private bool _connectorBusy, _catalogChecked, _checkingConnectorCatalog;
     private const int ServicesPerPage = 12;
     private int _servicesPage;
-    private enum ServiceFilter { All, Installed, Updates }
-    private ServiceFilter ActiveServiceFilter => (ServiceFilter)Math.Max(0, ConnectorFilter.SelectedIndex);
+    private enum ServiceFilter { Installed, Updates, All }
+    private bool _galleryOpen;
+    private string? _serviceId;
+    private readonly Stack<string> _serviceTrail = new();
+    private double _serviceListOffset;
+    private string _serviceTitle = "";
+    private bool NestedService => _currentPage == "services" && (_serviceId is not null || _galleryOpen);
+    private ServiceFilter ActiveServiceFilter => _galleryOpen ? ServiceFilter.All : (ServiceFilter)Math.Max(0, ConnectorFilter.SelectedIndex);
     private string _connectorMessage = "";
     private ConnectorManager Manager => _controller.Connectors;
     private CancellationToken ConnectorToken => _backupUiLifetime.Token;
@@ -71,7 +77,7 @@ public sealed partial class MainWindow
     private void EnterConnectors()
     {
         RenderConnectors();
-        if (_catalogChecked || Manager.Sources.Length == 0) return;
+        if (_catalogChecked || Manager.Sources.Length == 0 || (!_galleryOpen && Manager.Snapshot.Installed.Count == 0)) return;
         _catalogChecked = true;
         _ = RunConnectorActionAsync(RefreshCatalogAsync);
     }
@@ -94,6 +100,9 @@ public sealed partial class MainWindow
         button.Click += async (_, _) => await RunConnectorActionAsync(action);
         return button;
     }
+    private void ServiceAction(CloudServiceRow row, string label, Func<Task> action) =>
+        row.SetPrimary(label, async (_, _) => await RunConnectorActionAsync(action));
+
     private async Task RunConnectorActionAsync(Func<Task> action)
     {
         if (_connectorBusy || _closed) return;
@@ -112,17 +121,6 @@ public sealed partial class MainWindow
             if (!_closed) { RefreshCloudServices(); RenderConnectors(); RenderConnectorUpdates(); RefreshConnectorRecovery(); Refresh(); }
         }
     }
-
-    private static readonly (ConnectorCapabilities Capability, string Label)[] ConnectorFeatures =
-    [
-        (ConnectorCapabilities.Browse, "Browse folders"), (ConnectorCapabilities.Read, "Download"),
-        (ConnectorCapabilities.Write, "Upload"), (ConnectorCapabilities.DeleteExactVersion, "Delete verified file versions"),
-        (ConnectorCapabilities.Verify, "Verify transfers"), (ConnectorCapabilities.ResumableUpload, "Resume uploads"),
-        (ConnectorCapabilities.ServerCopy, "Server-side copy"), (ConnectorCapabilities.FolderBackup, "Folder backup"), (ConnectorCapabilities.WindowsSync, "Windows Files On-Demand"),
-        (ConnectorCapabilities.ObjectKeys, "Object keys"), (ConnectorCapabilities.HierarchicalFolders, "Folder hierarchy"),
-        (ConnectorCapabilities.Checksums, "Checksums"), (ConnectorCapabilities.AccountSetup, "Connect accounts"),
-        (ConnectorCapabilities.Purge, "Purge reviewed cloud files"), (ConnectorCapabilities.WebReadGrant, "Direct web access")
-    ];
 
     private async void RefreshCatalog_Click(object sender, RoutedEventArgs args) =>
         await RunConnectorActionAsync(RefreshCatalogAsync);
@@ -144,6 +142,7 @@ public sealed partial class MainWindow
 
     private void RenderConnectors()
     {
+        DismissConnectorPreview();
         AvailableServiceRows.Children.Clear();
         ConnectorRows.Children.Clear();
         ConnectorSourceRows.Children.Clear();
@@ -159,8 +158,25 @@ public sealed partial class MainWindow
         ServicesRecoveryButton.IsEnabled = !_connectorBusy;
         var query = ConnectorSearch.Text.Trim();
         var filter = ActiveServiceFilter;
+        var details = _serviceId is not null;
+        var layout = details ? ConnectorLayout.Detail : SelectServiceView();
+        var home = !details && !_galleryOpen;
+        var fresh = home && state.Installed.Count == 0;
+        BrowseConnectors.IsEnabled = !_connectorBusy;
+        ConnectorWelcome.Visibility = fresh ? Visibility.Visible : Visibility.Collapsed;
+        ConnectorUpdatesPanel.Visibility = home && !fresh ? Visibility.Visible : Visibility.Collapsed;
+        ConnectorFilter.Visibility = _galleryOpen ? Visibility.Collapsed : Visibility.Visible;
+        ConnectorCatalogMenu.Visibility = _galleryOpen ? Visibility.Visible : Visibility.Collapsed;
+        GalleryIntro.Visibility = !details && _galleryOpen ? Visibility.Visible : Visibility.Collapsed;
+        ConnectorSearch.PlaceholderText = _galleryOpen ? "Search Inlet Gallery" : "Search installed services";
+        ConnectorList.Visibility = details || fresh ? Visibility.Collapsed : Visibility.Visible;
+        ServiceDetail.Children.Clear();
+        ServiceDetail.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
+        if (details) ServicesRecoveryButton.Visibility = Visibility.Collapsed;
+        RenderConnectorUpdates();
         var updates = filter == ServiceFilter.Updates ? _controller.AvailableConnectorUpdates(false).ToHashSet() : null;
-        IEnumerable<string> ids = filter == ServiceFilter.All ? offers.Select(g => g.Key).Concat(state.Installed.Keys).Concat(required).Distinct() :
+        IEnumerable<string> ids = _serviceId is not null ? [_serviceId] :
+            filter == ServiceFilter.All ? offers.Select(g => g.Key).Concat(required).Distinct() :
             filter == ServiceFilter.Installed ? state.Installed.Keys : updates!;
         var matches = ids.Select(id =>
         {
@@ -170,52 +186,71 @@ public sealed partial class MainWindow
                 .MaxBy(o => ConnectorFormat.VersionOf(o.Manifest.Version));
             var m = installed?.Current.Manifest ?? latest?.Manifest;
             var name = m?.Name ?? id;
-            var features = m is null ? "" : string.Join(" · ", ConnectorFeatures.Where(f => m.Capabilities.HasFlag(f.Capability)).Select(f => f.Label));
+            var features = m is null ? "" : ConnectorBranding.Features(m);
             return new { Id = id, Installed = installed, Latest = latest, Name = name, Features = features, Publisher = m?.Publisher };
-        }).Where(s => (s.Name + " " + s.Id + " " + s.Features + " " + s.Publisher).Contains(query, StringComparison.OrdinalIgnoreCase))
-          .OrderBy(s => s.Installed is null).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(s => s.Id, StringComparer.Ordinal).ToArray();
-        _servicesPage = Math.Clamp(_servicesPage, 0, Math.Max(0, matches.Length - 1) / ServicesPerPage);
-        var offset = _servicesPage * ServicesPerPage;
+        }).Where(s => details || (s.Name + " " + s.Id + " " + s.Features + " " + s.Publisher).Contains(query, StringComparison.OrdinalIgnoreCase))
+          .OrderBy(s => s.Installed is not null).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(s => s.Id, StringComparer.Ordinal).ToArray();
+        if (!details) _servicesPage = Math.Clamp(_servicesPage, 0, Math.Max(0, matches.Length - 1) / ServicesPerPage);
+        var offset = details ? 0 : _servicesPage * ServicesPerPage;
         foreach (var match in matches.Skip(offset).Take(ServicesPerPage))
         {
-            var (id, installed, latest, name, features) = (match.Id, match.Installed, match.Latest, match.Name, match.Features);
+            var (id, installed, latest, name) = (match.Id, match.Installed, match.Latest, match.Name);
+            ConnectorPlan? plan = null;
             ConnectorOffer? candidate = null;
             string? planIssue = null;
             if (latest is not null)
             {
-                try { candidate = Manager.Plan([id], update: true).Ordered.Single(o => o.Manifest.Id == id); }
+                try
+                {
+                    plan = Manager.Plan([id], update: installed?.Enabled == true);
+                    candidate = plan.Ordered.Single(o => o.Manifest.Id == id);
+                }
                 catch (InvalidDataException e) { planIssue = e.Message; }
             }
             var offer = installed?.Current ?? candidate ?? latest;
             var manifest = offer?.Manifest;
 
-            var group = installed is null ? ConnectorRows : AvailableServiceRows;
+            Panel group = details ? ServiceDetail : installed is null ? ConnectorRows : AvailableServiceRows;
             var logo = manifest?.LogoPng ?? (installed is null ? null : latest?.Manifest.LogoPng);
-            var summary = id switch
-            {
-                "b2" => "Back up folders and transfer files to a B2 bucket.",
-                "onedrive" => "Connect a personal, work, or school OneDrive.",
-                _ => manifest?.Publisher ?? "Refresh the catalog to find this connector."
-            };
-            var row = new CloudServiceRow(name, logo, summary, group.Children.Count > 0) { IsEnabled = !_connectorBusy, Tag = id };
-            row.AddOption("Connector details", () => RunConnectorActionAsync(() =>
-                ShowConnectorDetailsAsync(name, installed, offer, latest, candidate, features)));
+            var summary = manifest is null ? "Refresh the catalog to find this connector." :
+                layout == ConnectorLayout.Grid && manifest.Kind == "provider" && manifest.Capabilities != ConnectorCapabilities.None
+                    ? ConnectorBranding.Features(manifest, 1) : ConnectorBranding.Summary(manifest);
+            var row = new CloudServiceRow(name, logo, summary, group.Children.Count > 0, layout) { IsEnabled = !_connectorBusy, Tag = id };
+            var version = manifest is null ? "Unavailable" : installed is null
+                ? $"{manifest.Publisher}  ·  {manifest.Version}"
+                : $"{(installed.Enabled ? "Installed" : "Disabled")} {manifest.Version}";
+            if (details && installed is not null) version = $"{manifest!.Publisher}  ·  {version}";
+            if (installed is not null && candidate is not null && ConnectorFormat.VersionOf(candidate.Manifest.Version) > ConnectorFormat.VersionOf(installed.Current.Manifest.Version))
+                version += $"  ·  {candidate.Manifest.Version} available";
+            row.ShowDetails(version, details ? null : () => OpenConnectorDetail(id));
+            if (!details) row.AddOption("Connector details", () => { OpenConnectorDetail(id); return Task.CompletedTask; });
             var issue = installed?.Enabled == true ? Manager.Issue(id) : null;
             var provider = providers.GetValueOrDefault(id);
             var awaitingRestart = Manager.NeedsRestart(id) || (installed?.Enabled == true && issue is null &&
                 manifest?.Kind == "provider" && provider is null);
-            var notice = awaitingRestart ? "Restart CloudInlet to activate this change." : issue;
-            row.SetNotice(string.Join("\n", new[] { notice, planIssue }.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct()));
+            row.SetNotice(string.Join("\n", new[] { issue, planIssue }.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct()));
             if (installed is null)
             {
+                if (details) row.AddOption("Refresh catalog", () => RunConnectorActionAsync(RefreshCatalogAsync));
                 if (candidate is not null)
-                    row.SetPrimary(ConnectorButton("Install", () => ReviewInstallAsync(Manager.Plan([id]))));
+                    ServiceAction(row, "Install", () => ReviewInstallAsync(Manager.Plan([id])));
             }
             else
-                ConfigureInstalledService(row, installed, candidate, provider, issue, filter == ServiceFilter.Updates);
-            group.Children.Add(row);
+                ConfigureInstalledService(row, installed, candidate, provider, issue, awaitingRestart);
+            if (details)
+            {
+                _serviceTitle = name;
+                BuildServiceDetail(row, installed, offer, latest, candidate, plan);
+            }
+            else
+            {
+                group.Children.Add(row);
+                if (manifest is not null && !_connectorBusy)
+                    AttachConnectorPreview(row, candidate?.Manifest ?? manifest, layout);
+            }
         }
 
+        if (_currentPage == "services") UpdatePageHeader();
         InstalledServicesHeading.Text = filter == ServiceFilter.Updates ? "Available updates" : "Installed services";
         ConnectorPageControls.Visibility = matches.Length > ServicesPerPage ? Visibility.Visible : Visibility.Collapsed;
         PreviousConnectorPage.IsEnabled = _servicesPage > 0;
@@ -228,45 +263,46 @@ public sealed partial class MainWindow
         EmptyServices.Visibility = AvailableServiceRows.Children.Count + ConnectorRows.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyServices.Text = query.Length > 0 ? $"No services match “{query}”." : filter switch {
             ServiceFilter.Updates => "No compatible updates are listed in the available catalogs.",
-            ServiceFilter.Installed => "No connectors installed. Select All services to browse.",
+            ServiceFilter.Installed => "No connectors installed.",
             _ => "No services found. Open Catalog to refresh or import a connector." };
         ConnectorSources.Visibility = query.Length == 0 && filter == ServiceFilter.All && state.Sources.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var source in state.Sources)
         {
-            var details = new StackPanel { Spacing = 6 };
-            details.Children.Add(SourceImportDialog.Text(source.Location));
-            details.Children.Add(SourceImportDialog.Text(ConnectorFormat.Fingerprint(source.PublicKey), true));
-            details.Children.Add(ConnectorButton("Remove source", () => { Manager.RemoveSource(source.Location); return Task.CompletedTask; }));
-            ConnectorSourceRows.Children.Add(details);
+            var sourceInfo = new StackPanel { Spacing = 6 };
+            sourceInfo.Children.Add(ConnectorPresentation.Line("globe", ConnectorPresentation.SourceLabel(source.Location)));
+            sourceInfo.Children.Add(ConnectorPresentation.Verification(ConnectorFormat.Fingerprint(source.PublicKey), source.Location));
+            sourceInfo.Children.Add(ConnectorButton("Remove source", () => { Manager.RemoveSource(source.Location); return Task.CompletedTask; }));
+            ConnectorSourceRows.Children.Add(sourceInfo);
         }
     }
 
     private void ConfigureInstalledService(CloudServiceRow row, InstalledConnector installed, ConnectorOffer? candidate,
-        ConnectorManifest? provider, string? issue, bool reviewingUpdates)
+        ConnectorManifest? provider, string? issue, bool awaitingRestart)
     {
         var manifest = installed.Current.Manifest;
         var id = manifest.Id;
-        Task Review() => ReviewInstallAsync(Manager.Plan([id]));
+        Task Review() => ReviewInstallAsync(Manager.Plan([id]), verb: installed.Enabled ? "Repair" : "Enable");
         if (!installed.Enabled)
         {
-            row.SetStatus("Disabled");
-            row.SetPrimary(ConnectorButton("Enable", Review));
+            row.SetStatus("Enable to use this connector");
+            ServiceAction(row, "Enable", Review);
         }
         else
         {
-            row.SetStatus("Installed");
+            row.SetStatus(manifest.Kind == "component" ? "Shared component" : "Installed");
             if (provider is not null)
             {
                 if (id is "b2" or "onedrive" || provider.Capabilities.HasFlag(ConnectorCapabilities.AccountSetup))
                 {
                     var accounts = _controller.ServiceAccounts(provider);
-                    row.SetStatus(accounts.Count == 0 ? "No account connected" : string.Join(" · ", accounts.Select(a => a.Name)));
+                    row.SetStatus(accounts.Count switch { 0 => "No account connected", 1 => accounts[0].Name,
+                        _ => $"{accounts.Count} accounts · {accounts[0].Name} and {accounts.Count - 1} more" });
 
-                    row.SetPrimary(ConnectorButton(accounts.Count == 0 ? "Connect account" : "Manage accounts", () =>
+                    ServiceAction(row, accounts.Count == 0 ? "Connect account" : "Manage accounts", () =>
                     {
                         RequestNavigationRoute(ServiceRoute(id));
                         return Task.CompletedTask;
-                    }));
+                    });
                 }
                 else
                 {
@@ -274,26 +310,26 @@ public sealed partial class MainWindow
                     if (provider.Capabilities.HasFlag(ConnectorCapabilities.Read) ||
                         provider.Capabilities.HasFlag(ConnectorCapabilities.Write | ConnectorCapabilities.Verify))
                     {
-                        var transfer = SourceImportDialog.ActionButton("Transfer files");
-                        transfer.Click += CloudTransfer_Click;
-                        row.SetPrimary(transfer);
+                        row.SetPrimary("Transfer files", CloudTransfer_Click);
                     }
                 }
             }
             else if (issue is not null)
-                row.SetPrimary(ConnectorButton("Repair", Review));
+                ServiceAction(row, "Repair", Review);
 
-            if (candidate is not null && ConnectorFormat.VersionOf(candidate.Manifest.Version) > ConnectorFormat.VersionOf(manifest.Version))
+            if (!awaitingRestart && candidate is not null && ConnectorFormat.VersionOf(candidate.Manifest.Version) > ConnectorFormat.VersionOf(manifest.Version))
             {
                 Task Update() => ReviewInstallAsync(Manager.Plan([id], true), updating: true);
-                if (reviewingUpdates)
-                {
-                    row.SetStatus($"{manifest.Version} → {candidate.Manifest.Version}");
-                    row.SetPrimary(ConnectorButton("Update", Update));
-                }
-                else row.AddOption("Update", () => RunConnectorActionAsync(Update));
+                ServiceAction(row, "Update", Update);
             }
+            if (issue is null && !awaitingRestart)
+                row.AddOption("Repair", () => RunConnectorActionAsync(Review));
             row.AddOption("Disable", () => RunConnectorActionAsync(() => { _controller.ChangeConnector(id, "disable"); return Task.CompletedTask; }));
+        }
+        if (awaitingRestart)
+        {
+            row.SetStatus("Restart to activate the changes");
+            row.SetPrimary("Restart CloudInlet", RestartConnectors_Click);
         }
         if (installed.Current.Source != ConnectorManager.Local)
             row.AddOption(installed.Automatic ? "Turn off automatic updates" : "Allow automatic updates",
@@ -303,53 +339,24 @@ public sealed partial class MainWindow
         row.AddOption("Uninstall", () => RunConnectorActionAsync(() => UninstallConnectorAsync(id, manifest.Name)));
     }
 
-    private async Task ShowConnectorDetailsAsync(string name, InstalledConnector? installed, ConnectorOffer? offer,
-        ConnectorOffer? latest, ConnectorOffer? candidate, string features)
-    {
-        var panel = new StackPanel { Spacing = 12 };
-        void Detail(string label, string value)
-        {
-            var field = new StackPanel { Spacing = 2 };
-            field.Children.Add(SourceImportDialog.Text(label, true));
-            var text = SourceImportDialog.Text(value);
-            text.IsTextSelectionEnabled = true;
-            field.Children.Add(text);
-            panel.Children.Add(field);
-        }
-        if (offer is null)
-            panel.Children.Add(SourceImportDialog.Text("Refresh the catalog to see this connector’s details."));
-        else
-        {
-            var m = offer.Manifest;
-            Detail("Publisher", m.Publisher);
-            Detail("Version", string.Join(" · ", new[] {
-                installed is null ? null : $"Installed {installed.Current.Manifest.Version}",
-                latest is null ? null : $"Latest {latest.Manifest.Version}" }.OfType<string>()));
-            if (candidate is not null && candidate.Manifest.Version != latest?.Manifest.Version)
-                Detail("Compatible version", $"{candidate.Manifest.Version}  {latest?.Manifest.CompatibilityIssue}".TrimEnd());
-            var release = candidate?.Manifest ?? latest?.Manifest ?? m;
-            if (!string.IsNullOrWhiteSpace(release.ReleaseNotes)) Detail($"Release notes · {release.Version}", release.ReleaseNotes);
-            if (latest?.Manifest.CompatibilityIssue is { } incompatible && candidate is null) Detail("Compatibility notice", incompatible);
-            if (features.Length > 0) Detail("Features", features);
-            Detail("Compatibility", $"SDK [{m.Sdk.Min}, {m.Sdk.Max}) · {string.Join(", ", m.Platforms)} {string.Join(", ", m.Architectures)}");
-            Detail("Source", offer.Source);
-            Detail("Publisher fingerprint", m.Fingerprint);
-        }
-        await ShowModalAsync(new ContentDialog
-        {
-            Title = name, Content = new ScrollViewer { Content = panel, MaxHeight = 410 },
-            CloseButtonText = "Close", DefaultButton = ContentDialogButton.Close,
-            XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme
-        });
-    }
-
     private async Task UninstallConnectorAsync(string id, string name)
     {
-        if (!await ConfirmConnectorAsync($"Uninstall {name}?", SourceImportDialog.Text("Remove this connector's code. CloudInlet retains its accounts, settings and transfer checkpoints."), "Uninstall")) return;
+        if (!Manager.Snapshot.Installed.TryGetValue(id, out var current)) return;
+        var review = new StackPanel { Spacing = 16 };
+        review.Children.Add(ConnectorPresentation.Identity(current.Current.Manifest));
+        review.Children.Add(ConnectorPresentation.Line("delete", "Remove connector from this PC", "Reinstall it from Inlet Gallery to use this service again."));
+        review.Children.Add(ConnectorPresentation.Line("shield", "Your data stays in place", "Cloud files, accounts, settings and transfer checkpoints are kept."));
+        if (!await ConfirmConnectorAsync($"Uninstall {name}?", review, "Uninstall")) return;
         var snapshot = Manager.Snapshot;
+        if (snapshot.Installed.GetValueOrDefault(id)?.Current.Hash != current.Current.Hash)
+            throw new InvalidOperationException("This connector has changed. Review the installed version before removing it.");
         ConnectorManager.CheckRemoval(snapshot, id, true, _controller.ConnectorInUse);
         if (await StoreConnectorDelivery.RemoveAsync(id, snapshot, PickerOwner, ConnectorToken))
+        {
             _controller.ChangeConnector(id, "uninstall");
+            if (_currentPage == "services" && (_serviceId == id || Manager.Snapshot.Installed.Count == 0))
+                OpenServiceFilter(ServiceFilter.Installed);
+        }
     }
 
     private async Task<bool> ConfirmConnectorAsync(string title, UIElement content, string primary)
@@ -359,14 +366,15 @@ public sealed partial class MainWindow
             XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
         return await ShowModalAsync(dialog) == ContentDialogResult.Primary;
     }
-    private async Task<bool> ReviewInstallAsync(ConnectorPlan plan, bool updating = false)
+    private async Task<bool> ReviewInstallAsync(ConnectorPlan plan, bool updating = false, string? verb = null)
     {
         var delivery = await StoreConnectorDelivery.ReviewAsync(plan, PickerOwner, ConnectorToken);
-        var dialog = new ConnectorInstallDialog(plan, delivery, updating) { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
+        var dialog = new ConnectorInstallDialog(plan, Manager.Snapshot, delivery, updating, verb) { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
         if (await ShowModalAsync(dialog) != ContentDialogResult.Primary) return false;
         var selected = dialog.SelectedPlan;
         var files = await delivery.AcquireAsync(selected, true, ConnectorToken);
         await Task.Run(() => Manager.InstallAsync(selected, ConnectorToken, storeFiles: files), ConnectorToken);
+        if (_currentPage == "services" && _galleryOpen && _serviceId is null) OpenServiceFilter(ServiceFilter.Installed);
         await _controller.StartAsync();
         await _controller.RefreshWebBindingsAsync(ConnectorToken);
         return true;
@@ -405,6 +413,7 @@ public sealed partial class MainWindow
             body.Children.Add(SourceImportDialog.Text("Enable this connector in Cloud services to manage its accounts."));
             return;
         }
+        body.Children.Add(ConnectorPresentation.Identity(installed.Current.Manifest, "Manage connected accounts"));
         var accounts = _controller.ServiceAccounts(installed.Current.Manifest);
         foreach (var account in accounts)
             body.Children.Add(AccountManagementRow.Create(_controller, id, account.Id, account.Name,
@@ -415,7 +424,10 @@ public sealed partial class MainWindow
             another.Click += (_, _) => RenderProviderAccounts(id, true);
             body.Children.Add(another); return;
         }
-        var fields = AddConnectionFields(setup, body);
+        var form = new StackPanel { Spacing = 14 };
+        form.Children.Add(ConnectorPresentation.Label("person", "Connect an account"));
+        body.Children.Add(SourceImportDialog.Surface(form));
+        var fields = AddConnectionFields(setup, form);
         var connect = SourceImportDialog.ActionButton("Connect account");
         connect.Click += async (_, _) =>
         {
@@ -429,7 +441,8 @@ public sealed partial class MainWindow
             catch (Exception error) { if (!_closed) ShowError(error); }
             finally { connect.IsEnabled = true; }
         };
-        body.Children.Add(connect);
+        connect.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"];
+        form.Children.Add(connect);
     }
     private async Task ImportConnectorsAsync()
     {
@@ -442,20 +455,29 @@ public sealed partial class MainWindow
     {
         var address = new TextBox { Header = "Signed catalog URL or local catalog file", PlaceholderText = "https://…/catalog.json" };
         var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(ConnectorPresentation.Line("globe", "Use a signed catalog", "Enter a catalog URL or choose a file on this PC."));
         panel.Children.Add(address);
         var choose = SourceImportDialog.ActionButton("Choose catalog file…");
         choose.Click += async (_, _) =>
         {
             try { var path = await DesktopPickers.PickFileAsync(PickerOwner, "Choose catalog", [".json"], ConnectorToken);
-                if (path is not null) address.Text = new Uri(path).AbsoluteUri; }
-            catch (Exception e) { _connectorMessage = e.Message; }
+                if (path is not null) address.Text = path; }
+            catch (Exception e) { ShowWarning("Could not select the catalog", e.Message); }
         };
         panel.Children.Add(choose);
         if (!await ConfirmConnectorAsync("Add connector source", panel, "Inspect publisher")) return;
-        var (source, offers) = await ConnectorCatalogReader.ReadAsync(address.Text.Trim(), null, ConnectorToken);
+        var pathOrUrl = address.Text.Trim();
+        if (Path.IsPathFullyQualified(pathOrUrl)) pathOrUrl = new Uri(pathOrUrl).AbsoluteUri;
+        var (source, offers) = await ConnectorCatalogReader.ReadAsync(pathOrUrl, null, ConnectorToken);
         var publishers = string.Join(", ", offers.Select(o => o.Manifest.Publisher).Distinct());
-        if (await ConfirmConnectorAsync("Trust this catalog publisher?", SourceImportDialog.Text(
-            $"{publishers}\n{source.Location}\nSHA-256 publisher fingerprint {ConnectorFormat.Fingerprint(source.PublicKey)}\nVerify this fingerprint with the publisher before trusting future signed updates."), "Trust source"))
+        var review = new StackPanel { Spacing = 16 };
+        review.Children.Add(ConnectorPresentation.Line("person", publishers, ConnectorPresentation.SourceLabel(source.Location)));
+        review.Children.Add(ConnectorPresentation.Line("shield", "Check the publisher before adding this source",
+            "Compare the fingerprint with the one supplied by the publisher. Future updates will use this signature."));
+        var proof = ConnectorPresentation.Verification(ConnectorFormat.Fingerprint(source.PublicKey), source.Location);
+        proof.IsExpanded = true;
+        review.Children.Add(proof);
+        if (await ConfirmConnectorAsync("Trust this catalog publisher?", review, "Trust source"))
             await Manager.SubscribeAsync(source, ConnectorToken);
     }
 }

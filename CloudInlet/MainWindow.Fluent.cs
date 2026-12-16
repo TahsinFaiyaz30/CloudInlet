@@ -164,7 +164,7 @@ public sealed partial class MainWindow
         "backup" => "",
         "files" => "",
         "web" => _workspaceView is { Depth: > 0 } ? "" : "Manage your workspace, storage locations and browser access.",
-        "services" => "Connect your storage accounts and manage their connectors.",
+        "services" => "",
         "settings" => _settingsRoute switch
         {
             "b2-transfer" => "Add an application key to use this account for cloud transfers.",
@@ -213,7 +213,7 @@ public sealed partial class MainWindow
     {
         if (PageTitleRow.ActualWidth <= 0) return;
         var backup = AddBackupAction.Visibility == Visibility.Visible;
-        var action = backup ? AddBackupAction : MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
+        var action = backup ? AddBackupAction : BrowseConnectors?.Visibility == Visibility.Visible ? BrowseConnectors : MountDriveButton?.Visibility == Visibility.Visible ? MountDriveButton : CloudTransferAction;
         var unconstrained = new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
         PageTitle.Measure(unconstrained);
         var width = PageTitleRow.ActualWidth;
@@ -253,12 +253,24 @@ public sealed partial class MainWindow
     }
 
     private string _breadcrumbRoute = "";
-    private bool CanNavigateToParent => _currentPage == "web" || (_currentPage == "settings" && _settingsRoute != "home");
+    private bool CanNavigateToParent => NestedService || _currentPage == "web" || (_currentPage == "settings" && _settingsRoute != "home");
 
     private void UpdateBreadcrumbNavigation()
     {
         if (PageBreadcrumb is null) return;
         AppTitleBar.IsBackButtonEnabled = CanNavigateToParent;
+        if (NestedService)
+        {
+            PageBreadcrumb.Visibility = Visibility.Visible;
+            var key = $"service/{_galleryOpen}/{_serviceId}/{_serviceTitle}";
+            if (_breadcrumbRoute == key) return;
+            _breadcrumbRoute = key;
+            var trail = new List<PageCrumb> { new("Cloud services", "service:home", 0.65) };
+            if (_galleryOpen) trail.Add(new("Inlet Gallery", "service:gallery", _serviceId is null ? 1 : 0.65));
+            if (_serviceId is not null) trail.Add(new(_serviceTitle, CurrentRoute));
+            PageBreadcrumb.ItemsSource = trail.ToArray();
+            return;
+        }
         if (_currentPage == "web")
         {
             var view = _workspaceView;
@@ -286,6 +298,8 @@ public sealed partial class MainWindow
         {
             if (_currentPage == "web" && crumb.Route.StartsWith("web:", StringComparison.Ordinal) && int.TryParse(crumb.Route.AsSpan(4), out var level))
                 _workspaceView?.GoBackTo(level);
+            else if (crumb.Route == "service:home") OpenServiceFilter(ServiceFilter.Installed);
+            else if (crumb.Route == "service:gallery") { _serviceTrail.Clear(); if (_serviceId is not null) BackFromService(); }
             else if (crumb.Route == "settings") ReturnToSettingsHome();
             else RequestNavigationRoute(crumb.Route);
         }
@@ -294,6 +308,7 @@ public sealed partial class MainWindow
     private void NavigateToParent()
     {
         if (!CanNavigateToParent) return;
+        if (NestedService) { BackFromService(); return; }
         if (_currentPage == "web")
         {
             if (_workspaceView is { Depth: > 0 } view) view.GoBackTo(view.Depth - 1);

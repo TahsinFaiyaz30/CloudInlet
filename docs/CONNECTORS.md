@@ -1,6 +1,12 @@
 # Provider connectors
 
-The x64 EXE, MSI, portable and MSIX builds use the same in-app catalog and download provider code on demand. Open **Cloud services**, choose **Backblaze B2** or **OneDrive**, select **Install**, and review its publisher and source. A new profile contains zero providers. Opening this page fetches signed metadata. Installing the reviewed plan fetches the selected provider and its required dependencies. Backblaze B2 and OneDrive use the same signed package format and transfer SDK. This PC is part of the host. S3, Azure Blob Storage, Google Cloud Storage and Google Drive are prospective connectors.
+The x64 EXE, MSI, portable and MSIX builds use the same in-app catalog and download provider code on demand. In **Cloud services**, choose **Install connector**. When no connectors are installed, use **Browse Inlet Gallery**. The gallery loads signed catalog metadata and includes both available and installed packages. Grid, Cards and List are available in both views. CloudInlet saves each layout independently. Hold the pointer over a connector for a quick preview or select it for features, release notes and dependencies. Expand **Signature and source** for the full publisher fingerprint, package hash and copy controls. Select an HTTPS catalog address to open it in your default browser. Installing the reviewed plan fetches the selected provider and its required dependencies. Backblaze B2 and OneDrive use the same signed package format and transfer SDK. This PC is part of the host. S3, Azure Blob Storage, Google Cloud Storage and Google Drive are prospective connectors.
+
+## Request completion and Trash moves in SDK 1.8
+
+For concurrent storage operations, use a request lease from the host progress sink. Call `using var request = await progress.BeginRequestAsync(token)` before sending each part. Release it after validating and reporting that part. The host stops admitting requests immediately when the user requests a pause and shows Pausing while leases remain. An older sink can still use ordinary checkpoints.
+
+An unchanged file moved out of a projected Trash folder retains `IsTrashPlaceholder` on the source passed to `ICloudMoveStore`. Reject it unless the connector can verify its private recovery metadata and scope. Return a live object from the copy step. Recheck the destination and remove only the matching recovery version during the finish step. A missing placeholder alone never authorizes a purge.
 
 ## Cloud moves and controls in SDK 1.7
 
@@ -68,15 +74,17 @@ pwsh -File scripts/build-connectors.ps1 -OutputDirectory artifacts/connector-pre
 & .\artifacts\connector-preview\App\CloudInlet.exe --connector-lab --page=connectors
 ```
 
-Choose a new output directory for each build. The command builds the app and separately signs the two provider test packs, a local catalog and a private sample. The preview trusts the local catalog key embedded in its distribution configuration. Local development keys are unique to the build unless you pass an existing `-KeyFile`. Keep the preview and its catalog together. The lab uses its own per-build profile, instance mutex and pipe. Windows startup management is disabled in this mode. In the lab, use **Cloud services → Catalog → Refresh catalog** to refresh the test catalog. The normal installed desktop edition also checks for app updates.
+Choose a new output directory for each build. The command builds the app and separately signs the two provider test packs, a local catalog and a private sample. The preview trusts the local catalog key embedded in its distribution configuration. Local development keys are unique to the build unless you pass an existing `-KeyFile`. Keep the preview and its catalog together. The lab uses its own per-build profile, instance mutex and pipe. Windows startup management is disabled in this mode. In the lab, use **Inlet Gallery → Catalog → Refresh catalog** to refresh the test catalog. The normal installed desktop edition also checks for app updates.
 
 - Choosing **Install** beside a provider in **Cloud services** opens the full plan, including the publisher fingerprint, actual download location, version, dependencies and release notes. One approval installs the group. When a publisher supplies mirrors, select a location in this dialog. An alternative publisher or subscription requires separate review.
 - To try a transfer without cloud credentials, use **Import packages** and select `example.cipack` from the build output. Review the displayed developer fingerprint against the build log. Open **Cloud transfer**, choose **Private sample files → Sample files** as source, **This PC** and a new empty folder as destination, then choose **Copy**. The engine verifies and writes `welcome.txt`.
 - A saved job or account with missing providers has an **Install required connectors** action. Recovery preserves the saved endpoint IDs and checkpoints. Reopen the connection flow after installing if authentication is still required.
 - Search by name, provider ID, feature or publisher. A connector can be disabled while its saved accounts remain on disk. Pause its active transfers before disabling or uninstalling. CloudInlet blocks removal while the connector owns a mounted backup root or another installed package requires it. Removing a subscription leaves installed code and accounts in place.
-- **Settings → Updates and about** checks the app and connector sources. The connector summary shows the number of compatible updates. Choose **Review updates** to compare versions, update one connector or update all. **Manage installed connectors** opens the searchable directory. Each connector menu contains release details and its automatic-update preference. Local imports receive updates by importing a newer package signed with the same key. Cloud services offers rollback while the prior connector package is retained.
+- **Cloud services** lists installed connectors. Select **Check for updates**, then **Review updates** to compare versions. Update one connector or review them together. A required dependency is included in the plan. Optional packages stay optional. If the previous version is still loaded, **Restart CloudInlet** activates the new code and returns to Cloud services. You can roll back while the previous package is retained.
+- **Install updates automatically** honors each connector’s automatic update preference. New dependencies require review. Local imports receive updates by importing a newer package signed with the same key.
+- **Settings → Notifications → Connector updates** controls Windows alerts independently of automatic installation. **Manage** opens Cloud services. **Close** dismisses the alert. A pending activation offers **Restart**. **Updates and about** manages the desktop app and links to Cloud services.
 
-## Engine and SDK
+## Engine and SDK## Engine and SDK
 
 | Owner | Responsibilities |
 | --- | --- |

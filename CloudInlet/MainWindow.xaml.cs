@@ -125,6 +125,7 @@ public sealed partial class MainWindow : Window
         RefreshCloudServices();
         _controller.Connectors.Progress += OnConnectorProgress;
         _controller.Connectors.RegistryChanged += OnConnectorRegistryChanged;
+        _controller.Connectors.CatalogChanged += OnConnectorRegistryChanged;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         RootGrid.ActualThemeChanged += (_, _) => UpdateCaptionTheme();
@@ -173,10 +174,22 @@ public sealed partial class MainWindow : Window
             _controller.Changed -= Controller_Changed;
             _controller.Connectors.Progress -= OnConnectorProgress;
             _controller.Connectors.RegistryChanged -= OnConnectorRegistryChanged;
+            _controller.Connectors.CatalogChanged -= OnConnectorRegistryChanged;
             _uiSettings.TextScaleFactorChanged -= TextScaleFactor_Changed;
             if (_updates is not null) _updates.Changed -= Updates_Changed;
         };
         CreateBackupRows();
+        if (_controller.SettingsRecoveryError is { } recovery)
+        {
+            SettingsRecoveryNotice.Title = _controller.SettingsLoaded
+                ? "Saved preferences are read-only during recovery" : "Saved preferences are unavailable";
+            SettingsRecoveryNotice.Message = recovery;
+            SettingsRecoveryNotice.Visibility = Visibility.Visible;
+            SettingsRecoveryNotice.IsOpen = true;
+            if (!_controller.SettingsLoaded)
+                SyncCategory.IsEnabled = NetworkCategory.IsEnabled = AppearanceCategory.IsEnabled =
+                    GeneralCategory.IsEnabled = NotificationsCategory.IsEnabled = false;
+        }
         LoadSettings();
         Refresh();
         RefreshUpdates();
@@ -194,6 +207,19 @@ public sealed partial class MainWindow : Window
                 if (!_closed && Navigation.SelectedItem is null) SelectNavigationSection(NavigationItemForRoute(CurrentRoute));
             });
         });
+        ServicesPage.ViewChanged += (_, _) => DismissConnectorPreview();
+        ServicesPage.SizeChanged += (_, _) => DismissConnectorPreview();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) DismissConnectorPreview();
+        };
+        RootGrid.PreviewKeyDown += (_, args) =>
+        {
+            if (_previewSource is null) return;
+            if (args.Key == global::Windows.System.VirtualKey.Escape && ConnectorPreviewLayer.Children.Count > 0)
+                args.Handled = true;
+            DismissConnectorPreview();
+        };
         RootGrid.KeyDown += (_, args) =>
         {
             if (args.Key == global::Windows.System.VirtualKey.GoBack ||
@@ -253,7 +279,7 @@ public sealed partial class MainWindow : Window
 
     public void ShowCloudServices()
     {
-        RequestNavigationRoute("services");
+        OpenServiceFilter(ServiceFilter.Installed);
         ShowWindow();
     }
 
@@ -547,6 +573,7 @@ public sealed partial class MainWindow : Window
 
     private void InvokeNavigationSection(string? route)
     {
+        if (route == "services" && NestedService) { OpenServiceFilter(ServiceFilter.Installed); return; }
         if (route == "web" && _currentPage == "web" && _workspaceView is { Depth: > 0 } view)
         {
             view.GoBackTo(0);
@@ -559,6 +586,16 @@ public sealed partial class MainWindow : Window
     private void ShowPage(string page)
     {
         if (page == "web" && _currentPage != "web") _webReturnRoute = CurrentRoute;
+        if (_currentPage == "services" && page != "services")
+        {
+            DismissConnectorPreview();
+            _serviceTrail.Clear();
+            _serviceId = null;
+            _galleryOpen = false;
+            _servicesPage = 0;
+            ConnectorSearch.Text = "";
+            ConnectorFilter.SelectedIndex = 0;
+        }
         if (page != "settings") OneDriveSettingsDetail.Content = null;
         _currentPage = page;
         FrameworkElement[] pages = [OverviewPage, ActivityPage, BackupPage, FilesPage, SettingsPage, ServicesPage, WebPage];
@@ -600,7 +637,7 @@ public sealed partial class MainWindow : Window
             "activity" => "Activity",
             "backup" => "Folder backup",
             "files" => "Storage",
-            "services" => "Cloud services",
+            "services" => _serviceId is not null ? _serviceTitle : _galleryOpen ? "Inlet Gallery" : "Cloud services",
             "web" => "CloudInlet Web",
             "settings" => _settingsRoute switch
             {
@@ -618,7 +655,9 @@ public sealed partial class MainWindow : Window
             },
             _ => "Home"
         };
-        PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
+        PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || NestedService || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
+        BrowseConnectors.Visibility = _currentPage == "services" && !NestedService && Manager.Snapshot.Installed.Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
         CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
         AddBackupAction.Visibility = _currentPage == "backup" ? Visibility.Visible : Visibility.Collapsed;
         if (_currentPage != "files") _tabMotion.Stop();
@@ -695,7 +734,7 @@ public sealed partial class MainWindow : Window
         // A max-width StackPanel inside ScrollViewer can be centered using its
         // natural desired width even when it is arranged wider. Give it the
         // current viewport width explicitly so cards never slide offscreen.
-        foreach (var (viewer, content) in new[] { (OverviewPage, OverviewContent), (BackupPage, BackupContent), (FilesPage, FilesContent), (SettingsPage, SettingsContent), (WebPage, WebContent) })
+        foreach (var (viewer, content) in new[] { (OverviewPage, OverviewContent), (BackupPage, BackupContent), (FilesPage, FilesContent), (ServicesPage, ServicesContent), (SettingsPage, SettingsContent), (WebPage, WebContent) })
             if (viewer.ActualWidth > 0) content.Width = Math.Min(PageColumnWidth, viewer.ActualWidth);
         var headerWidth = ContentLayoutGrid.ActualWidth - PageHeader.Margin.Left - PageHeader.Margin.Right;
         if (headerWidth > 0) PageHeader.Width = Math.Min(PageColumnWidth, headerWidth);
@@ -1933,7 +1972,17 @@ public sealed partial class MainWindow : Window
         SettingsDetail.Visibility = _settingsRoute == "home" ? Visibility.Collapsed : Visibility.Visible;
         if (routes.TryGetValue(_settingsRoute, out var detail))
         {
-            detail.Visibility = Visibility.Visible;
+            var preferencePage = _settingsRoute is "sync" or "network" or "appearance" or "general" or "notifications";
+            if (preferencePage && _controller.SettingsRecoveryError is not null)
+            {
+                SettingsDetail.IsEnabled = false;
+                detail.Visibility = _controller.SettingsLoaded ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else
+            {
+                SettingsDetail.IsEnabled = true;
+                detail.Visibility = Visibility.Visible;
+            }
             if (route == "about") RenderConnectorUpdates();
         }
         SynchronizeSettingsNavigation();
@@ -3096,6 +3145,10 @@ public sealed partial class MainWindow : Window
     {
         AssertVisibleActivityRow(row);
         var container = (FrameworkElement)ActivityList.ContainerFromItem(row);
+        if (row is ActivityItem)
+            foreach (var name in new[] { "ActivityPause", "ActivityCancel" })
+                if (FindDescendant<Button>(container, item => item.Name == name)?.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException($"History must not show the live {name} button.");
         foreach (var (name, expected) in new[] { ("ActivityOpenFolder", openFolder), ("ActivityViewCloud", cloud) })
         {
             var button = FindDescendant<Button>(container, item => item.Name == name)
