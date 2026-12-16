@@ -185,7 +185,7 @@ public sealed partial class SyncEngine
     {
         if (affected is not { Count: > 0 and <= 32 } || changes is null ||
             _localInventory is not { } inventory || _cloudIndex is null || _verifyAllFolderStatus ||
-            inventory.BlockedPaths.Count != 0 || !_retryActions.IsEmpty || _unrepresentableCloudKeys ||
+            inventory.BlockedPaths.Count != 0 || inventory.Conflicts.Any || !_retryActions.IsEmpty || _unrepresentableCloudKeys ||
             _snapshot.State is not (ClientState.UpToDate or ClientState.Attention)) return null;
         var files = new Dictionary<string, SyncEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in affected)
@@ -337,7 +337,9 @@ public sealed partial class SyncEngine
     private void CommitInventory(IEnumerable<string>? changed)
     {
         if (_journalScope is null) return;
-        if (_localInventory is not { } local) { _manifest.InvalidateInventory(); return; }
+        // A case-insensitive journal cannot represent both local spellings. Re-enumerate
+        // before trusting either of them across a restart.
+        if (_localInventory is not { } local || local.LocalAliases.Count > 0) { _manifest.InvalidateInventory(); return; }
         bool replace = _rebuiltInventory || changed is null || _restampInventory;
         if (!replace && changed is string[] { Length: 0 } && _inventoryWrites.Count == 0 && _outstanding.Count == 0) return;
         IEnumerable<string> paths = replace ? local.Directories.Concat(local.Files.Keys).Concat(local.BlockedPaths) : changed!.Concat(_inventoryWrites).Distinct(StringComparer.OrdinalIgnoreCase);

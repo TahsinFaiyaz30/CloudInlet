@@ -86,6 +86,9 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
             ClientState.Paused => "Syncing is paused",
+            // An aggregated status may start with the affected folder or account name.
+            ClientState.Attention when snapshot.Message.Contains("Backup continues. ", StringComparison.Ordinal)
+                => "Review conflicting names",
             ClientState.Attention when snapshot.Message.StartsWith("Sync stopped for selected items.", StringComparison.Ordinal)
                 => "Items stopped",
             ClientState.Offline => "Waiting for a connection",

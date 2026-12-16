@@ -32,7 +32,10 @@ public sealed partial class SyncEngine
                     throw new IOException($"The current version of {relative} has not finished syncing.");
                 remote = file.Remote;
             }
-            reviewed.Add(new(remote.FileId, relative, remote.FileId, remote.Size, remote.ModifiedUtc, remote.Sha1, folder));
+            var cloudName = PathRules.FromKey(folder ? remote.Key.TrimEnd('/') : remote.Key, settings.Prefix);
+            if (!cloudName.Equals(relative, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"The cloud path for {relative} has changed. Sync before sharing it.");
+            reviewed.Add(new(remote.FileId, cloudName, remote.FileId, remote.Size, remote.ModifiedUtc, remote.Sha1, folder));
         }
         return reviewed;
     }
@@ -83,6 +86,8 @@ public sealed partial class SyncEngine
                 if (paths.Contains(path, StringComparer.OrdinalIgnoreCase)) throw new IOException($"The backup excludes {relative}.");
                 continue;
             }
+            if (_localInventory?.Conflicts.Protects(relative) == true)
+                throw new IOException($"Resolve the name conflict for “{relative}” in Activity before sharing.");
             yield return (safe, relative, folder);
             if (folder) foreach (var child in Directory.EnumerateFileSystemEntries(safe)) pending.Push(child);
         }
@@ -131,24 +136,37 @@ public sealed partial class SyncEngine
             progress.Report("Syncing selected changes to " + settings.BucketName + "…");
             // Explicitly sharing a local copy of a remotely removed file requests an upload.
             // Repair missing objects before normal reconciliation can interpret their absence as a delete.
+            string ShareKey(string relative, string? previous)
+            {
+                var key = settings.Prefix + relative;
+                if (previous is null) return key;
+                if (!previous.StartsWith(settings.Prefix, StringComparison.Ordinal) ||
+                    !previous.Equals(key, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The cloud path has changed. Sync before sharing it.");
+                return previous;
+            }
+
             var absent = selected.Where(s => !s.Folder && !current.ContainsKey(settings.Prefix + s.Relative)).ToArray();
+            var priorFiles = absent.Length == 0 ? null : _manifest.ReadAll(absent.Length == 1 ? absent[0].Relative : null);
             foreach (var item in absent)
             {
-                var key = settings.Prefix + item.Relative;
+                var key = ShareKey(item.Relative, priorFiles?.GetValueOrDefault(item.Relative)?.Remote.Key);
                 if (await FindCurrentAsync(settings.BucketId, key, ct) is not null) continue;
                 if (_placeholders.IsPlaceholder(item.Safe) && !_placeholders.IsHydrated(item.Safe))
                     throw new IOException("The local contents of " + item.Relative + " are unavailable.");
                 progress.Report("Uploading " + item.Relative);
-                var prepared = await PrepareLocalAsync(item.Relative, settings, ct) ?? throw new FileNotFoundException("The selected file moved.");
+                var prepared = await PrepareLocalAsync(item.Relative, key, settings, ct) ?? throw new FileNotFoundException("The selected file moved.");
                 UploadedLocal uploaded;
                 await using (prepared.Source) uploaded = await UploadPreparedLocalAsync(prepared, settings, ct);
                 await VerifyUploadedLocalAsync(uploaded, settings, ct);
                 current[key] = uploaded.File;
                 _transfers.Complete(item.Relative, ActivityKind.Upload);
             }
+            IReadOnlyDictionary<string, SyncDirectoryEntry>? priorFolders = null;
             foreach (var item in selected.Where(s => s.Folder && !Directory.EnumerateFileSystemEntries(s.Safe).Any()))
             {
-                var key = settings.Prefix + item.Relative + "/";
+                priorFolders ??= _manifest.ReadDirectories();
+                var key = ShareKey(item.Relative + "/", priorFolders.GetValueOrDefault(item.Relative)?.Remote.Key);
                 if (current.ContainsKey(key) || await FindCurrentAsync(settings.BucketId, key, ct) is not null) continue;
                 using var empty = new MemoryStream([]);
                 var marker = await _cloud.UploadAsync(settings.BucketId, key, empty, 0, "da39a3ee5e6b4b0d3255bfef95601890afd80709",

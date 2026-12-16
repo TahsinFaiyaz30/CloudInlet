@@ -322,7 +322,7 @@ public sealed class SyncEngineTests
     }
 
     [TestMethod]
-    public async Task ExcludedFilesStayLocalAndCaseCollisionsBlockAllWrites()
+    public async Task ExcludedFilesStayLocalAndCaseCollisionsKeepBothCloudVersions()
     {
         await using var h = new Harness();
         Directory.CreateDirectory(h.Path("node_modules"));
@@ -336,6 +336,107 @@ public sealed class SyncEngineTests
         Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
         Assert.IsFalse(File.Exists(h.Path("Case.txt")));
         Assert.AreEqual(0, h.Store.Hidden.Count);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CloudNameConflictsDoNotStopHealthyFilesAndReportBothNamesOnce(bool reverse)
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        Directory.CreateDirectory(h.Path("work"));
+        await File.WriteAllTextAsync(h.Path("work/upload.txt"), "from pc");
+        var names = new[] { "work/Report.txt", "work/report.txt" };
+        if (reverse) Array.Reverse(names);
+        foreach (var name in names) h.Store.Seed("CloudInlet/" + name, name);
+        h.Store.Seed("CloudInlet/work/remote.txt", "from cloud");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        StringAssert.Contains(h.Snapshot.Message, "Backup continues");
+        Assert.IsTrue(h.Snapshot.LastSync.HasValue);
+        Assert.IsFalse(File.Exists(h.Path("work/report.txt")));
+        Assert.AreEqual("from cloud", await File.ReadAllTextAsync(h.Path("work/remote.txt")));
+        Assert.AreEqual("from pc", h.Store.Text("CloudInlet/work/upload.txt"));
+        await File.WriteAllTextAsync(h.Path("work/another.txt"), "during conflict");
+        await h.Engine.RefreshPathsAsync(["work/another.txt"]);
+        Assert.AreEqual("during conflict", h.Store.Text("CloudInlet/work/another.txt"));
+        await h.Engine.SyncNowAsync();
+        var issue = h.Activity.Single(e => e.Kind == ActivityKind.Error);
+        Assert.AreEqual("work/Report.txt", issue.Path);
+        foreach (var name in names)
+        {
+            StringAssert.Contains(issue.Message, name);
+            Assert.AreEqual(name, h.Store.Text("CloudInlet/" + name));
+        }
+        Assert.AreEqual(0, h.Store.Hidden.Count);
+        Assert.IsTrue(h.Engine.Retry(issue.SyncActionId!.Value));
+        h.Store.Remove("CloudInlet/work/report.txt");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual("work/Report.txt", await File.ReadAllTextAsync(h.Path("work/Report.txt")));
+        Assert.IsFalse(h.Engine.PendingRetryIds.Any());
+    }
+
+    [TestMethod]
+    public async Task ExcludedTreeWithAliasesAndInvalidMarkersIsIgnoredBeforeNameChecks()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, BucketId = "bucket", KeyId = "key",
+            FilesOnDemand = false, Exclusions = ["node_modules"], GuidedExclusions = [new("**/.next", ExclusionTarget.Folders, h.Root)] });
+        foreach (var folder in new[] { "project/node_modules", "project/.next" })
+        {
+            h.Store.Seed($"CloudInlet/{folder}/index.js", "lower");
+            h.Store.Seed($"CloudInlet/{folder}/INDEX.js", "upper");
+            h.Store.Seed($"CloudInlet/{folder}/invalid/", "not empty");
+        }
+        await File.WriteAllTextAsync(h.Path("normal.txt"), "included");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual("included", h.Store.Text("CloudInlet/normal.txt"));
+        Assert.IsFalse(Directory.Exists(h.Path("project")));
+        Assert.AreEqual(0, h.Store.Downloads);
+    }
+
+    [TestMethod]
+    public async Task DifferentlyCasedLocalEditUsesTheVerifiedObjectKeyIncludingWhenShared()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/Report.txt", "v1");
+        await h.Engine.SyncNowAsync();
+        File.Move(h.Path("Report.txt"), h.Path("temp.txt"));
+        File.Move(h.Path("temp.txt"), h.Path("report.txt"));
+        await File.WriteAllTextAsync(h.Path("report.txt"), "v2 edited");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("v2 edited", h.Store.Text("CloudInlet/Report.txt"));
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        await File.WriteAllTextAsync(h.Path("report.txt"), "v3 shared edit");
+        var shared = await h.Engine.PrepareShareAsync([h.Path("report.txt")], new Progress<string>(), default);
+        Assert.AreEqual("Report.txt", shared.Single().RelativePath);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("v3 shared edit", h.Store.Text("CloudInlet/Report.txt"));
+        CollectionAssert.AreEqual(new[] { "CloudInlet/Report.txt" }, h.Store.Keys);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+    }
+
+    [TestMethod]
+    public async Task MissingListingEntryCannotHideAnAliasOrOverwriteAnEditedLocalFile()
+    {
+        await using var h = new Harness(filesOnDemand: false);
+        h.Store.Seed("CloudInlet/Report.txt", "original");
+        await h.Engine.SyncNowAsync();
+        var baseline = new SyncManifest(h.Database).ReadAll()["Report.txt"];
+        await File.WriteAllTextAsync(h.Path("Report.txt"), "local edits");
+        h.Store.Seed("CloudInlet/report.txt", "second");
+        h.Store.OmitFromRootListing = "CloudInlet/Report.txt";
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.AreEqual("original", h.Store.Text("CloudInlet/Report.txt"));
+        Assert.AreEqual("second", h.Store.Text("CloudInlet/report.txt"));
+        Assert.AreEqual("local edits", await File.ReadAllTextAsync(h.Path("Report.txt")));
+        Assert.AreEqual(baseline, new SyncManifest(h.Database).ReadAll()["Report.txt"]);
+        await Assert.ThrowsExceptionAsync<IOException>(() => h.Engine.PrepareShareAsync([h.Path("Report.txt")], new Progress<string>(), default));
+        Assert.AreEqual(0, h.Store.Hidden.Count);
+        Assert.AreEqual(0, h.Store.Uploads);
     }
 
     [DataTestMethod]
@@ -461,6 +562,7 @@ public sealed class SyncEngineTests
         public string Root => System.IO.Path.Combine(_directory, "Root");
         public string Database => System.IO.Path.Combine(_directory, "state.sqlite");
         public string Recovery => System.IO.Path.Combine(_directory, "Recovery");
+        public List<ActivityEvent> Activity { get; } = [];
         public MemoryCloud Store { get; } = new();
         public MemoryPlaceholders Placeholders { get; } = new();
         public SyncEngine Engine { get; }
@@ -470,7 +572,7 @@ public sealed class SyncEngineTests
             Directory.CreateDirectory(Root);
             Engine = new(Store, Placeholders, new SyncManifest(Database), new AppSettings
             { RootPath = Root, BucketId = "bucket", KeyId = "key", FilesOnDemand = filesOnDemand }, Recovery,
-            _ => { }, status => Snapshot = status);
+            item => { lock (Activity) Activity.Add(item); }, status => Snapshot = status);
         }
         public string Path(string relative) => System.IO.Path.Combine(Root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar));
         public async ValueTask DisposeAsync()

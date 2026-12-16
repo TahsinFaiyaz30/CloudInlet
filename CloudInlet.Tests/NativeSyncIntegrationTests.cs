@@ -385,6 +385,42 @@ public sealed class NativeSyncIntegrationTests
         Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    [Timeout(60000)]
+    public async Task NativeCutWaitsForEitherNameConflictWithoutDeletingOrHydrating(bool conflictAtSource)
+    {
+        await using var h = await Harness.CreateAsync();
+        const string source = "source/movie.raw", target = "other/movie.raw";
+        h.Cloud.Seed(source, "original");
+        Directory.CreateDirectory(h.Path("other"));
+        await h.Engine.SyncNowAsync();
+        File.Move(h.Path(source), h.Path(target));
+        var alias = conflictAtSource ? "source/MOVIE.raw" : "other/MOVIE.raw";
+        h.Cloud.Seed(alias, "different");
+        if (!conflictAtSource) h.Cloud.Seed(target, "also different");
+        await File.WriteAllTextAsync(h.Path("unrelated.txt"), "healthy");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual("healthy", h.Cloud.Text("unrelated.txt"));
+        Assert.AreEqual("original", h.Cloud.Text(source));
+        Assert.AreEqual("different", h.Cloud.Text(alias));
+        if (!conflictAtSource) Assert.AreEqual("also different", h.Cloud.Text(target));
+        Assert.IsFalse(h.Placeholders.IsHydrated(h.Path(target)));
+        Assert.AreEqual(0, h.Cloud.Copies);
+        Assert.AreEqual(0, h.Cloud.DownloadCount);
+        Assert.IsNull(h.Engine.PendingReviewId);
+
+        h.Cloud.Remove(alias);
+        if (!conflictAtSource) h.Cloud.Remove(target);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual("original", h.Cloud.Text(target));
+        Assert.AreEqual(1, h.Cloud.Moves);
+        Assert.AreEqual(0, h.Cloud.DownloadCount);
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "CloudInlet-NativeEngine-" + Guid.NewGuid().ToString("N"));

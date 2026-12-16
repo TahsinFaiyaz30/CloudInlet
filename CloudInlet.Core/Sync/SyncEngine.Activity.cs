@@ -46,7 +46,8 @@ public sealed partial class SyncEngine
     private void ClearResolvedActions()
     {
         foreach (var path in _retryActions.Keys)
-            if (!_outstanding.Contains(path) && !_deferredFolderStatus.Contains(path) && !_unrepresentableCloudKeys)
+            if (!_outstanding.Contains(path) && !_deferredFolderStatus.Contains(path) && !_unrepresentableCloudKeys &&
+                _localInventory?.Conflicts.Issues.ContainsKey(path) != true)
                 ResolveIssue(path);
     }
 

@@ -110,7 +110,7 @@ public sealed class FolderSyncTests
     [DataRow("same", "same/")]
     [DataRow("parent", "parent/child/")]
     [DataRow("parent", "parent/child.txt")]
-    public async Task RemoteFileFolderHierarchyCollisionsBlockAllMutations(string file, string conflicting)
+    public async Task RemoteFileFolderCollisionsProtectOnlyTheConflictingBranch(string file, string conflicting)
     {
         await using var h = new Harness();
         await File.WriteAllTextAsync(h.Path("local.txt"), "local data");
@@ -118,10 +118,70 @@ public sealed class FolderSyncTests
         h.Cloud.Seed(conflicting, conflicting.EndsWith('/') ? "" : "remote descendant");
         await h.Engine.SyncNowAsync();
         Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
-        Assert.AreEqual(0, h.Cloud.Uploads);
+        Assert.AreEqual(1, h.Cloud.Uploads);
+        CollectionAssert.AreEquivalent(new[] { "CloudInlet/local.txt", "CloudInlet/" + file, "CloudInlet/" + conflicting }, h.Cloud.Keys);
+        Assert.IsFalse(File.Exists(h.Path(file)) || Directory.Exists(h.Path(file)));
         Assert.AreEqual(0, h.Cloud.Downloads);
         Assert.AreEqual(0, h.Cloud.Hidden.Count);
         Assert.AreEqual("local data", await File.ReadAllTextAsync(h.Path("local.txt")));
+    }
+
+    [TestMethod]
+    public async Task AmbiguousFolderMarkersProtectTheirSubtreeAndCanBeResolvedAfterRestart()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("parent/Docs"));
+        await File.WriteAllTextAsync(h.Path("parent/Docs/keep.txt"), "local");
+        await File.WriteAllTextAsync(h.Path("parent/other.txt"), "unaffected");
+        h.Cloud.Seed("parent/Docs/", "");
+        h.Cloud.Seed("parent/DOCS/", "");
+        h.Cloud.Seed("parent/DOCS/archive.txt", "remote");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.IsTrue(h.Snapshot.LastSync.HasValue);
+        Assert.AreEqual(1, h.Cloud.Uploads);
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/parent/other.txt");
+        Assert.IsFalse(h.Cloud.Keys.Any(k => k.EndsWith("/keep.txt", StringComparison.Ordinal)));
+        Assert.AreEqual(0, h.Cloud.Downloads);
+        Assert.IsFalse(File.Exists(h.Path("parent/Docs/archive.txt")));
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Cloud.Uploads);
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        h.Cloud.Remove("parent/Docs/");
+        // This fixture has no native placeholder provider. Fetch the actual remaining file.
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, BucketId = "bucket", KeyId = "key", FilesOnDemand = false });
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual("remote", await File.ReadAllTextAsync(h.Path("parent/Docs/archive.txt")));
+        Assert.IsTrue(h.Cloud.Keys.Any(k => k.EndsWith("/keep.txt", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task ConflictCannotEnterApprovedDeletionOrRetireAnAncestorMarker()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("photos"));
+        await h.Engine.SyncNowAsync();
+        await File.WriteAllTextAsync(h.Path("photos/cover.jpg"), "protected");
+        for (var i = 0; i < 12; i++) await File.WriteAllTextAsync(h.Path($"remove-{i}"), "remove");
+        await h.Engine.SyncNowAsync();
+        var marker = h.Manifest.ReadDirectories()["photos"];
+        var photo = h.Manifest.ReadAll()["photos/cover.jpg"];
+        h.Cloud.Seed("Photos/COVER.jpg", "different version");
+        Directory.Delete(h.Path("photos"), true);
+        for (var i = 0; i < 12; i++) File.Delete(h.Path($"remove-{i}"));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(12, h.Snapshot.Pending);
+        h.Engine.ApproveDeletions();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(12, h.Cloud.Hidden.Count);
+        Assert.IsTrue(h.Cloud.Hidden.All(k => k.StartsWith("CloudInlet/remove-", StringComparison.Ordinal)));
+        Assert.AreEqual(marker, h.Manifest.ReadDirectories()["photos"]);
+        Assert.AreEqual(photo, h.Manifest.ReadAll()["photos/cover.jpg"]);
+        CollectionAssert.AreEquivalent(new[] { "CloudInlet/photos/", "CloudInlet/photos/cover.jpg", "CloudInlet/Photos/COVER.jpg" }, h.Cloud.Keys);
+        Assert.IsFalse(Directory.Exists(h.Path("photos")));
     }
 
     [TestMethod]
@@ -173,14 +233,15 @@ public sealed class FolderSyncTests
     }
 
     [TestMethod]
-    public async Task NonemptyTrailingSlashObjectBlocksSyncBeforeAnyLocalUpload()
+    public async Task NonemptyTrailingSlashObjectDoesNotBlockUnrelatedLocalUpload()
     {
         await using var h = new Harness();
         await File.WriteAllTextAsync(h.Path("local.txt"), "keep");
         h.Cloud.Seed("invalid/", "cannot be a folder");
         await h.Engine.SyncNowAsync();
         Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
-        Assert.AreEqual(0, h.Cloud.Uploads);
+        Assert.AreEqual(1, h.Cloud.Uploads);
+        CollectionAssert.AreEquivalent(new[] { "CloudInlet/invalid/", "CloudInlet/local.txt" }, h.Cloud.Keys);
         Assert.IsFalse(Directory.Exists(h.Path("invalid")));
     }
 

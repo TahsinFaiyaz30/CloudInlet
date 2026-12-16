@@ -409,6 +409,37 @@ public sealed class SyncReconciliationProgressTests
     }
 
     [TestMethod]
+    public async Task ConflictingFeedEntriesDoNotSuspendBackgroundSavesOrDisappearAfterRestart()
+    {
+        var feed = new TestFeed();
+        await using var h = new Harness(feed);
+        await File.WriteAllTextAsync(h.Path("Photo.jpg"), "existing version");
+        h.Engine.Start();
+        await UntilAsync(() => feed.Cursors.Contains("first") && h.Snapshot.State == ClientState.UpToDate);
+        var baseline = h.Manifest.ReadAll()["Photo.jpg"];
+        var other = h.Cloud.Seed("photo.jpg", "separate cloud object");
+        feed.Changes.Writer.TryWrite(new("collision", [other.Key], false));
+        await UntilAsync(() => feed.Cursors.Contains("collision") && h.Snapshot.State == ClientState.Attention);
+        var listings = h.Listings;
+        var walks = h.Walks;
+        await File.WriteAllTextAsync(h.Path("healthy.txt"), "healthy");
+        await UntilAsync(() => h.Manifest.ReadAll().ContainsKey("healthy.txt"));
+        Assert.AreEqual(listings, h.Listings);
+        Assert.AreEqual(walks, h.Walks);
+        Assert.AreEqual(baseline, h.Manifest.ReadAll()["Photo.jpg"]);
+        Assert.AreEqual(1, h.Events.Count(e => e.Kind == ActivityKind.Error));
+        await h.RestartAsync();
+        await UntilAsync(() => h.Listings > listings && h.Snapshot.State == ClientState.Attention);
+        Assert.AreEqual(baseline, h.Manifest.ReadAll()["Photo.jpg"]);
+        await h.Cloud.HideAsync("bucket", other.Key);
+        feed.Changes.Writer.TryWrite(new("resolved", [other.Key], false));
+        await UntilAsync(() => feed.Cursors.Contains("resolved") && h.Snapshot.State == ClientState.UpToDate);
+        Assert.IsFalse(h.Engine.PendingRetryIds.Any());
+        Assert.AreEqual("existing version", await File.ReadAllTextAsync(h.Path("Photo.jpg")));
+        Assert.AreEqual(2, h.Cloud.Uploads);
+    }
+
+    [TestMethod]
     public async Task ReadDenialKeepsWorkingSiblingsAndRetryIsBoundToTheLiveIssue()
     {
         await using var h = new Harness();
