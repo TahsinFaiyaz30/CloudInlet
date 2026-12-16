@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.5",
+  "previousTag": "v1.5.4",
+  "summary": "Backups keep running when names conflict on Windows. Connector previews open and close more smoothly.",
+  "categories": [
+    {
+      "title": "Backup reliability",
+      "items": [
+        {
+          "text": "When two cloud names differ only by capitalization, CloudInlet keeps both copies and continues syncing unrelated files. Activity shows the names so you can rename one and choose Retry.",
+          "commits": [
+            "b19816159890a9cfc504ee61030e8d39aeeb8c45"
+          ]
+        },
+        {
+          "text": "A file and folder with the same Windows name, or a cloud folder marker containing data, now affects only the paths involved. CloudInlet keeps affected files out of bulk deletion reviews and protects both ends of online-only moves.",
+          "commits": [
+            "b19816159890a9cfc504ee61030e8d39aeeb8c45"
+          ]
+        },
+        {
+          "text": "After a capitalization-only rename on your PC, editing or sharing a file uses its existing cloud name. This avoids creating a second copy with different capitalization.",
+          "commits": [
+            "b19816159890a9cfc504ee61030e8d39aeeb8c45"
+          ]
+        },
+        {
+          "text": "CloudInlet rechecks unresolved names after a restart and can resume syncing the affected paths when the conflict clears.",
+          "commits": [
+            "b19816159890a9cfc504ee61030e8d39aeeb8c45"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Cloud services and Inlet Gallery",
+      "items": [
+        {
+          "text": "Hover over a connector in Grid, Cards or List view to see a frosted preview that follows your Windows transparency and animation settings.",
+          "commits": [
+            "3463521d4627260fe8ec32d2ec5d06cb9e3eebcc"
+          ]
+        },
+        {
+          "text": "Move away and back during a preview and the animation reverses smoothly. Moving between connectors lets the previous card close while the next one prepares.",
+          "commits": [
+            "3463521d4627260fe8ec32d2ec5d06cb9e3eebcc"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Use your existing installation channel to update. Microsoft Store installations receive the update through the Store after approval.",
+    "Choose the EXE, MSI or portable ZIP for a desktop installation. GitHub’s source archives contain the project source."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build passed with no warnings. All 1,468 non-live tests passed, including Windows Cloud Files moves in isolated folders with simulated storage.",
+      "Light and dark WinUI checks covered interrupted hovers, switching cards, narrow windows and all three layouts. All 153 release script checks passed.",
+      "Live cloud accounts, Microsoft Store upgrades and certification were outside the local checks."
+    ],
+    "links": [
+      {
+        "label": "Backup regression tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b19816159890a9cfc504ee61030e8d39aeeb8c45/CloudInlet.Tests/SyncEngineTests.cs"
+      },
+      {
+        "label": "Windows integration tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b19816159890a9cfc504ee61030e8d39aeeb8c45/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "Connector preview checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/3463521d4627260fe8ec32d2ec5d06cb9e3eebcc/CloudInlet/MainWindow.ConnectorValidation.cs"
+      }
+    ]
+  }
+}
