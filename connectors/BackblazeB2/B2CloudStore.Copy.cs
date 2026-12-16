@@ -98,6 +98,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
                 foreach (var seconds in new[] { 1, 2, 4, 8, 15, 20, 30 })
                 {
                     await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
+                    await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
                     var receipt = await FindOperationReceiptAsync(entry, cancellationToken).ConfigureAwait(false);
                     if (receipt is not null) { Forget(); return receipt; }
                 }
@@ -120,6 +121,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
                 JsonDocument copied;
                 try
                 {
+                    using var request = await progress.BeginRequestAsync(cancellationToken).ConfigureAwait(false);
                     // Cancellation while waiting for a request slot cannot have
                     // created a version. Persist uncertainty only after admission.
                     cancellationToken.ThrowIfCancellationRequested();
@@ -164,7 +166,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
         }
         if (entry.FileId is null)
         {
-            await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
+            using var startRequest = await progress.BeginRequestAsync(cancellationToken).ConfigureAwait(false);
             Persist(entry with { RequestPending = true });
             try
             {
@@ -201,6 +203,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
                 await _uploadRequests.EnterAsync(token).ConfigureAwait(false);
                 try
                 {
+                    using var request = await progress.BeginRequestAsync(token).ConfigureAwait(false);
                     var from = i * partSize; var count = Math.Min(partSize, source.Size - from);
                     using var copied = await ApiAsync("b2_copy_part", new
                     { sourceFileId = source.FileId, largeFileId = entry.FileId, partNumber = i + 1, range = $"bytes={from}-{from + count - 1}" }, token).ConfigureAwait(false);
@@ -213,7 +216,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
                 }
                 finally { _uploadRequests.Exit(); }
             }).ConfigureAwait(false);
-        await progress.CheckpointAsync(cancellationToken).ConfigureAwait(false);
+        using var finishRequest = await progress.BeginRequestAsync(cancellationToken).ConfigureAwait(false);
         var finished = await FinishAsync(entry.FileId!, hashes.Select(h => h!).ToArray(), cancellationToken).ConfigureAwait(false);
         if (finished.FileId != entry.FileId || finished.Key != destinationKey || finished.Size != source.Size ||
             checksum.Length > 0 && !checksum.Equals(finished.Sha1, StringComparison.OrdinalIgnoreCase))

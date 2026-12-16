@@ -87,6 +87,12 @@ public sealed partial class B2CloudStore
 
     public async Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
     {
+        var reviewed = await ReviewTrashItemAsync(bucketId, prefix, expected, token).ConfigureAwait(false);
+        if (reviewed is not null) await DeleteExactVersionAsync(reviewed, token).ConfigureAwait(false);
+    }
+
+    private async Task<CloudObject?> ReviewTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
+    {
         if (_syncTrash is not { } sync || sync.Bucket != bucketId || sync.Prefix != prefix ||
             !expected.IsTrashPlaceholder || expected.Action != "upload" || string.IsNullOrEmpty(expected.FileId) ||
             !expected.Key.StartsWith(sync.Trash, StringComparison.Ordinal) || expected.Key.Length != sync.Trash.Length + 64 ||
@@ -98,13 +104,13 @@ public sealed partial class B2CloudStore
             { bucketId, prefix = expected.Key, startFileName = expected.Key, maxFileCount = 2 }, token).ConfigureAwait(false);
         var page = versions.RootElement;
         var files = page.GetProperty("files");
-        if (files.GetArrayLength() == 0 && page.GetProperty("nextFileName").ValueKind == JsonValueKind.Null) return;
+        if (files.GetArrayLength() == 0 && page.GetProperty("nextFileName").ValueKind == JsonValueKind.Null) return null;
         if (files.GetArrayLength() != 1 || page.GetProperty("nextFileName").ValueKind != JsonValueKind.Null ||
             RequiredString(files[0], "bucketId") != bucketId || RequiredString(files[0], "fileName") != expected.Key ||
             RequiredString(files[0], "fileId") != expected.FileId || RequiredString(files[0], "action") != "upload" ||
             !TryReadTrashEntry(sync, files[0], out _, out var reviewed) || reviewed.Size != expected.Size)
             throw new IOException("This Trash item changed or has other versions. Refresh Trash and review it again.");
-        await DeleteExactVersionAsync(reviewed, token).ConfigureAwait(false);
+        return reviewed;
     }
 
     private async Task MoveToTrashAsync((string Bucket, string Prefix, string Trash) sync,
@@ -134,35 +140,44 @@ public sealed partial class B2CloudStore
         finally { _uploads.Exit(); }
 
         progress?.Report(new(CloudDeletionStage.VerifyingTrash, current.Size, current.Size));
-        await progress.CheckpointAsync(token).ConfigureAwait(false);
-        // Confirm the visible receipt, including its recovery path, before
-        // removing anything. CopyToCore also verifies the immutable source,
-        // resumes B2 copy_part uploads and reconciles lost acknowledgments.
-        using var receipt = await ApiAsync("b2_list_file_names", new
-            { bucketId, prefix = key, startFileName = key, maxFileCount = 1 }, token).ConfigureAwait(false);
-        var files = receipt.RootElement.GetProperty("files");
-        if (files.GetArrayLength() != 1 || RequiredString(files[0], "fileId") != copy.FileId ||
-            RequiredString(files[0], "fileName") != key || RequiredString(files[0], "action") != "upload" ||
-            !files[0].TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
-            OptionalString(info, "cloudinlet_trash_path") != encoded ||
-            OptionalString(info, "cloudbay_source_id") != expected.FileId)
-            throw new IOException("Backblaze could not confirm the Trash copy. The original was kept.");
+        bool hide;
+        using (await progress.BeginRequestAsync(token).ConfigureAwait(false))
+        {
+            // Confirm the visible receipt, including its recovery path, before
+            // removing anything. CopyToCore also verifies the immutable source,
+            // resumes B2 copy_part uploads and reconciles lost acknowledgments.
+            using var receipt = await ApiAsync("b2_list_file_names", new
+                { bucketId, prefix = key, startFileName = key, maxFileCount = 1 }, token).ConfigureAwait(false);
+            var files = receipt.RootElement.GetProperty("files");
+            if (files.GetArrayLength() != 1 || RequiredString(files[0], "fileId") != copy.FileId ||
+                RequiredString(files[0], "fileName") != key || RequiredString(files[0], "action") != "upload" ||
+                !files[0].TryGetProperty("fileInfo", out var info) || info.ValueKind != JsonValueKind.Object ||
+                OptionalString(info, "cloudinlet_trash_path") != encoded ||
+                OptionalString(info, "cloudbay_source_id") != expected.FileId)
+                throw new IOException("Backblaze could not confirm the Trash copy. The original was kept.");
 
-        using var versions = await ApiAsync("b2_list_file_versions", new
-            { bucketId, prefix = expected.Key, startFileName = expected.Key, maxFileCount = 2 }, token).ConfigureAwait(false);
-        var page = versions.RootElement;
-        var chain = page.GetProperty("files");
-        if (chain.GetArrayLength() == 0 || RequiredString(chain[0], "fileName") != expected.Key ||
-            RequiredString(chain[0], "fileId") != expected.FileId || RequiredString(chain[0], "action") != "upload")
-            throw new IOException("A newer version arrived during the move. The Trash copy was kept.");
+            using var versions = await ApiAsync("b2_list_file_versions", new
+                { bucketId, prefix = expected.Key, startFileName = expected.Key, maxFileCount = 2 }, token).ConfigureAwait(false);
+            var page = versions.RootElement;
+            var chain = page.GetProperty("files");
+            if (chain.GetArrayLength() == 0 || RequiredString(chain[0], "fileName") != expected.Key ||
+                RequiredString(chain[0], "fileId") != expected.FileId || RequiredString(chain[0], "action") != "upload")
+                throw new IOException("A newer version arrived during the move. The Trash copy was kept.");
+            hide = !Current.Account.Capabilities.Contains("deleteFiles") ||
+                !page.TryGetProperty("nextFileName", out var next) || next.GetString() == expected.Key ||
+                chain.GetArrayLength() > 1 && RequiredString(chain[1], "fileName") == expected.Key;
+        }
         progress?.Report(new(CloudDeletionStage.RemovingOriginal, current.Size, current.Size));
-        await progress.CheckpointAsync(token).ConfigureAwait(false);
+        using var removal = await progress.BeginRequestAsync(token).ConfigureAwait(false);
+        // A long pause can outlive the receipt we just reviewed. Recheck it
+        // before retiring the source when the host supports controls.
+        if (progress is ICloudRequestGate &&
+            (await FindTransferCurrentAsync(bucketId, key, token).ConfigureAwait(false))?.FileId != copy.FileId)
+            throw new IOException("The Trash copy changed. The original was kept.");
         // Deleting a B2 head can expose an older upload. Preserve the entire
         // prior history under a hide marker in that case, or for a write-only
         // backup grant that cannot remove individual versions.
-        if (!Current.Account.Capabilities.Contains("deleteFiles") ||
-            !page.TryGetProperty("nextFileName", out var next) || next.GetString() == expected.Key ||
-            chain.GetArrayLength() > 1 && RequiredString(chain[1], "fileName") == expected.Key)
+        if (hide)
             await HideCurrentAsync(bucketId, expected, token, verifyPrevious: true).ConfigureAwait(false);
         else
             await DeleteExactVersionAsync(current, token).ConfigureAwait(false);

@@ -69,7 +69,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _watcher.Changed += (_, e) => LocalMetadataChanged(e.FullPath);
         _watcher.Created += (_, e) => RecordPath(e.FullPath);
         _watcher.Deleted += (_, e) => LocalPathRemoved(e.FullPath);
-        _watcher.Renamed += (_, e) => { LocalPathRemoved(e.OldFullPath); RecordPath(e.FullPath); };
+        _watcher.Renamed += (_, e) =>
+        {
+            // Publish the two names as a single change. A consumer must never see a
+            // deletion without the matching destination halfway through this event.
+            lock (_changesGate) { LocalPathRemoved(e.OldFullPath); RecordPath(e.FullPath); }
+        };
         _watcher.Error += (_, _) => { _journalInitialized = false; InvalidateInventory(); }; _watcher.EnableRaisingEvents = true;
         if(_changeFeed is not null) _feedTask=Task.Run(WatchCloudAsync);
         _background = Task.Run(BackgroundAsync);
@@ -706,23 +711,52 @@ public sealed partial class SyncEngine : IAsyncDisposable
             // A placeholder carries its source version through File.Move, including moves made
             // while CloudInlet was closed. Resolve both ends before either can be planned as
             // a delete or an upload. An unrelated file with matching bytes is not a rename.
-            foreach (var (target, disk) in local)
+            foreach (var (target, disk) in local.Where(p => p.Value.IsPlaceholder && !baseline.ContainsKey(p.Key)).ToArray())
             {
-                if (!disk.IsPlaceholder || baseline.ContainsKey(target) ||
-                    PathRules.IsExcluded(target, settings) || localSnapshot.IsUnavailable(target)) continue;
+                if (PathRules.IsExcluded(target, settings) || localSnapshot.IsUnavailable(target)) continue;
                 var path = PathRules.FullPath(settings.RootPath, target);
                 string? source = null;
                 try
                 {
                     var identity = native.ReadMoveIdentity(path);
-                    if (identity is null || !identity.Key.StartsWith(settings.Prefix, StringComparison.Ordinal)) continue;
-                    source = PathRules.FromKey(identity.Key, settings.Prefix);
-                    if (source.Equals(target, StringComparison.OrdinalIgnoreCase) || local.ContainsKey(source) ||
-                        !baseline.TryGetValue(source, out var old) || old.Remote.FileId != identity.FileId ||
+                    if (identity is null) continue;
+                    if (identity.IsTrashPlaceholder)
+                    {
+                        if (!Relevant(target)) continue;
+                        handledMoves.Add(target);
+                        if (deferred.Contains("F:" + target)) { HoldFolder(target); continue; }
+                        ThrowIfStopped(target);
+                        if (disk.Size != identity.Size || disk.WriteUtc != identity.ModifiedUtc)
+                            throw new IOException("The file from Trash changed. The original was kept.");
+                        remote[target] = await MovePlaceholderAsync(mover, native, settings,
+                            new(target, identity, disk.Size, disk.WriteUtc), target, ct);
+                        RefreshFileMetadata(localSnapshot, settings, target);
+                        continue;
+                    }
+                    if (!identity.Key.StartsWith(settings.Prefix, StringComparison.Ordinal)) continue;
+                    var originalPath = PathRules.FromKey(identity.Key, settings.Prefix);
+                    if (originalPath.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+                        !baseline.TryGetValue(originalPath, out var old) || old.Remote.FileId != identity.FileId ||
                         old.Remote.Key != identity.Key || old.NativeMarkPending ||
-                        PathRules.IsExcluded(source, settings) || localSnapshot.IsUnavailable(source) ||
-                        registrationRecovery.Contains("F:" + source) || !IsAbsent(PathRules.FullPath(settings.RootPath, source)) ||
-                        !(Relevant(source) || Relevant(target))) continue;
+                        PathRules.IsExcluded(originalPath, settings) || localSnapshot.IsUnavailable(originalPath) ||
+                        registrationRecovery.Contains("F:" + originalPath) ||
+                        !(Relevant(originalPath) || Relevant(target))) continue;
+                    // A journal batch can contain only the new name. Recheck the
+                    // source on disk instead of trusting a stale inventory entry.
+                    bool copy = !IsAbsent(PathRules.FullPath(settings.RootPath, originalPath));
+                    if (copy)
+                    {
+                        handledMoves.Add(target);
+                        ThrowIfStopped(target);
+                        if (disk.Size != old.LocalSize || disk.WriteUtc != old.LocalWriteUtc ||
+                            native.ReadMoveIdentity(PathRules.FullPath(settings.RootPath, originalPath))?.FileId != identity.FileId)
+                            throw new IOException("The original changed during the copy.");
+                        remote[target] = await MovePlaceholderAsync(mover, native, settings, old, target, ct, copy: true);
+                        RefreshFileMetadata(localSnapshot, settings, target);
+                        continue;
+                    }
+                    source = originalPath;
+                    if (local.Remove(source)) _inventoryWrites.Add(source);
                     handledMoves.Add(source);
                     handledMoves.Add(target);
                     if (deferred.Contains("F:" + source) || deferred.Contains("F:" + target)) { HoldFolder(target); continue; }
@@ -733,6 +767,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     var moved = await MovePlaceholderAsync(mover, native, settings, old, target, ct);
                     remote.Remove(source);
                     remote[target] = moved;
+                    RefreshFileMetadata(localSnapshot, settings, target);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception error)
@@ -839,6 +874,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
             {
                 PendingPath(relative);
                 errors++;
+                if (NativeDownloadCancelled(error) && !ct.IsCancellationRequested)
+                {
+                    _transfers.Discard(relative, ActivityKind.Upload);
+                    Record(ActivityKind.Error, relative, Stopped(relative).Message);
+                    continue;
+                }
                 _transfers.Phase(relative, ActivityKind.Upload, TransferPhase.Retrying);
                 if (SharingViolation(error)) { errors--; busyFiles++; RecordWaiting(relative); } else Record(ActivityKind.Error, relative, error.Message);
             }
@@ -859,6 +900,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         {
             lock (_progressGate)
             {
+                if (error is not null && !ct.IsCancellationRequested && NativeDownloadCancelled(error))
+                    error = Stopped(relative);
                 if (error is not null) PendingPath(relative);
                 if (error is not null && kind == ActivityKind.Upload && (error is FileNotFoundException or DirectoryNotFoundException ||
                     WasRemovedDuringPass(relative)) && IsAbsent(PathRules.FullPath(settings.RootPath, relative)))
@@ -868,6 +911,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     Wake();
                 }
                 else if (error is null) _transfers.Complete(relative, kind);
+                else if (_stopped.ContainsKey(relative))
+                {
+                    Interlocked.Increment(ref errors);
+                    _transfers.Discard(relative, kind);
+                }
                 else if (SharingViolation(error)) { Interlocked.Increment(ref busyFiles); _transfers.Phase(relative, kind, TransferPhase.Retrying); RecordWaiting(relative); error = null; }
                 else { Interlocked.Increment(ref errors); _transfers.Phase(relative, kind, TransferPhase.Retrying); }
                 var left = Interlocked.Decrement(ref remaining);
@@ -957,7 +1005,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             waitingForReview ? $"Review required: {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")}." :
             pending.Any(_stopped.ContainsKey) ? "Sync stopped for selected items. Choose Retry in Activity to continue." :
             busyFiles > 0 && errors == 0 ? $"Waiting for {busyFiles:N0} open file(s). Changes will retry automatically." : errors == 0 ? "Your files are up to date" : scanIssues.Count > 0
-                ? $"{errors} items need attention. Readable folders were checked; unavailable paths were left unchanged. Check Activity for the affected paths."
+                ? $"{errors} {(errors == 1 ? "item needs" : "items need")} attention. Check unavailable paths in Activity."
                 : $"{errors} {(errors == 1 ? "item needs" : "items need")} attention. Failed changes will retry.",
             waitingForReview ? review.Count : busyFiles, fileCount, cloudBytes, localBytes, LastSync: DateTimeOffset.UtcNow);
     }
@@ -1085,7 +1133,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
             SetStatus(_snapshot with {State = ClientState.Syncing, Pending = uploads.Count, Message = "Syncing changed files"});
             Exception? failure = null;
             await UploadPipelineAsync(uploads, settings, TransferLimits.For(settings).Uploads, (path,kind,error) => {
-                if (error is null) _transfers.Complete(path,kind); else Interlocked.CompareExchange(ref failure,error,null);
+                if (error is null) _transfers.Complete(path,kind);
+                else
+                {
+                    if (!ct.IsCancellationRequested && NativeDownloadCancelled(error)) error = Stopped(path);
+                    Interlocked.CompareExchange(ref failure,error,null);
+                }
             },ct);
             if (failure is not null) return false;
         }
@@ -1580,9 +1633,17 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private async Task<PreparedLocal?> PrepareLocalAsync(string relative, AppSettings settings, CancellationToken ct)
     {
         var path = PathRules.FullPath(settings.RootPath, relative);
+        ThrowIfStopped(relative);
         if (!File.Exists(path)) { _transfers.Discard(relative, ActivityKind.Upload); return null; }
         if (_placeholders.IsPlaceholder(path) && !_placeholders.IsHydrated(path))
+        {
+            // A changed destination is not proof of a content edit. An interrupted
+            // or unsupported cloud rename must never turn into a full-file recall.
+            if (_placeholders is IMovePlaceholderService native && native.ReadMoveIdentity(path) is { } origin &&
+                (origin.IsTrashPlaceholder || !origin.Key.Equals(settings.Prefix + relative, StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("CloudInlet could not verify this move. Check both folders and the connector version. The file stayed online.");
             await _placeholders.HydrateAsync(path, ct);
+        }
         FileStream source;
         DateTime modifiedUtc;
         try

@@ -19,7 +19,9 @@ public static class ProgressPresentation
                     $"{count:N0} of {deletion.TotalVersions:N0} cloud versions deleted");
             }
             if ((deletion.Stage is CloudDeletionStage.CopyingToTrash or CloudDeletionStage.CopyingInStorage) && deletion.TotalBytes is > 0)
-                return deletion.BytesCopied > 0 ? ForBytes(deletion.BytesCopied, deletion.TotalBytes.Value)
+                return deletion.BytesCopied >= deletion.TotalBytes.Value
+                    ? new(0, true, $"{FormatSize(deletion.TotalBytes.Value)} copied · Awaiting confirmation")
+                    : deletion.BytesCopied > 0 ? ForBytes(deletion.BytesCopied, deletion.TotalBytes.Value)
                     : new(0, true, $"{FormatSize(deletion.TotalBytes.Value)} · Copying in cloud storage");
             return new(0, true, deletion.Stage switch
             {
@@ -54,6 +56,9 @@ public static class ProgressPresentation
         if (transfer.Deletion is { } deletion)
         {
             var display = ForSnapshot(new(ClientState.Syncing, "") { Deletion = deletion });
+            if (display.IsIndeterminate && deletion.TotalBytes is > 0 && deletion.BytesCopied >= deletion.TotalBytes.Value &&
+                deletion.Stage is CloudDeletionStage.CopyingToTrash or CloudDeletionStage.CopyingInStorage)
+                return display with { Label = $"{FormatSize(deletion.TotalBytes.Value)} copied" };
             if (display.IsIndeterminate)
                 return display with { Label = (deletion.Stage is CloudDeletionStage.CopyingToTrash or CloudDeletionStage.CopyingInStorage) && deletion.TotalBytes is > 0
                     ? FormatSize(deletion.TotalBytes.Value) : "" };

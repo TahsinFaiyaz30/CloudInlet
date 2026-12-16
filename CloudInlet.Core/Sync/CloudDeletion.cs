@@ -39,8 +39,13 @@ public static class CloudDeletion
     }
 
     private sealed class DeletionReporter(CloudOperationControl? control, Action<CloudDeletionProgress> report)
-        : IProgress<CloudDeletionProgress>, ICloudOperationCheckpoint
+        : IProgress<CloudDeletionProgress>, ICloudRequestGate
     {
+        public ValueTask<IDisposable?> EnterRequestAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return control?.EnterRequestAsync(token) ?? default;
+        }
         public ValueTask WaitAsync(CancellationToken token) => control?.WaitAsync(token) ?? ValueTask.CompletedTask;
         private readonly object _gate = new();
         private bool _closed;

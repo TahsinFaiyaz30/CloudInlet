@@ -14,6 +14,7 @@ internal sealed class HydrationStream(OperationInfo operation, long offset, long
     private bool _complete;
     private bool _disposed;
     private readonly TaskCompletionSource _validationCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal string? RelativePath { get; init; }
     internal Task ValidationCompletion => _validationCompletion.Task;
     public override bool CanRead => false;
     public override bool CanSeek => false;

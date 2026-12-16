@@ -21,6 +21,13 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
     public void SetTrashDeleteHandler(Func<string, CloudObject, CancellationToken, Task>? handler) =>
         Volatile.Write(ref _deleteTrash, handler);
 
+    private static string CallbackPath(in CallbackInfo info)
+    {
+        var name = Marshal.PtrToStringUni(info.NormalizedPath) ?? "";
+        var path = Path.IsPathFullyQualified(name) ? name : (Marshal.PtrToStringUni(info.VolumeDosName) ?? "") + name;
+        return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+    }
+
     // CF_CALLBACK_TYPE_NOTIFY_DELETE. Windows retains the actual placeholder until
     // ACK_DELETE. Do not infer a permanent operation from a watcher or a lost file.
     private void OnDeleteRequest(in CallbackInfo info, in CallbackParameters parameters)
@@ -33,10 +40,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
             if ((parameters.Flags & 3) != 0 || info.FileIdentityLength is 0 or > 4096 ||
                 info.FileIdentity == IntPtr.Zero || _root is not { } root)
             { Ack(0); return; }
-            var name = Marshal.PtrToStringUni(info.NormalizedPath) ?? "";
-            var path = Path.IsPathFullyQualified(name) ? name : (Marshal.PtrToStringUni(info.VolumeDosName) ?? "") + name;
-            // CFAPI returns the DOS volume as an extended path (e.g. \\?\C:).
-            if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
+            var path = CallbackPath(info);
             var trash = Path.Combine(root, TrashFolder) + Path.DirectorySeparatorChar;
             if (!path.StartsWith(trash, StringComparison.OrdinalIgnoreCase) || _retiring.ContainsKey(path))
             { Ack(0); return; }
@@ -141,9 +145,9 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
     }
 
     private Projection? TrashIdentity(string path) => ReadProjection(path, true);
-    public CloudObject? ReadMoveIdentity(string path) => ReadProjection(path, false)?.File;
+    public CloudObject? ReadMoveIdentity(string path) => ReadProjection(path, null)?.File;
 
-    private Projection? ReadProjection(string path, bool trash)
+    private Projection? ReadProjection(string path, bool? trash)
     {
         ValidateFilePath(path);
         if (!IsPlaceholder(path)) return null;
@@ -152,7 +156,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
         return ReadProjection(handle, trash);
     }
 
-    private static Projection? ReadProjection(Microsoft.Win32.SafeHandles.SafeFileHandle handle, bool trash)
+    private static Projection? ReadProjection(Microsoft.Win32.SafeHandles.SafeFileHandle handle, bool? trash)
     {
         var buffer = Marshal.AllocHGlobal(4160);
         try
@@ -163,8 +167,10 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
             var bytes = new byte[info.FileIdentityLength];
             Marshal.Copy(IntPtr.Add(buffer, 60), bytes, 0, bytes.Length);
             var identity = JsonSerializer.Deserialize<CloudObject>(bytes);
-            return identity is not null && identity.IsTrashPlaceholder == trash &&
-                (trash || info.ModifiedDataSize == 0) ? new(info.FileId, identity) : null;
+            // A same-root rename retains the original identity, including a cut out
+            // of the projected Trash. Never treat edited bytes as a provider move.
+            return identity is not null && (trash is null || identity.IsTrashPlaceholder == trash) &&
+                (trash == true || info.ModifiedDataSize == 0) ? new(info.FileId, identity) : null;
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }

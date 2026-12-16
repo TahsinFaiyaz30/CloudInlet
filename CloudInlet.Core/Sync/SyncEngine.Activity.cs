@@ -81,7 +81,7 @@ public sealed partial class SyncEngine
             id = action.Id;
             if (message == StoppedMessage) kind = ActivityKind.Cancelled;
         }
-        else if (kind is ActivityKind.Move or ActivityKind.Delete or ActivityKind.Download or ActivityKind.Upload ||
+        else if (kind is ActivityKind.Move or ActivityKind.Copy or ActivityKind.Restore or ActivityKind.Delete or ActivityKind.Download or ActivityKind.Upload ||
                  kind == ActivityKind.Information && path.Length > 0)
             _retryActions.TryRemove(path, out _);
         _activity(new(DateTimeOffset.UtcNow, kind, path, message, bytes) { SyncActionId = id });

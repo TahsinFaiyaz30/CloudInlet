@@ -86,10 +86,11 @@ internal sealed partial class WebWorkspace
             if (del is null && item.Kind is ActivityKind.Move or ActivityKind.Copy)
                 phase = item.Phase == TransferPhase.Verifying ? "verifying" : "copying";
             if (item.Control?.IsStopping == true) phase = "cancelling";
+            else if (item.Control?.IsPausing == true) phase = "pausing";
             else if (item.Control?.IsPaused == true) phase = "paused";
             Queue(item.RelativePath, item.Control?.IsStopping == true ? "cancelling" : phase == "paused" ? "paused" : "running",
                 del?.Stage == CloudDeletionStage.DeletingVersions ? "purge" : item.Kind.ToString().ToLowerInvariant(),
-                new(phase, item.OperationLabel,
+                new(phase, phase == "pausing" ? "Pausing…" : item.OperationLabel,
                     copying && del!.BytesCopied > 0 ? del.BytesCopied : transfer ? item.Bytes : null,
                     copying ? del!.TotalBytes : transfer ? item.TotalBytes : null,
                     del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control);

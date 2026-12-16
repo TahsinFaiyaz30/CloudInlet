@@ -45,7 +45,7 @@ internal sealed partial class ConnectorDrive
                 throw new IOException("The cloud copy did not match. The original was kept.");
             if (!work.Move) return;
             operation.Verify();
-            await operation.Control.WaitAsync(ct).ConfigureAwait(false);
+            using var commit = await operation.Control.EnterRequestAsync(ct).ConfigureAwait(false);
             await storage.FinishMoveAsync(objects.Container, original, copied, work.Id, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (Shutdown.IsCancellationRequested && !operation.Control.CancelledByUser)

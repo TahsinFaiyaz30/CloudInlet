@@ -4,15 +4,24 @@ public sealed partial class B2CloudStore
 {
     private void ValidateMove(string bucket, CloudObject source, string destination, string operationId)
     {
-        if (source.IsTrashPlaceholder || source.Key == destination || source.Action != "upload" ||
+        if (source.Key == destination || source.Action != "upload" ||
             string.IsNullOrEmpty(source.FileId) || operationId.Length != 64 || !operationId.All(Uri.IsHexDigit))
             throw new InvalidDataException("A move requires an immutable file and a distinct destination.");
-        if (_syncTrash is { } scope && (scope.Bucket != bucket ||
-            !source.Key.StartsWith(scope.Prefix, StringComparison.Ordinal) ||
-            !destination.StartsWith(scope.Prefix, StringComparison.Ordinal) ||
-            source.Key.StartsWith(scope.Trash, StringComparison.Ordinal) ||
-            destination.StartsWith(scope.Trash, StringComparison.Ordinal)))
-            throw new IOException("The move is outside the connected folder.");
+        if (source.IsTrashPlaceholder && _syncTrash is null)
+            throw new IOException("Restore the file through its connected backup.");
+        if (_syncTrash is { } scope)
+        {
+            var trash = source.Key.StartsWith(scope.Trash, StringComparison.Ordinal);
+            if (scope.Bucket != bucket || trash != source.IsTrashPlaceholder ||
+                (!trash && !source.Key.StartsWith(scope.Prefix, StringComparison.Ordinal)) ||
+                !destination.StartsWith(scope.Prefix, StringComparison.Ordinal) ||
+                destination.StartsWith(scope.Trash, StringComparison.Ordinal))
+                throw new IOException("The move is outside the connected folder.");
+            var relative = destination[scope.Prefix.Length..];
+            Sync.ConnectorPaths.ValidateRelative(relative);
+            if (Sync.ConnectorPaths.IsExcluded(relative, Array.Empty<string>()))
+                throw new IOException("Choose a destination outside the provider's private storage.");
+        }
         ValidateKey(destination);
         ValidateAccess(bucket, source.Key, "writeFiles");
         ValidateAccess(bucket, destination, "writeFiles");
@@ -28,8 +37,10 @@ public sealed partial class B2CloudStore
             await CheckMovedCopyAsync(bucket, source, prior, operationId, token).ConfigureAwait(false);
             return prior;
         }
-        if ((await FindTransferCurrentAsync(bucket, source.Key, token).ConfigureAwait(false))?.FileId != source.FileId)
-            throw new IOException("The original changed before the move.");
+        var original = source.IsTrashPlaceholder
+            ? await ReviewTrashItemAsync(bucket, _syncTrash!.Value.Prefix, source, token).ConfigureAwait(false)
+            : await FindTransferCurrentAsync(bucket, source.Key, token).ConfigureAwait(false);
+        if (original?.FileId != source.FileId) throw new IOException("The original changed before the move.");
         progress?.Report(new(CloudDeletionStage.CopyingInStorage, TotalBytes: source.Size));
         await progress.CheckpointAsync(token).ConfigureAwait(false);
         await _uploads.EnterAsync(token).ConfigureAwait(false);
@@ -69,6 +80,9 @@ public sealed partial class B2CloudStore
     {
         ValidateMove(bucket, source, destination.Key, operationId);
         await CheckMovedCopyAsync(bucket, source, destination, operationId, token).ConfigureAwait(false);
-        await HideCurrentAsync(bucket, source, token, verifyPrevious: true).ConfigureAwait(false);
+        if (source.IsTrashPlaceholder)
+            await PurgeTrashItemAsync(bucket, _syncTrash!.Value.Prefix, source, token).ConfigureAwait(false);
+        else
+            await HideCurrentAsync(bucket, source, token, verifyPrevious: true).ConfigureAwait(false);
     }
 }

@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "sdk": {
-    "min": "1.7.0",
+    "min": "1.8.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Move cloud-only files within the same synced folder or mounted drive without downloading and uploading their contents. Pause, resume or cancel active transfers and Trash moves in Activity. The connector verifies the new version before hiding the original. Requires CloudInlet 1.5.3.",
+  "releaseNotes": "Restore unchanged files from CloudInlet Trash without downloading them. CloudInlet verifies the destination before removing that version from Trash. Pause waits for active storage requests to finish. Requires Connector SDK 1.8.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

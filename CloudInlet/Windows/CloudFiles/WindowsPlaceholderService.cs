@@ -339,19 +339,33 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
         var bytes = Serialize(verified);
         // An oplock open can recall the entire file. Open its reparse point with
         // FILE_READ_ATTRIBUTES | WRITE_DAC and deny concurrent writes and renames.
-        using var handle = CreateFileW(path, 0x40080, 1, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        using var handle = CreateFileW(path, source.IsTrashPlaceholder ? 0x40180u : 0x40080u, 1, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-        var file = ReadProjection(handle, false)?.File;
-        if (file?.FileId != source.FileId || file.Key != source.Key || verified.Size != source.Size)
+        var file = ReadProjection(handle, null)?.File;
+        if (file?.FileId != source.FileId || file.Key != source.Key || file.IsTrashPlaceholder != source.IsTrashPlaceholder || verified.Size != source.Size)
             throw new IOException("The moved placeholder changed. Review the destination.");
         if (!GetFileInformationByHandle(handle.DangerousGetHandle(), out var local))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         if (local.Size != source.Size || Math.Abs(local.Modified - source.ModifiedUtc.UtcDateTime.ToFileTimeUtc()) >= TimeSpan.TicksPerMillisecond)
             throw new IOException("The local file changed during the move.");
         token.ThrowIfCancellationRequested();
+        if (source.IsTrashPlaceholder)
+        {
+            // Remove only the flags added by the Trash projection. Address the
+            // already validated object by handle, never by reopening its data.
+            var attributes = new BasicInfo { FileAttributes = (uint)FileAttributes.Archive |
+                (local.Attributes & (uint)(FileAttributes.Hidden | FileAttributes.System)) };
+            if (!SetMovedAttributes(handle, 0, in attributes, (uint)Marshal.SizeOf<BasicInfo>()))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
         Check(CfUpdateIdentity(handle, IntPtr.Zero, bytes, (uint)bytes.Length, IntPtr.Zero, 0, UpdateMarkInSync, IntPtr.Zero, IntPtr.Zero));
         return Task.CompletedTask;
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetMovedAttributes(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        int infoClass, in BasicInfo info, uint length);
 
     public async Task MarkInSyncAsync(string fullPath, CloudObject file, CancellationToken cancellationToken = default)
     {
@@ -823,6 +837,10 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
             var bytes = new byte[callbackInfo.FileIdentityLength];
             Marshal.Copy(callbackInfo.FileIdentity, bytes, 0, bytes.Length);
             var file = JsonSerializer.Deserialize<CloudObject>(bytes) ?? throw new IOException("Cloud object identity is missing.");
+            // Show the actual Explorer path, never a private Trash receipt key.
+            var callbackPath = CallbackPath(callbackInfo);
+            var relative = _root is { } root && callbackPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                ? callbackPath[(root.Length + 1)..].Replace('\\', '/') : null;
             if (file.IsTrashPlaceholder) file = file with { IsTrashPlaceholder = false };
             var generation = _checksumGenerations.GetOrAdd(nativeFileId, 0);
             var locallyModified = validateOnly && HasModifiedNativeRanges(operation, nativeFileId, fileSize);
@@ -863,7 +881,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
                     }
                     else
                     {
-                        destination = new HydrationStream(operation, offset, length, work.Cancellation.Token);
+                        destination = new HydrationStream(operation, offset, length, work.Cancellation.Token) { RelativePath = relative };
                         await hydrate(file, offset, length, destination, work.Cancellation.Token).ConfigureAwait(false);
                         destination.Complete();
                         work.DataReady.TrySetResult(true);
@@ -1181,7 +1199,16 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
             return; // Existing cached, unpinned files remain cached across restarts.
         }
         if (information.PinState == 1 && (startup || previous != 1) && !IsHydrated(item))
-            await HydrateOneAsync(item, requirePinned: true, ct).ConfigureAwait(false);
+        {
+            try { await HydrateOneAsync(item, requirePinned: true, ct).ConfigureAwait(false); }
+            catch (Exception error) when (error.HResult == unchecked((int)0x8007018E))
+            {
+                // Queued attribute notifications must not restart an explicitly cancelled pin.
+                // A new pin intent or an explicit open can still request the file.
+                _knownPinStates[information.FileId] = information.PinState;
+                return;
+            }
+        }
         else if (information.PinState == 2 && (recursiveUnpin || previous != 2 || _pendingDehydration.ContainsKey(information.FileId)) && information.OnDiskDataSize != 0)
         {
             // The exclusive oplock plus a second dirty check protects edits racing a

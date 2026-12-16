@@ -298,6 +298,93 @@ public sealed class NativeSyncIntegrationTests
         Assert.AreEqual(0, h.Cloud.FileUploads);
     }
 
+    [TestMethod]
+    [Timeout(60000)]
+    public async Task NativeCancelledRecallDoesNotRetryUntilReleased()
+    {
+        await using var h = await Harness.CreateAsync();
+        var item = h.Cloud.Seed("changed.raw", "cloud content");
+        await h.Engine.SyncNowAsync();
+        // A local timestamp edit requires the original bytes. Fail the provider
+        // callback as Cancel would and exercise the actual Windows HRESULT.
+        File.SetLastWriteTimeUtc(h.Path("changed.raw"), item.ModifiedUtc.AddMinutes(1).UtcDateTime);
+        h.Cloud.CancelDownload = true;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Cloud.DownloadCount, h.Snapshot.Message);
+        Assert.IsTrue(h.History.Any(e => e.Kind == ActivityKind.Cancelled && e.SyncActionId.HasValue),
+            string.Join(" / ", h.History.Select(e => e.Message)));
+        Assert.AreEqual(0, h.Snapshot.QueuedTransfers);
+        await h.Engine.RefreshPathsAsync(["changed.raw"]);
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(1, h.Cloud.DownloadCount);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+        Assert.AreEqual(0, h.Snapshot.QueuedTransfers);
+        h.Cloud.CancelDownload = false;
+        Assert.IsTrue(h.Engine.Retry(h.Engine.PendingRetryIds.Single()));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(2, h.Cloud.DownloadCount);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+    }
+
+    private static async Task ShellMoveAsync(string source, string destination)
+    {
+        // Ask the Windows shell in another process to move a file. A direct
+        // File.Move from inside the sync provider misses Explorer's code path.
+        var start = new System.Diagnostics.ProcessStartInfo("pwsh.exe")
+        {
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-STA", "-Command",
+                "$ErrorActionPreference='Stop'; $shell=New-Object -ComObject Shell.Application; " +
+                "$folder=$shell.NameSpace($env:CLOUDINLET_TO); $folder.MoveHere($env:CLOUDINLET_FROM, 0x614); " +
+                "for($n=0; $n -lt 100 -and [IO.File]::Exists($env:CLOUDINLET_FROM); $n++) { Start-Sleep -Milliseconds 50 }" }
+        };
+        start.Environment["CLOUDINLET_FROM"] = System.IO.Path.GetFullPath(source);
+        start.Environment["CLOUDINLET_TO"] = System.IO.Path.GetFullPath(destination);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync();
+        Assert.AreEqual(0, process.ExitCode);
+        Assert.IsFalse(File.Exists(source), "Shell did not move the file.");
+        Assert.IsTrue(File.Exists(System.IO.Path.Combine(destination, System.IO.Path.GetFileName(source))));
+    }
+
+    [DataTestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    [Timeout(60000)]
+    public async Task NativeShellCutDoesNotDownloadInAnyFolder(bool trash, bool incremental)
+    {
+        await using var h = await Harness.CreateAsync();
+        var origin = trash ? ".cloudinlet/source" : "source";
+        var original = h.Cloud.Seed(trash ? ".cloudinlet/trash/v1/" + new string('a', 64) : "source/movie.raw", "cloud content");
+        async IAsyncEnumerable<(string, CloudObject)> Items()
+        {
+            await Task.Yield();
+            yield return ("source/movie.raw", original);
+        }
+        Directory.CreateDirectory(h.Path("other"));
+        await h.Engine.SyncNowAsync();
+        if (trash) await h.Placeholders.RefreshTrashAsync(Items(), default);
+        var old = origin + "/movie.raw";
+        var target = "other/movie.raw";
+        Assert.IsFalse(h.Placeholders.IsHydrated(h.Path(old)));
+        await ShellMoveAsync(h.Path(old), h.Path("other"));
+        Assert.AreEqual(0, h.Cloud.DownloadCount, "The shell itself requested bytes.");
+        if (incremental) await h.Engine.RefreshPathsAsync([target]);
+        else await h.Engine.SyncNowAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(0, h.Cloud.DownloadCount, "Sync requested bytes. " + h.Snapshot.Message);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+        Assert.AreEqual(1, h.Cloud.Moves, h.Snapshot.Message);
+        Assert.IsFalse(h.Placeholders.IsHydrated(h.Path(target)));
+        Assert.AreEqual("cloud content", h.Cloud.Text(target));
+        Assert.IsFalse(File.GetAttributes(h.Path(target)).HasFlag(FileAttributes.ReadOnly));
+        Assert.AreEqual("CloudInlet/" + target, h.Placeholders.ReadMoveIdentity(h.Path(target))!.Key);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "CloudInlet-NativeEngine-" + Guid.NewGuid().ToString("N"));
@@ -340,6 +427,9 @@ public sealed class NativeSyncIntegrationTests
             await Placeholders.DisposeAsync();
             if (!Unregistered && Placeholders.RegistrationId is { } registration) StorageProviderSyncRootManager.Unregister(registration);
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            // A failed restore can leave the read-only projection outside Trash.
+            var moved = Path("other/movie.raw");
+            if (File.Exists(moved)) File.SetAttributes(moved, File.GetAttributes(moved) & ~FileAttributes.ReadOnly);
             var trash = Path(".cloudinlet");
             if (Directory.Exists(trash)) File.SetAttributes(trash, File.GetAttributes(trash) & ~FileAttributes.ReadOnly);
             Directory.Delete(_directory, true);
@@ -364,7 +454,7 @@ public sealed class NativeSyncIntegrationTests
                     return Task.FromResult(existing);
                 }
                 Copies++;
-                var copied = source with { FileId = operationId, Key = destination };
+                var copied = source with { FileId = operationId, Key = destination, IsTrashPlaceholder = false };
                 _latest.Add(destination, copied);
                 _versions.Add(copied.FileId, _versions[source.FileId]);
                 AfterCopy?.Invoke();
@@ -395,7 +485,7 @@ public sealed class NativeSyncIntegrationTests
             lock (_gate) { _latest[file.Key] = file; _versions[file.FileId] = bytes; }
             return file;
         }
-        public bool BlockPurge;
+        public bool BlockPurge, CancelDownload;
         public CloudObject? PurgeRequest;
         public Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
         {
@@ -426,6 +516,7 @@ public sealed class NativeSyncIntegrationTests
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref DownloadCount);
+            if (CancelDownload) throw new OperationCanceledException();
             byte[] bytes; lock (_gate) bytes = _versions[file.FileId];
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length - offset)), cancellationToken);
         }

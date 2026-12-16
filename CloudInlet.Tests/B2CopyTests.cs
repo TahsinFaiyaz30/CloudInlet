@@ -39,6 +39,28 @@ public sealed class B2CopyTests
         Assert.AreEqual(0, fixture.Journals.Length);
     }
 
+    [TestMethod]
+    public async Task CloudPauseWaitsForEveryAcceptedPartAndStopsNewRequests()
+    {
+        using var control = new CloudOperationControl(default);
+        var sink = new ControlledProgress<CloudDeletionProgress>(control, _ => { });
+        using var first = await sink.BeginRequestAsync(default);
+        using var second = await sink.BeginRequestAsync(default);
+        control.SetPaused(true);
+        Assert.IsTrue(control.IsPausing);
+        var next = sink.BeginRequestAsync(default).AsTask();
+        first!.Dispose();
+        Assert.IsTrue(control.IsPausing);
+        Assert.IsFalse(next.IsCompleted);
+        second!.Dispose();
+        Assert.IsFalse(control.IsPausing);
+        Assert.IsTrue(control.IsPaused);
+        Assert.IsFalse(next.IsCompleted);
+        control.SetPaused(false);
+        using var last = await next.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.IsNotNull(last);
+    }
+
     [DataTestMethod]
     [DataRow(false)]
     [DataRow(true)]
