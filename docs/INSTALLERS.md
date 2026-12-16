@@ -63,6 +63,12 @@ scoped schema; the minimum supported version remains build 19041. These exclusio
 still require approval for `unvirtualizedResources`.
 See [Microsoft's virtualization guidance](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization).
 
+The current Windows 11 manifest also excludes
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2` so
+Explorer can read friendly WebDAV drive labels outside the package. CloudInlet
+writes only the label for its own mapped share and clears the matching value
+on eject. Review this additional registry exclusion during Store certification.
+
 Uninstall is distinct from the app's explicit disconnect workflow. Current
 EXE/MSI removal stops the app and removes its installed components; the Store
 manifest declares no custom uninstall cleanup. Neither is evidence that files

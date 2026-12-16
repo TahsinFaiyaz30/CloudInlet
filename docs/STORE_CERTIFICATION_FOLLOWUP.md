@@ -78,6 +78,12 @@ this review; matching its filename/version does not prove byte identity.
 | `$(KnownFolder:LocalAppData)\CloudInlet\Migration\Release` | No | Yes |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders` | Yes | Yes |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders` | Yes | Yes |
+| `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2` | No | Yes |
+
+The current package also lets the Shell save virtual drive names where Explorer
+can read them. CloudInlet renames only a drive letter that still maps to its
+own temporary share. The mapping is removed on eject. Windows may retain the
+per-user display name in its mount cache. CloudInlet never clears the shared cache.
 
 Both packaging scripts retain broad Windows 10 virtualization-disable switches.
 Disclose that fallback; do not describe the package as narrowly scoped on all

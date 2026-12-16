@@ -39,16 +39,21 @@ public sealed class NativeRegistrationTests
         }
     }
 
+    // The Shell filters roots under AppData. A relocated TEMP or an ordinary
+    // directory with the hidden attribute can still be registered successfully.
+    private static string AppDataTemp => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp");
+
     [TestMethod]
     public async Task FailedHiddenFolderRegistrationRollsBackWithoutDeletingExistingLocalData()
     {
-        var root = Path.Combine(Path.GetTempPath(), "CloudInlet-RegistrationFailure-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        var local = Path.Combine(root, "existing.txt");
-        await File.WriteAllTextAsync(local, "Existing local data survives setup failure.");
+        var root = Path.Combine(AppDataTemp, "CloudInlet-RegistrationFailure-" + Guid.NewGuid().ToString("N"));
         await using var service = new WindowsPlaceholderService();
         try
         {
+            Directory.CreateDirectory(root);
+            var local = Path.Combine(root, "existing.txt");
+            await File.WriteAllTextAsync(local, "Existing local data survives setup failure.");
             await Assert.ThrowsExceptionAsync<IOException>(() => service.ConnectAsync(root, "failure-" + Guid.NewGuid().ToString("N"), (_, _, _, _, _) => Task.CompletedTask));
             Assert.IsNull(service.RegistrationId, "A failed new setup must roll back its Shell registration.");
             Assert.AreEqual("Existing local data survives setup failure.", await File.ReadAllTextAsync(local));
@@ -56,7 +61,12 @@ public sealed class NativeRegistrationTests
                 "The failed setup must leave no native sync-root registration.");
             Assert.IsFalse((File.GetAttributes(local) & FileAttributes.ReparsePoint) != 0);
         }
-        finally { DeleteGeneratedRoot(root); }
+        finally
+        {
+            await service.DisconnectAsync();
+            if (service.RegistrationId is { } registration) StorageProviderSyncRootManager.Unregister(registration);
+            DeleteGeneratedRoot(root);
+        }
     }
 
     [TestMethod]
@@ -226,7 +236,7 @@ public sealed class NativeRegistrationTests
         var resolved = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var parent = Path.GetDirectoryName(resolved);
         var userProfile = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
-        var temporary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var temporary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppDataTemp));
         var name = Path.GetFileName(resolved);
         var prefixes = new[] { "CloudInlet-RegistrationFailure-", "CloudInlet-ExistingRegistration-", "CloudInlet-PinHydration-",
             "CloudInlet-UnregisterFailure-", "CloudInlet-RestartUnregister-", "CloudInlet-RegistrationJournal-" };

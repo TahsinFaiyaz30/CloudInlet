@@ -81,7 +81,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             ClientState.NotConnected => "Ready to connect",
             ClientState.Connecting => "Connecting to your cloud",
             ClientState.Syncing when snapshot.Transfers.Count > 0 && snapshot.Transfers.All(row => row.Control?.IsPaused == true)
-                => "Transfers paused",
+                => snapshot.Transfers.Any(row => row.Control?.IsPausing == true) ? "Pausing transfers…" : "Transfers paused",
             ClientState.Syncing when snapshot.Deletion is not null => "Syncing your files",
             ClientState.Syncing => progress.Label.Length == 0 ? "Checking for changes" : "Syncing your files",
             ClientState.UpToDate => "Your files are up to date",
@@ -201,11 +201,16 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var active = new List<TransferItem>();
         var queued = new List<TransferItem>();
+        var explainedRetries = 0;
         foreach (var transfer in snapshot.Transfers)
         {
             // A retry already has a row with its explanation and action.
             if (transfer.Phase == TransferPhase.Retrying && transfer.LocalRoot is { } root &&
-                attempts.Contains(root + "|" + transfer.RelativePath.Replace('\\', '/'))) continue;
+                attempts.Contains(root + "|" + transfer.RelativePath.Replace('\\', '/')))
+            {
+                explainedRetries++;
+                continue;
+            }
             if (!liveIds.Add(transfer.Id)) continue;
             // A root needing attention does not stop another root's live
             // traffic. Global pause suppresses all displayed wire rates.
@@ -225,7 +230,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         ReplaceIfChanged(RecentTransfers, active.Take(3).ToArray());
         var paused = snapshot.State == ClientState.Paused;
         var activeCount = paused ? 0 : Math.Max(snapshot.ActiveTransfers, active.Count);
-        var queueCount = Math.Max(snapshot.QueuedTransfers + (paused ? snapshot.ActiveTransfers : 0), queued.Count);
+        var queueCount = Math.Max(snapshot.QueuedTransfers - explainedRetries + (paused ? snapshot.ActiveTransfers : 0), queued.Count);
         HasTransfers = activeCount > 0;
         HasQueue = queueCount > 0;
         HasTransferSummary = HasTransfers || HasQueue;
@@ -242,7 +247,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
             retryCount > 0 ? $"{retryCount:N0} awaiting retry" : ""
         }.Where(value => value.Length > 0));
         QueueSummary = queueCount > 0 ? $"{queueCount:N0} file{(queueCount == 1 ? "" : "s")} queued" : "";
-        QueueCoverage = queueCount > queued.Count ? $"Showing details for the next {queued.Count:N0} of {queueCount:N0} pending files." : "";
+        QueueCoverage = queued.Count > 0 && queueCount > queued.Count ? $"Showing details for the next {queued.Count:N0} of {queueCount:N0} pending files." : "";
     }
 
     private void RefreshCloudJobs(IReadOnlyList<TransferJobSnapshot> snapshots)
@@ -343,6 +348,12 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
         PropertyChanged?.Invoke(this, new(null));
     }
     public ActivityRowActions Actions { get; } = new();
+    // History and live transfers share the same WinUI template. Missing
+    // bindings otherwise leave the default (visible) buttons on completed rows.
+    public Microsoft.UI.Xaml.Visibility PauseVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
+    public Microsoft.UI.Xaml.Visibility CancelVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string PauseLabel => "";
+    public string PauseGlyph => "";
     public string SpeedText => "";
     public Microsoft.UI.Xaml.Visibility SpeedVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility ProgressVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
@@ -454,6 +465,7 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }
     public string Phase => _transfer.Control?.IsStopping == true ? "Stopping…" :
+        _transfer.Control?.IsPausing == true ? "Pausing…" :
         _transfer.Control?.IsPaused == true ? "Paused" : _transfer.OperationLabel ?? _transfer.Phase switch
     {
         TransferPhase.Queued => _transfer.Kind == ActivityKind.Download ? "Queued for download" : "Queued for upload",

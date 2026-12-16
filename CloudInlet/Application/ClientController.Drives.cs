@@ -27,6 +27,32 @@ public sealed partial class ClientController
     internal string? DriveSettingsError { get; private set; }
     internal DriveSelection[] VirtualDrives => _driveSelections.Values.OrderBy(x => x.Letter).ToArray();
 
+    // An explicit drive name wins. Otherwise follow the account's current name,
+    // even for plans that were saved before the account was renamed.
+    internal string DriveDisplayLabel(TransferLocation location, string? label = null) =>
+        ConnectorDrive.DisplayLabel(location with
+        {
+            DisplayName = AccountLabel(location.Provider, location.AccountId, location.DisplayName)
+        }, label);
+
+    private async Task RefreshAccountDrivesAsync(string provider, string account)
+    {
+        await _driveGate.WaitAsync(_lifetime.Token);
+        try
+        {
+            foreach (var drive in VirtualDrives.Where(d => d.Location.Provider == provider && d.Location.AccountId == account))
+            {
+                _driveSelections[drive.Letter] = drive with
+                {
+                    Account = AccountLabel(provider, account, drive.Location.DisplayName)
+                };
+                if (_mounts.TryGetValue(drive.Letter, out var mount))
+                    await mount.Host.RefreshLabelAsync(DriveDisplayLabel(drive.Location, drive.Label), _lifetime.Token);
+            }
+        }
+        finally { _driveGate.Release(); NotifyChanged(); }
+    }
+
     internal char[] FreeDriveLetters() => "DEFGHIJKLMNOPQRSTUVWXYZ"
         .Where(c => !_driveSelections.ContainsKey(c) && DriveRuntime.IsAvailable(c)).ToArray();
 
@@ -185,7 +211,8 @@ public sealed partial class ClientController
             }
             var live = Web.ActivityFor(location, location.Path);
             var drive = new ConnectorDrive(endpoint, writable ? provider.Capabilities : DriveCapabilities,
-                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location), plan.Label)
+                () => Settings.PermanentlyDeleteCloudHistory, objects, () => connector.OpenEndpoint(location),
+                DriveDisplayLabel(location, plan.Label))
             {
                 WorkDirectory = work,
                 DeletionFinished = live.Events(AddActivity),

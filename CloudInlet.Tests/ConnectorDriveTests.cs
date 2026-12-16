@@ -222,6 +222,51 @@ public sealed class ConnectorDriveTests
         }
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task B2TrashMoveRequiresAConfirmedCopyBeforeRetiringTheExactVersion(bool replaceDestination)
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        server.Seed("original", "bucket", "docs/report.bin", 127, B2TransferEndpointTests.Server.Digest(127));
+        ListFixtureFiles(server);
+        using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
+        await store.ConnectAsync(new("fixture", "fixture"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
+        await store.OpenWindowsSyncAsync(location, default);
+        var original = await store.GetCurrentObjectAsync("bucket", "docs/report.bin", default);
+        await store.DeleteReviewedAsync("bucket", original!, false, null, default);
+        var trash = new List<CloudObject>();
+        await foreach (var item in store.ListTrashAsync("bucket", "docs/")!) trash.Add(item.File);
+        var file = trash.Single() with { IsTrashPlaceholder = true };
+        var operation = new string('7', 64);
+        const string target = "docs/other/report.bin";
+        await Assert.ThrowsExceptionAsync<IOException>(() => store.CopyForMoveAsync("bucket", file, "other/outside.bin", operation, null, default));
+        await Assert.ThrowsExceptionAsync<IOException>(() => store.CopyForMoveAsync("bucket", file with { FileId = "wrong" }, target, operation, null, default));
+        var restored = await store.CopyForMoveAsync("bucket", file, target, operation, null, default);
+        Assert.IsTrue(server.Files.ContainsKey(file.FileId));
+        Assert.AreEqual(2, server.CopyCalls);
+        Assert.IsFalse(restored.IsTrashPlaceholder);
+        Assert.AreEqual(restored.FileId, (await store.CopyForMoveAsync("bucket", file, target, operation, null, default)).FileId);
+        if (replaceDestination)
+        {
+            server.Seed("replacement", "bucket", target, 123, B2TransferEndpointTests.Server.Digest(123));
+            await Assert.ThrowsExceptionAsync<IOException>(() => store.FinishMoveAsync("bucket", file, restored, operation, default));
+            Assert.IsTrue(server.Files.ContainsKey(file.FileId));
+        }
+        else
+        {
+            await store.FinishMoveAsync("bucket", file, restored, operation, default);
+            Assert.IsFalse(server.Files.ContainsKey(file.FileId));
+            Assert.IsTrue(server.Files.ContainsKey(restored.FileId));
+            Assert.AreEqual(restored.FileId, (await store.CopyForMoveAsync("bucket", file, target, operation, null, default)).FileId);
+            await store.FinishMoveAsync("bucket", file, restored, operation, default);
+        }
+        Assert.AreEqual(2, server.CopyCalls);
+        Assert.AreEqual(0, server.DownloadCalls);
+        Assert.AreEqual(0, server.UploadCalls);
+    }
+
     private static void ListFixtureFiles(B2TransferEndpointTests.Server server)
     {
         server.ListOverride = body =>
@@ -408,6 +453,25 @@ public sealed class ConnectorDriveTests
         finally { folder.Delete(true); }
     }
 
+    private static async Task CheckExplorerLabelAsync(char letter, string expected)
+    {
+        // A private view of the Shell cache in the writing process is insufficient.
+        // Query This PC from a separate STA without printing the mapping address.
+        var start = new System.Diagnostics.ProcessStartInfo("pwsh.exe")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-STA", "-Command",
+                "$ErrorActionPreference='Stop'; $shell=New-Object -ComObject Shell.Application; " +
+                "$label=$shell.NameSpace(17).ParseName($env:CLOUDINLET_TEST_DRIVE).Name; " +
+                "if (!$label.Contains($env:CLOUDINLET_TEST_LABEL) -or $label.Contains('CloudInlet-')) { exit 1 }" }
+        };
+        start.Environment["CLOUDINLET_TEST_DRIVE"] = letter + ":";
+        start.Environment["CLOUDINLET_TEST_LABEL"] = expected;
+        using var process = System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.AreEqual(0, process.ExitCode, "Another process must see the saved label in This PC.");
+    }
+
     [TestMethod]
     [Timeout(90000)]
     public async Task NativeExplorerNamesTheSelectedLocationWhenReusingALetter()
@@ -422,6 +486,9 @@ public sealed class ConnectorDriveTests
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
             string display = shell.NameSpace(17).ParseName(letter + ":").Name;
             Assert.IsTrue(display.Contains(name) && !display.Contains("CloudInlet-"), "Explorer must show the location without the private mapping name.");
+            await CheckExplorerLabelAsync(letter, name);
+            await host.RefreshLabelAsync(name + " renamed", default);
+            await CheckExplorerLabelAsync(letter, name + " renamed");
             Assert.IsTrue(host.Connected);
         }
     }

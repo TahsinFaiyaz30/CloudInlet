@@ -130,7 +130,7 @@ public sealed partial class ClientController
     {
         lock (_connectorVaultGate) return AccountPreferences.FirstOrDefault(p => p.Provider == provider && p.Default)?.Account;
     }
-    internal void UpdateAccountLabel(string provider, string account, string label, bool makeDefault)
+    internal async Task UpdateAccountLabelAsync(string provider, string account, string label, bool makeDefault)
     {
         label = label.Trim();
         if (label.Length > 120) throw new ArgumentException("Use an account name of up to 120 characters.");
@@ -143,6 +143,7 @@ public sealed partial class ClientController
             _accountPreferences = preferences;
         }
         AccountsChanged();
+        await RefreshAccountDrivesAsync(provider, account);
     }
 
     internal void ForgetServiceAccount(string provider, string account)

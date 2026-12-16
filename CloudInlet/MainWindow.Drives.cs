@@ -61,7 +61,7 @@ public sealed partial class MainWindow
                 dialog.IsPrimaryButtonEnabled = selection is { IsWorking: false, Location: not null };
                 options.Visibility = dialog.IsPrimaryButtonEnabled ? Visibility.Visible : Visibility.Collapsed;
                 if (selection?.Location is not { } location) return;
-                label.PlaceholderText = ConnectorDrive.DisplayLabel(location);
+                label.PlaceholderText = _controller.DriveDisplayLabel(location);
                 var supported = _controller.Connectors.AvailableProviders(ConnectorDrive.WriteCapabilities)
                     .Any(service => service.Id == location.Provider);
                 changes.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
             MountedDrivesPanel.Children.Add(new SettingsCard
             {
                 HeaderIcon = FluentIcons.Create(retry ? "warning" : drive.Connecting || drive.Writable ? "storage" : "lock"),
-                Header = $"{ConnectorDrive.DisplayLabel(location, drive.Label)} ({drive.Letter}:)",
+                Header = $"{_controller.DriveDisplayLabel(location, drive.Label)} ({drive.Letter}:)",
                 Description = drive.Label is not null && !retry && !drive.Connecting ? $"{location.DisplayName}  ·  {detail}" : detail,
                 Content = controls
             });

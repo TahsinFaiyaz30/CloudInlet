@@ -47,8 +47,18 @@ public sealed partial class ClientStorage
     public AppSettings LoadSettings()
     {
         var path = Path.Combine(DirectoryPath, "settings.json");
-        if (!File.Exists(path)) return new() { ReviewRemoteChanges = true };
-        using var settings = JsonDocument.Parse(File.ReadAllText(path));
+        string json;
+        try { json = File.ReadAllText(path); }
+        catch (FileNotFoundException)
+        {
+            // File.Exists also returns false for some access failures. Only a new
+            // profile can start with defaults. An older backup may contain stale
+            // folder bindings or a different permanent deletion policy.
+            if (File.Exists(path + ".bak"))
+                throw new InvalidDataException("settings.json is missing. The previous copy was preserved for review.");
+            return new() { ReviewRemoteChanges = true };
+        }
+        using var settings = JsonDocument.Parse(json);
         var result = settings.RootElement.Deserialize<AppSettings>()
             ?? throw new InvalidDataException("CloudInlet settings could not be read. The original file was preserved.");
         if (result.SchemaVersion != 1) throw new InvalidDataException("These settings were created by a newer CloudInlet release.");

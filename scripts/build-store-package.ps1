@@ -104,8 +104,8 @@ try {
     # switches. Keep the switches for the supported Windows 10 minimum, whose
     # manifest schema cannot express individual directories or registry keys.
     # Client is the shared Release account/recovery store. Presentation caches
-    # remain virtualized. Known-folder changes use the Windows Shell API; these
-    # two Shell-owned keys hold its mappings and legacy compatibility cache.
+    # remain virtualized. The Shell maintains the folder mappings, their
+    # compatibility cache, and the display names of mapped drives.
     $excludedDirectories = @(
         '$(KnownFolder:LocalAppData)\CloudBay\Client',
         '$(KnownFolder:LocalAppData)\CloudInlet\Client',
@@ -113,7 +113,8 @@ try {
     )
     $excludedRegistryKeys = @(
         'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders',
-        'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders'
+        'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders',
+        'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2'
     )
     $directoryExclusionsXml = ($excludedDirectories | ForEach-Object { '    <virtualization:ExcludedDirectory>' + [Security.SecurityElement]::Escape($_) + '</virtualization:ExcludedDirectory>' }) -join "`n"
     $registryExclusionsXml = ($excludedRegistryKeys | ForEach-Object { '    <virtualization:ExcludedKey>' + [Security.SecurityElement]::Escape($_) + '</virtualization:ExcludedKey>' }) -join "`n"

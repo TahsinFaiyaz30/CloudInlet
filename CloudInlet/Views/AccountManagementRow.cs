@@ -41,7 +41,18 @@ internal static class AccountManagementRow
             confirm.Click += (_, _) => { try { controller.ForgetServiceAccount(provider, account); refresh(); } catch (Exception e) { failed(e); } };
             editor.Children.Add(forget); editor.Children.Add(confirm);
         }
-        save.Click += (_, _) => { try { controller.UpdateAccountLabel(provider, account, field.Text, preferred.IsChecked == true); editor.Visibility = Visibility.Collapsed; refresh(); } catch (Exception e) { failed(e); } };
+        save.Click += async (_, _) =>
+        {
+            save.IsEnabled = false;
+            try
+            {
+                await controller.UpdateAccountLabelAsync(provider, account, field.Text, preferred.IsChecked == true);
+                editor.Visibility = Visibility.Collapsed;
+                refresh();
+            }
+            catch (Exception e) { failed(e); }
+            finally { save.IsEnabled = true; }
+        };
         manage.Click += (_, _) => editor.Visibility = editor.Visibility == Visibility.Collapsed ? Visibility.Visible : Visibility.Collapsed;
         if (preferred.IsChecked == true) panel.Children.Add(SourceImportDialog.Text("Default account", true));
         panel.Children.Add(editor);

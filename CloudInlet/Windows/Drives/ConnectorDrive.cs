@@ -11,7 +11,9 @@ internal sealed partial class ConnectorDrive(ITransferEndpoint source, Connector
     Func<ITransferEndpoint>? openDestination = null, string? label = null)
 {
     internal readonly TransferEntry Root = new("", "", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
-    internal string Label { get; } = DisplayLabel(source.Location, label);
+    private volatile string _label = DisplayLabel(source.Location, label);
+    internal string Label => _label;
+    internal void SetLabel(string label) => _label = DisplayLabel(source.Location, label);
     private readonly SemaphoreSlim _reads = new(4);
 
     // Only presentation uses the connector's display name. Neither the mount

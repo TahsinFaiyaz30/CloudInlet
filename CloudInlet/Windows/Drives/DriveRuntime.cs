@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using CloudInlet.Core.Transfers;
+using Microsoft.Win32;
 
 namespace CloudInlet.Windows.Drives;
 
@@ -83,6 +84,17 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
                 new Win32Exception(result).Message);
         _mapped = true;
         ct.ThrowIfCancellationRequested();
+        await ApplyExplorerLabelAsync(ct).ConfigureAwait(false);
+    }
+
+    internal Task RefreshLabelAsync(string label, CancellationToken ct)
+    {
+        _drive.SetLabel(label);
+        return ApplyExplorerLabelAsync(ct);
+    }
+
+    private async Task ApplyExplorerLabelAsync(CancellationToken ct)
+    {
         // WNet can return before Explorer has created the item for a reused letter.
         // Look up the mapped root afresh and verify each rename through This PC.
         foreach (var delay in new[] { 0, 120, 350, 800 })
@@ -96,22 +108,61 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern void SHChangeNotify(uint eventId, uint flags, string path, IntPtr second);
 
+    // The WebClient redirector and Explorer can use different canonical names
+    // for the same temporary share. Scope writes to this random share only.
+    private IEnumerable<string> ExplorerKeys()
+    {
+        const string mounts = @"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\";
+        yield return mounts + Remote.Replace('\\', '#');
+        yield return mounts + Remote.Replace(@"\DavWWWRoot\", @"\").Replace('\\', '#');
+    }
+
+    private void PublishExplorerLabel()
+    {
+        foreach (var path in ExplorerKeys())
+        {
+            if (!IsOwnMapping(Device, Remote)) return;
+            using var key = Registry.CurrentUser.CreateSubKey(path);
+            key.SetValue("_LabelFromReg", _drive.Label, RegistryValueKind.String);
+        }
+    }
+
+    private void ForgetExplorerLabel()
+    {
+        try
+        {
+            foreach (var path in ExplorerKeys())
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(path, writable: true);
+                if (key?.GetValue("_LabelFromReg") is string label && label == _drive.Label)
+                    key.DeleteValue("_LabelFromReg", throwOnMissingValue: false);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { System.Diagnostics.Trace.TraceWarning("Could not clear the temporary Explorer label (0x{0:X8}).", error.HResult); }
+    }
+
     private bool TrySetExplorerLabel()
     {
         // Rename the exact mapped item in This PC. This does not rename the
         // WebDAV share or change a label on the underlying storage.
         try
         {
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
             var root = Device + @"\";
+            if (!IsOwnMapping(Device, Remote)) return false;
+            PublishExplorerLabel();
+            SHChangeNotify(0x00002000, 0x1005, root, IntPtr.Zero); // SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
             dynamic drives = shell.NameSpace(17); // ssfDRIVES
             dynamic item = drives.ParseName(Device);
             if (item is null || !string.Equals((string)item.Path, root, StringComparison.OrdinalIgnoreCase) ||
                 !IsOwnMapping(Device, Remote)) return false;
-            item.Name = _drive.Label;
-            SHChangeNotify(0x00002000, 0x0005, root, IntPtr.Zero); // SHCNE_UPDATEITEM, SHCNF_PATHW
+            if (!((string)item.Name).Contains(_drive.Label, StringComparison.Ordinal))
+                item.Name = _drive.Label;
+            SHChangeNotify(0x00002000, 0x1005, root, IntPtr.Zero);
             dynamic refreshed = drives.ParseName(Device);
-            return refreshed is not null && ((string)refreshed.Name).Contains(_drive.Label, StringComparison.Ordinal);
+            return refreshed is not null && ((string)refreshed.Name).Contains(_drive.Label, StringComparison.Ordinal)
+                && !((string)refreshed.Name).Contains(_share, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception error)
         {
@@ -258,6 +309,7 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
         if (_mapped)
         {
             await Task.Run(() => Disconnect(Device, Remote, false)).ConfigureAwait(false);
+            ForgetExplorerLabel();
             _mapped = false;
         }
         _drive.Shutdown = default; // Ejection explicitly stops work on this drive.
@@ -269,7 +321,11 @@ internal sealed partial class DriveRuntime : IAsyncDisposable
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         try
         {
-            if (_mapped) await Task.Run(() => Disconnect(Device, Remote, true)).ConfigureAwait(false);
+            if (_mapped)
+            {
+                await Task.Run(() => Disconnect(Device, Remote, true)).ConfigureAwait(false);
+                ForgetExplorerLabel();
+            }
         }
         finally
         {

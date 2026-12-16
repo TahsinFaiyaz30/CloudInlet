@@ -73,9 +73,11 @@ public sealed partial class ClientController : IAsyncDisposable
     private readonly object _changedGate = new();
     private readonly object _aggregateGate = new();
     private string? _settingsRecoveryError;
+    internal string? SettingsRecoveryError => _settingsRecoveryError;
+    internal bool SettingsLoaded { get; }
     private long _lastChange;
     private long _manualPauseUntilTicks;
-    public AppSettings Settings { get; private set; }
+    public AppSettings Settings { get; private set; } = new();
     public SyncSnapshot Snapshot { get; private set; } = new(ClientState.NotConnected, "Open Cloud services to get started.");
     public bool IsTransferPauseActive => Interlocked.Read(ref _manualPauseUntilTicks) > DateTimeOffset.UtcNow.UtcTicks ||
         Snapshot.State == ClientState.Paused;
@@ -96,11 +98,20 @@ public sealed partial class ClientController : IAsyncDisposable
         _unregisterSyncRoot = unregisterSyncRoot ?? global::Windows.Storage.Provider.StorageProviderSyncRootManager.Unregister;
         _manageStartup = manageStartup;
         _cloudPauseReason = cloudPauseReason ?? SystemIntegration.GetPauseReason;
-        try { Settings = _storage.LoadSettings(); PathRules.ValidateSettings(Settings); RecoverBackupIntent(); RecoverAccountDisconnectIntent(); }
+        try
+        {
+            var saved = _storage.LoadSettings();
+            PathRules.ValidateSettings(saved);
+            Settings = saved;
+            SettingsLoaded = true;
+            RecoverBackupIntent();
+            RecoverAccountDisconnectIntent();
+        }
         catch (Exception error)
         {
             _settingsRecoveryError = error.Message;
-            Settings = new();
+            // A damaged recovery journal does not invalidate saved preferences.
+            // Keep the validated snapshot visible while writes remain blocked.
             Snapshot = new(ClientState.Attention, "Settings need recovery: " + error.Message);
             _storage.Log(new(DateTimeOffset.UtcNow, ActivityKind.Error, "", Snapshot.Message));
         }
@@ -193,8 +204,10 @@ public sealed partial class ClientController : IAsyncDisposable
         if (livePath.Equals(folder.DestinationPath, StringComparison.OrdinalIgnoreCase)) backups.Add(folder);
         else if (!livePath.Equals(restorePath, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Another app changed an interrupted system folder backup. Original journal retained for recovery.");
-        Settings = Settings with { Backups = backups };
-        _storage.SaveSettings(Settings); _storage.ClearBackupIntent();
+        var recovered = Settings with { Backups = backups };
+        _storage.SaveSettings(recovered);
+        Settings = recovered;
+        _storage.ClearBackupIntent();
         _storage.Log(new(DateTimeOffset.UtcNow, ActivityKind.Backup, folder.Name, "Recovered the Windows folder mapping after an interrupted backup operation."));
     }
 
@@ -839,8 +852,8 @@ public sealed partial class ClientController : IAsyncDisposable
     private void EnsureSettingsHealthy()
     {
         if (_settingsRecoveryError is not null)
-            throw new IOException("CloudInlet preserved settings that could not be recovered. Restore settings.json from its .bak copy in " +
-                _storage.DirectoryPath + " and restart before changing the account or Windows folder locations. " + _settingsRecoveryError);
+            throw new IOException("Settings are read-only until recovery is complete. " + _settingsRecoveryError +
+                " Review the saved files in " + _storage.DirectoryPath + " before restarting CloudInlet.");
     }
     private static void ValidatePersonalRoot(string sourcePath)
     {
@@ -940,7 +953,8 @@ public sealed partial class ClientController : IAsyncDisposable
     private async Task HydrateTrackedAsync(ICloudStore cloud, CloudObject file, string prefix, string rootName,
         long offset, long length, Stream destination, CancellationToken token, ActivityLocation? location, WebWorkspace.ActivityPublisher live)
     {
-        var relative = file.Key.StartsWith(prefix, StringComparison.Ordinal) ? file.Key[prefix.Length..] : file.Key;
+        var relative = destination is HydrationStream { RelativePath: { Length: > 0 } currentPath }
+            ? currentPath : file.Key.StartsWith(prefix, StringComparison.Ordinal) ? file.Key[prefix.Length..] : file.Key;
         location = location is null ? null : location with { RelativePath = relative };
         using var control = new CloudOperationControl(token);
         token = control.Token;

@@ -361,7 +361,7 @@ public sealed class CloudTransferControllerTests
                 var second = host.FindBackupProfile(id)!;
                 Assert.AreEqual("", second.Settings.Prefix);
                 Assert.AreEqual(id, second.GetB2TransferRoot("bucket-b", "Second").AccountId);
-                host.UpdateAccountLabel("b2", id, "Work backup", true);
+                await host.UpdateAccountLabelAsync("b2", id, "Work backup", true);
                 await Assert.ThrowsExceptionAsync<IOException>(() => host.SaveBackupAccountAsync(second, "fake", "fake", "Second", a.RootPath, "", CancellationToken.None));
             }
             await using var reopened = new ClientController(storage, manageStartup: false);
