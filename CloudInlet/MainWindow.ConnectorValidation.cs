@@ -121,12 +121,34 @@ public sealed partial class MainWindow
             if (file == "gallery-grid")
             {
                 var pending = requestPreview();
-                DismissConnectorPreview();
+                LeaveConnectorPreview();
                 await pending;
                 if (ConnectorPreviewLayer.Children.Count != 0) throw new InvalidOperationException("A cancelled hover opened late.");
+                pending = requestPreview();
+                await Until(() => _preview is not null);
+                if (_preview!.IsOpen || _preview.Frame.Opacity != 0)
+                    throw new InvalidOperationException("An incomplete dwell exposed a preview.");
+                DismissConnectorPreview();
+                await pending;
+                if (ConnectorPreviewLayer.Children.Count != 0) throw new InvalidOperationException("A dismissed preview opened late.");
             }
             await requestPreview();
-            await Task.Delay(290);
+            if (_uiSettings.AnimationsEnabled && file is "gallery-grid" or "gallery-cards" or "gallery-list")
+            {
+                // Change direction twice before either endpoint. Neither the close callback
+                // nor a pending neighbour may remove the frame that the pointer returned to.
+                var expanding = _preview ?? throw new InvalidOperationException("Missing opening preview for " + file);
+                await Task.Delay(54);
+                await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, file + "-opening.png"));
+                LeaveConnectorPreview();
+                if (_departingPreview != expanding || expanding.IsOpen)
+                    throw new InvalidOperationException("Pointer exit discarded the active transition.");
+                await Task.Delay(45);
+                await requestPreview();
+                if (_preview != expanding || !expanding.IsOpen || _departingPreview is not null)
+                    throw new InvalidOperationException("Re-entry restarted the dwell instead of reversing the exit.");
+            }
+            await Task.Delay(330);
             if (ConnectorPreviewLayer.Children.SingleOrDefault() is not Border frame || !frame.IsLoaded ||
                 FindDescendant<Button>(frame, b => AutomationProperties.GetName(b) == "View Backblaze B2 details") is null)
             {
@@ -138,6 +160,27 @@ public sealed partial class MainWindow
             if (expanded.Left < 0 || expanded.Right > ServicesPage.ActualWidth || expanded.Top < 0 || expanded.Bottom > ServicesPage.ActualHeight)
                 throw new InvalidOperationException("The preview extends outside the viewport for " + file);
             await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, file + "-hover.png"));
+            if (file == "gallery-grid")
+            {
+                var neighbour = AvailableServiceRows.Children.Concat(ConnectorRows.Children).OfType<CloudServiceRow>()
+                    .FirstOrDefault(r => r != target);
+                if (neighbour?.RequestPreview is { } next && _uiSettings.AnimationsEnabled)
+                {
+                    var pending = next();
+                    if (_departingPreview?.Frame != frame) throw new InvalidOperationException("Switching tiles cut off the exit.");
+                    await Task.Delay(74);
+                    await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, file + "-closing.png"));
+                    LeaveConnectorPreview();
+                    await pending;
+                }
+                else LeaveConnectorPreview();
+                await Until(() => _departingPreview is null && ConnectorPreviewLayer.Children.Count == 0);
+            }
+            else if (file != "gallery-wide")
+            {
+                LeaveConnectorPreview();
+                await Until(() => _departingPreview is null && ConnectorPreviewLayer.Children.Count == 0);
+            }
             ConnectorList.IsHitTestVisible = ConnectorPreviewLayer.IsHitTestVisible = true;
             if (file == "gallery-wide")
             {
@@ -147,7 +190,6 @@ public sealed partial class MainWindow
                 await Until(() => !_connectorBusy && _activeDialog is null);
                 if (Manager.Snapshot.Installed.Count > 0) throw new InvalidOperationException("Dismissed review installed a package.");
             }
-            else DismissConnectorPreview();
             if (ConnectorPreviewLayer.Children.Count > 0) throw new InvalidOperationException("The preview did not dismiss.");
         }
         await ChangeView(GridViewChoice, ConnectorLayout.Grid, "gallery-grid");

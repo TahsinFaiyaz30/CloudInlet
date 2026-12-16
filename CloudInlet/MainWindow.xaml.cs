@@ -211,12 +211,13 @@ public sealed partial class MainWindow : Window
         ServicesPage.SizeChanged += (_, _) => DismissConnectorPreview();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated) DismissConnectorPreview();
+            _previewWindowInactive = args.WindowActivationState == WindowActivationState.Deactivated;
+            if (_previewWindowInactive) DismissConnectorPreview();
         };
         RootGrid.PreviewKeyDown += (_, args) =>
         {
             if (_previewSource is null) return;
-            if (args.Key == global::Windows.System.VirtualKey.Escape && ConnectorPreviewLayer.Children.Count > 0)
+            if (args.Key == global::Windows.System.VirtualKey.Escape && _preview?.IsOpen == true)
                 args.Handled = true;
             DismissConnectorPreview();
         };

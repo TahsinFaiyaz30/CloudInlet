@@ -46,7 +46,8 @@
                 <Setter Property="Padding" Value="20" />
             </Style>
             <Style x:Key="ConnectorPreviewStyle" TargetType="Border" BasedOn="{StaticResource CloudInletSurfaceStyle}">
-                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
+                <!-- Match native WinUI flyouts, including transparency-off and high contrast fallbacks. -->
+                <Setter Property="Background" Value="{ThemeResource AcrylicInAppFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}" />
                 <Setter Property="CornerRadius" Value="12" />
                 <Setter Property="Padding" Value="0" />

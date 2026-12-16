@@ -125,6 +125,7 @@ public sealed partial class MainWindow
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_closed || _uiSettings.AnimationsEnabled) return;
+            DismissConnectorPreview();
             _tabMotion.Stop();
             _sidebarMotion.Stop();
         });

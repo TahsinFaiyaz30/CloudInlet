@@ -95,7 +95,8 @@ public sealed partial class CloudServiceRow : UserControl
     }
 
     internal Button PreviewTarget => OpenDetails;
-    internal FrameworkElement PreviewLogo => LogoTile;
+    internal Border PreviewLogo => LogoTile;
+    internal FrameworkElement PreviewIdentity => Identity;
     internal string PreviewVersion => VersionLine.Text;
     internal string PreviewNotice => Notice.Text;
     internal string PreviewStatus { get; private set; } = "";

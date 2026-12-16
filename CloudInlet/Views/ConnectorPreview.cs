@@ -1,5 +1,6 @@
 using System.Numerics;
 using CloudInlet.Core.Connectors;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -15,24 +16,32 @@ internal sealed class ConnectorPreview
 {
     internal Border Frame { get; }
     private readonly Border _logo;
+    private readonly Border? _cover;
+    private readonly Border _panel;
+    private readonly Canvas _shadowLayer = new() { IsHitTestVisible = false };
     private readonly StackPanel _body = new() { Spacing = 10 };
     private readonly StackPanel _identity = new() { Spacing = 3 };
-    private readonly CloudServiceRow _row;
-    private readonly ConnectorLayout _layout;
+    private readonly FrameworkElement _commands;
+    private CompositionPropertySet? _motion;
+    private int _transition;
+
+    internal CloudServiceRow Source { get; }
+    internal bool IsOpen { get; private set; }
 
     internal ConnectorPreview(CloudServiceRow row, ConnectorManifest package, ConnectorLayout layout,
         double width, Action dismiss, Action details)
     {
-        _row = row;
-        _layout = layout;
+        Source = row;
         var grid = layout == ConnectorLayout.Grid;
         var list = layout == ConnectorLayout.List;
-        var size = grid ? 82 : list ? 48 : 66;
+        var size = grid ? 94 : list ? 48 : 76;
         _logo = new Border
         {
             Width = size, Height = size, CornerRadius = new CornerRadius(grid ? 16 : 10),
             Background = ConnectorBranding.IconBackground(package.LogoPng),
-            Child = ConnectorBranding.Icon(package.LogoPng, size * .74),
+            Child = row.PreviewLogo.Child is ImageIcon icon
+                ? new ImageIcon { Source = icon.Source, Width = size * .74, Height = size * .74 }
+                : ConnectorBranding.Icon(package.LogoPng, size * .74),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
         var content = new StackPanel { IsHitTestVisible = false };
@@ -48,8 +57,8 @@ internal sealed class ConnectorPreview
         _identity.Children.Add(version);
         if (grid)
         {
-            content.Children.Add(new Border { Background = ConnectorBranding.Tint(package.LogoPng, true),
-                Height = 116, Child = _logo });
+            _cover = new Border { Background = ConnectorBranding.Tint(package.LogoPng, true), Height = 136, Child = _logo };
+            content.Children.Add(_cover);
             Grid.SetColumnSpan(_identity, 2);
         }
         else
@@ -113,12 +122,13 @@ internal sealed class ConnectorPreview
         }
         Grid.SetColumn(more, 2);
         bar.Children.Add(more);
+        _commands = bar;
         var surface = new Grid();
         surface.RowDefinitions.Add(new() { Height = GridLength.Auto });
         surface.RowDefinitions.Add(new() { Height = GridLength.Auto });
         surface.Children.Add(open);
         surface.Children.Add(content);
-        bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        if (list) bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         if (list && width > bar.DesiredSize.Width + 320)
         {
             // Keep commands at the right end of a wide row. The summary expands below them.
@@ -135,10 +145,12 @@ internal sealed class ConnectorPreview
             footer.CornerRadius = new CornerRadius(0);
             footer.BorderThickness = new Thickness(0, 1, 0, 0);
             Grid.SetRow(footer, 1);
+            _commands = footer;
             surface.Children.Add(footer);
         }
-        Frame = new Border { Width = width, Style = Resource("ConnectorPreviewStyle"), Child = surface,
-            Translation = new Vector3(0, 0, 24), Shadow = new ThemeShadow() };
+        _panel = new Border { Style = Resource("ConnectorPreviewStyle"), Child = surface };
+        Frame = new Border { Width = width, IsHitTestVisible = false, Opacity = 0,
+            Child = new Grid { Children = { _shadowLayer, _panel } } };
     }
 
     private static Style Resource(string key) => (Style)Microsoft.UI.Xaml.Application.Current.Resources[key];
@@ -150,48 +162,124 @@ internal sealed class ConnectorPreview
         return text;
     }
 
-    // Reveal the actual new bounds from the source edges. Text stays at its natural size.
-    internal void Animate(bool opening)
+    internal void PrepareMotion() => _motion ??= CreateMotion();
+
+    internal void Open(bool animate)
     {
-        var visual = ElementCompositionPreview.GetElementVisual(Frame);
-        var compositor = visual.Compositor;
-        var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(.16f, .84f), new Vector2(.28f, 1));
-        var duration = TimeSpan.FromMilliseconds(opening ? 245 : 145);
-        var origin = _row.TransformToVisual(Frame).TransformBounds(new Rect(0, 0, _row.ActualWidth, _row.ActualHeight));
-        var clip = compositor.CreateInsetClip();
-        visual.Clip = clip;
-        void Edge(string property, double inset)
+        IsOpen = true;
+        Frame.Opacity = 1;
+        if (animate)
         {
-            var animation = compositor.CreateScalarKeyFrameAnimation();
-            var start = (float)Math.Max(0, inset);
-            animation.InsertKeyFrame(0, opening ? start : 0);
-            animation.InsertKeyFrame(1, opening ? 0 : start, ease);
-            animation.Duration = duration;
-            clip.StartAnimation(property, animation);
+            PrepareMotion();
+            Animate(true);
         }
-        Edge("LeftInset", origin.Left);
-        Edge("TopInset", origin.Top);
-        Edge("RightInset", Frame.ActualWidth - origin.Right);
-        Edge("BottomInset", Frame.ActualHeight - origin.Bottom);
-        var oldLogo = _row.PreviewLogo;
-        var center = oldLogo.TransformToVisual(_logo).TransformPoint(new Point(oldLogo.ActualWidth / 2, oldLogo.ActualHeight / 2));
-        var delta = new Vector3((float)(center.X - _logo.ActualWidth / 2), (float)(center.Y - _logo.ActualHeight / 2), 0);
-        void Slide(FrameworkElement element, Vector3 offset)
+        else
+        {
+            Frame.Translation = new Vector3(0, 0, 24);
+            Frame.Shadow = new ThemeShadow();
+        }
+        Frame.IsHitTestVisible = true;
+    }
+
+    internal void Close(Action finished)
+    {
+        IsOpen = false;
+        Frame.IsHitTestVisible = false;
+        if (_motion is null) finished();
+        else Animate(false, finished);
+    }
+
+    // Capture the real source and destination once after layout. The surface, artwork,
+    // label and reveal all follow one compositor value, even when it changes direction.
+    private CompositionPropertySet CreateMotion()
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(_panel);
+        var compositor = visual.Compositor;
+        var motion = compositor.CreatePropertySet();
+        motion.InsertScalar("Progress", 0);
+        void Bind(CompositionObject target, string property, string formula)
+        {
+            var expression = compositor.CreateExpressionAnimation(formula);
+            expression.SetReferenceParameter("motion", motion);
+            target.StartAnimation(property, expression);
+        }
+
+        var origin = Source.TransformToVisual(Frame).TransformBounds(new Rect(0, 0, Source.ActualWidth, Source.ActualHeight));
+        var shape = compositor.CreateRoundedRectangleGeometry();
+        motion.InsertVector2("Origin", new Vector2((float)origin.X, (float)origin.Y));
+        motion.InsertVector2("TileSize", new Vector2((float)origin.Width, (float)origin.Height));
+        motion.InsertVector2("ExpandedSize", new Vector2((float)Frame.ActualWidth, (float)Frame.ActualHeight));
+        Bind(shape, "Offset", "motion.Origin * (1 - motion.Progress)");
+        Bind(shape, "Size", "Lerp(motion.TileSize, motion.ExpandedSize, motion.Progress)");
+        Bind(shape, "CornerRadius", "Vector2(8, 8) + Vector2(4, 4) * motion.Progress");
+        visual.Clip = compositor.CreateGeometricClip(shape);
+        // Keep the two copies of the logo aligned while the acrylic is transparent.
+        // Only travel between their centres once the preview covers the original.
+        Bind(visual, "Opacity", "Clamp(motion.Progress * 4, 0, 1)");
+        const string travel = "Clamp((motion.Progress - 0.25) / 0.75, 0, 1)";
+
+        // A ThemeShadow is cast by the final layout rectangle even while that rectangle
+        // is clipped. Give the shadow the exact same moving edges as the acrylic instead.
+        var shadow = compositor.CreateDropShadow();
+        shadow.BlurRadius = 22;
+        shadow.Offset = new Vector3(0, 6, 0);
+        var caster = compositor.CreateSpriteVisual();
+        caster.Shadow = shadow;
+        Bind(caster, "Offset", "Vector3(motion.Origin.X, motion.Origin.Y, 0) * (1 - motion.Progress)");
+        Bind(caster, "Size", "Lerp(motion.TileSize, motion.ExpandedSize, motion.Progress)");
+        Bind(shadow, "Opacity", "motion.Progress * 0.24");
+        ElementCompositionPreview.SetElementChildVisual(_shadowLayer, caster);
+
+        void Slide(FrameworkElement element, string name, double x, double y)
         {
             ElementCompositionPreview.SetIsTranslationEnabled(element, true);
-            var motion = compositor.CreateVector3KeyFrameAnimation();
-            motion.InsertKeyFrame(0, opening ? offset : Vector3.Zero);
-            motion.InsertKeyFrame(1, opening ? Vector3.Zero : offset, ease);
-            motion.Duration = duration;
-            ElementCompositionPreview.GetElementVisual(element).StartAnimation("Translation", motion);
+            motion.InsertVector3(name, new Vector3((float)x, (float)y, 0));
+            Bind(ElementCompositionPreview.GetElementVisual(element), "Translation", $"motion.{name} * (1 - {travel})");
         }
-        Slide(_logo, delta);
-        Slide(_identity, _layout == ConnectorLayout.Grid ? new Vector3(0, delta.Y, 0) : delta);
-        Slide(_body, new Vector3(0, 12, 0));
-        var fade = compositor.CreateScalarKeyFrameAnimation();
-        fade.InsertKeyFrame(0, opening ? 0 : 1);
-        fade.InsertKeyFrame(opening ? .58f : 1, opening ? 1 : 0, ease);
-        fade.Duration = duration;
-        visual.StartAnimation("Opacity", fade);
+
+        var oldLogo = Source.PreviewLogo;
+        var center = oldLogo.TransformToVisual(_logo).TransformPoint(new Point(oldLogo.ActualWidth / 2, oldLogo.ActualHeight / 2));
+        var artworkY = center.Y - _logo.ActualHeight / 2;
+        if (_cover is not null) Slide(_cover, "CoverDelta", 0, artworkY);
+        if (oldLogo.ActualWidth != _logo.ActualWidth)
+        {
+            var logo = ElementCompositionPreview.GetElementVisual(_logo);
+            logo.CenterPoint = new Vector3((float)_logo.ActualWidth / 2, (float)_logo.ActualHeight / 2, 0);
+            var ratio = (float)(oldLogo.ActualWidth / _logo.ActualWidth);
+            motion.InsertVector3("TileLogoScale", new Vector3(ratio, ratio, 1));
+            Bind(logo, "Scale", $"Lerp(motion.TileLogoScale, Vector3(1, 1, 1), {travel})");
+        }
+        Slide(_logo, "LogoDelta", center.X - _logo.ActualWidth / 2, _cover is null ? artworkY : 0);
+        var label = Source.PreviewIdentity.TransformToVisual(_identity).TransformPoint(new Point());
+        Slide(_identity, "LabelDelta", label.X, label.Y);
+        Slide(_body, "BodyDelta", origin.X, 18);
+        Bind(ElementCompositionPreview.GetElementVisual(_body), "Opacity", "Clamp((motion.Progress - 0.42) / 0.58, 0, 1)");
+        Bind(ElementCompositionPreview.GetElementVisual(_commands), "Opacity", "Clamp((motion.Progress - 0.68) / 0.32, 0, 1)");
+        return motion;
+    }
+
+    private void Animate(bool opening, Action? finished = null)
+    {
+        var revision = ++_transition;
+        var motion = _motion!;
+        var compositor = motion.Compositor;
+        var easing = opening
+            ? compositor.CreateCubicBezierEasingFunction(new Vector2(.16f, .76f), new Vector2(.24f, 1))
+            : compositor.CreateCubicBezierEasingFunction(new Vector2(.24f, .06f), new Vector2(.28f, 1));
+        var animation = compositor.CreateScalarKeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(opening ? 280 : 190);
+        // StartingValue is the in-flight value when replacing an unfinished animation.
+        animation.InsertExpressionKeyFrame(0, "this.StartingValue");
+        animation.InsertKeyFrame(1, opening ? 1 : 0, easing);
+        if (finished is null)
+        {
+            motion.StartAnimation("Progress", animation);
+            return;
+        }
+
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) => { if (revision == _transition) finished(); };
+        motion.StartAnimation("Progress", animation);
+        batch.End();
     }
 }
