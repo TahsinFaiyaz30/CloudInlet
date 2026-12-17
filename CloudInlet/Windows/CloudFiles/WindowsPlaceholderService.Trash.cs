@@ -16,6 +16,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
 
     private sealed record Projection(long NativeId, CloudObject File);
     private readonly ConcurrentDictionary<string, Projection> _trashItems = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Projection> _trashMarkers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _retiring = new(StringComparer.OrdinalIgnoreCase);
     private Func<string, CloudObject, CancellationToken, Task>? _deleteTrash;
     public void SetTrashDeleteHandler(Func<string, CloudObject, CancellationToken, Task>? handler) =>
@@ -37,19 +38,23 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
         void Ack(int status) => CfExecute(op, new TransferParameters { ParamSize = 16, CompletionStatus = status });
         try
         {
-            if ((parameters.Flags & 3) != 0 || info.FileIdentityLength is 0 or > 4096 ||
+            if ((parameters.Flags & 2) != 0 || info.FileIdentityLength is 0 or > 4096 ||
                 info.FileIdentity == IntPtr.Zero || _root is not { } root)
             { Ack(0); return; }
             var path = CallbackPath(info);
             var trash = Path.Combine(root, TrashFolder) + Path.DirectorySeparatorChar;
             if (!path.StartsWith(trash, StringComparison.OrdinalIgnoreCase) || _retiring.ContainsKey(path))
             { Ack(0); return; }
+            var directory = (parameters.Flags & 1) != 0;
+            var table = directory ? _trashMarkers : _trashItems;
+            table.TryGetValue(path, out var projection);
+            if (directory && projection is null) { Ack(0); return; } // virtual parent
             var bytes = new byte[info.FileIdentityLength];
             Marshal.Copy(info.FileIdentity, bytes, 0, bytes.Length);
-            var file = JsonSerializer.Deserialize<CloudObject>(bytes);
+            var file = directory ? projection!.File : JsonSerializer.Deserialize<CloudObject>(bytes);
             if (file is not { IsTrashPlaceholder: true }) { Ack(0); return; }
             var handler = Volatile.Read(ref _deleteTrash);
-            if (!_connected || handler is null || !_trashItems.TryGetValue(path, out var projection) ||
+            if (!_connected || handler is null || projection is null ||
                 projection.NativeId != info.FileId || projection.File != file)
             { Ack(CloudUnsuccessful); return; }
             var relative = path[trash.Length..].Replace('\\', '/');
@@ -59,7 +64,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
                 try
                 {
                     await handler(relative, file, token).ConfigureAwait(false);
-                    _trashItems.TryRemove(new KeyValuePair<string, Projection>(path, projection));
+                    table.TryRemove(new KeyValuePair<string, Projection>(path, projection));
                     Ack(0);
                 }
                 catch (Exception) { Ack(CloudUnsuccessful); }
@@ -73,15 +78,66 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
     public async Task RefreshTrashAsync(IAsyncEnumerable<(string Path, CloudObject File)> items, CancellationToken token)
     {
         var root = ValidateFilePath(Path.Combine(_root!, TrashFolder));
-        await using var source = items.GetAsyncEnumerator(token);
-        var any = await source.MoveNextAsync().ConfigureAwait(false);
-        if (!FolderAppearance.EnsureTrashFolder(root, any)) { _trashItems.Clear(); return; }
-        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (any)
+        // Never publish a partial page, or infer a removal from a failed cursor.
+        var receipts = new Dictionary<(string Key, string Version), (string Path, CloudObject File)>();
+        await foreach (var entry in items.WithCancellation(token))
+        {
+            var key = (entry.File.Key, entry.File.FileId);
+            if (!receipts.TryAdd(key, entry) && receipts[key] != entry)
+                throw new InvalidDataException("Inconsistent cloud Trash listing.");
+        }
+        if (!FolderAppearance.EnsureTrashFolder(root, receipts.Count != 0))
+        {
+            _trashItems.Clear();
+            _trashMarkers.Clear();
+            return;
+        }
+        // Old clients left a read-only flag on the placeholder. Restore
+        // Explorer delete access for clean, exact projections without a recall.
+        // Retire obsolete versions first so a replacement can take its own name.
+        foreach (var path in EnumerateFiles(root))
         {
             token.ThrowIfCancellationRequested();
-            var (name, file) = source.Current;
+            if (TrashIdentity(path) is not { } old) continue;
+            if (!receipts.ContainsKey((old.File.Key, old.File.FileId)))
+                await RetireAsync(path, old, token).ConfigureAwait(false);
+            else if (File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
+                EnableTrashDelete(path, old);
+        }
+        var markers = new Dictionary<string,CloudObject>(StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<(string, string), string>();
+        var groupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in receipts.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            var (name, file) = row;
+            if (file.TrashOrigin is { } origin)
+            {
+                var original = name.TrimEnd('/');
+                if (origin.Folder is { } rootFolder && origin.Group is { } group &&
+                    (original == rootFolder || original.StartsWith(rootFolder + "/", StringComparison.Ordinal)))
+                {
+                    if (!groups.TryGetValue((rootFolder, group), out var alias))
+                    {
+                        var leaf = Path.GetFileName(rootFolder);
+                        alias = leaf;
+                        for (var n = 1; !groupNames.Add(alias); n++) alias = leaf + $" (deleted {n})";
+                        groups.Add((rootFolder, group), alias);
+                    }
+                    name = alias + name[rootFolder.Length..];
+                }
+                else
+                {
+                    var leaf = Path.GetFileName(original);
+                    var alias = leaf;
+                    for (var n = 1; !groupNames.Add(alias); n++)
+                        alias = ConnectorPaths.ConflictFileName(leaf, $" (deleted {n})");
+                    name = alias + (name.EndsWith('/') ? "/" : "");
+                }
+                file = file with { TrashOrigin = null };
+            }
             var folder = name.EndsWith('/');
             if (folder) name = name[..^1];
             var path = PathRules.FullPath(root, name);
@@ -94,6 +150,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
                     Directory.CreateDirectory(parent);
                     for (var p = parent; p != root && directories.Add(p); p = Path.GetDirectoryName(p)!) { }
                 }
+                if (folder) markers[path] = file with { IsTrashPlaceholder = true };
                 if (!folder)
                 {
                     // Never activate a deleted shell customization or overwrite an
@@ -106,7 +163,7 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
                             !Path.GetFileName(path).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
                         {
                             if (!File.Exists(path)) break;
-                            if (TrashIdentity(path)?.File.FileId == file.FileId) break;
+                            if (TrashIdentity(path) is { } match && match.File.FileId == file.FileId && match.File.Key == file.Key) break;
                         }
                         path = Path.Combine(parent, ConnectorPaths.ConflictFileName(basename, $" (deleted {i})"));
                     }
@@ -117,7 +174,6 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
                         _trashItems[path] = projection;
                 }
             }
-            any = await source.MoveNextAsync().ConfigureAwait(false);
         }
 
         // An interrupted or malformed page never reaches this point. Retire
@@ -128,20 +184,46 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
         {
             token.ThrowIfCancellationRequested();
             if (!keep.Contains(path) && TrashIdentity(path) is { } old)
-            {
-                _retiring[path] = 0;
-                try { await RemoveVerifiedPlaceholderAsync(path, old.File, true, token).ConfigureAwait(false); }
-                finally { _retiring.TryRemove(path, out _); }
-            }
+                await RetireAsync(path, old, token).ConfigureAwait(false);
         }
+        foreach (var path in _trashMarkers.Keys)
+            if (!markers.ContainsKey(path)) _trashMarkers.TryRemove(path, out _);
         foreach (var directory in EnumerateDirectories(root).OrderByDescending(p => p.Length))
         {
             token.ThrowIfCancellationRequested();
-            if (directories.Contains(directory)) await MarkDirectoryInSyncAsync(directory, token);
+            if (directories.Contains(directory))
+            {
+                await MarkDirectoryInSyncAsync(directory, token);
+                if (markers.TryGetValue(directory, out var file))
+                {
+                    using var handle = CreateFileW(directory, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+                    if (handle.IsInvalid || !GetFileInformationByHandle(handle.DangerousGetHandle(), out var info))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    _trashMarkers[directory] = new(((long)info.IndexHigh << 32) | info.IndexLow, file);
+                }
+            }
             else if (IsPlaceholder(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
                 Directory.Delete(ValidateFilePath(directory), recursive: false);
         }
         await MarkDirectoryInSyncAsync(root, token);
+    }
+
+    private async Task RetireAsync(string path, Projection old, CancellationToken token)
+    {
+        _retiring[path] = 0;
+        try { await RemoveVerifiedPlaceholderAsync(path, old.File, true, token).ConfigureAwait(false); }
+        finally { _retiring.TryRemove(path, out _); }
+    }
+
+    private static void EnableTrashDelete(string path, Projection old)
+    {
+        using var handle = CreateFileW(path, 0x180, 1, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid || ReadProjection(handle, null) != old ||
+            !GetFileInformationByHandle(handle.DangerousGetHandle(), out var info)) return;
+        var attrs = new BasicInfo { FileAttributes = (uint)(FileAttributes.Archive | FileAttributes.NotContentIndexed) |
+            (info.Attributes & (uint)(FileAttributes.Hidden | FileAttributes.System)) };
+        if (!SetMovedAttributes(handle, 0, in attrs, (uint)Marshal.SizeOf<BasicInfo>()))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
     private Projection? TrashIdentity(string path) => ReadProjection(path, true);

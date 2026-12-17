@@ -20,7 +20,7 @@ public sealed partial class SyncManifest
         _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString();
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS stopped_items (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
+        command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS trash_requests (scope TEXT NOT NULL, path TEXT NOT NULL, object_key TEXT NOT NULL, version TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(scope,object_key,version)); CREATE TABLE IF NOT EXISTS kept_local (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS stopped_items (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
         command.ExecuteNonQuery();
     }
 
@@ -36,7 +36,7 @@ public sealed partial class SyncManifest
             // The directory at this path was replaced. Missing files here cannot prove a cloud deletion.
             command.CommandText="INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; " +
                 "INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories; " +
-                "DELETE FROM inventory_stamp; DELETE FROM local_changes; DELETE FROM change_checkpoint;";
+                "DELETE FROM trash_requests; DELETE FROM kept_local; DELETE FROM inventory_stamp; DELETE FROM local_changes; DELETE FROM change_checkpoint;";
             command.ExecuteNonQuery();
         }
         command.CommandText="INSERT OR REPLACE INTO local_root_identity(id,identity) VALUES(1,$identity)";
@@ -207,13 +207,75 @@ public sealed partial class SyncManifest
         transaction.Commit();
     }
 
-    public void Remove(string path)
+    // Only an explicit, identity-checked Cloud Files notification may enqueue a
+    // request. The path is for Activity. It is never used to resolve a new version.
+    internal void SetTrashRequest(string scope, string path, CloudObject item, bool add)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = add
+            ? "INSERT OR IGNORE INTO trash_requests(scope,path,object_key,version,item) VALUES($scope,$path,$key,$id,$item)"
+            : "DELETE FROM trash_requests WHERE scope=$scope AND object_key=$key AND version=$id";
+        cmd.Parameters.AddWithValue("$scope", scope);
+        cmd.Parameters.AddWithValue("$key", item.Key);
+        cmd.Parameters.AddWithValue("$id", item.FileId);
+        if (add)
+        {
+            cmd.Parameters.AddWithValue("$path", path);
+            cmd.Parameters.AddWithValue("$item", JsonSerializer.Serialize(item));
+        }
+        cmd.ExecuteNonQuery();
+    }
+
+    internal List<(string Path, CloudObject File)> TrashRequests(string scope)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT path,item,object_key,version FROM trash_requests WHERE scope=$scope ORDER BY rowid";
+        cmd.Parameters.AddWithValue("$scope", scope);
+        using var rows = cmd.ExecuteReader();
+        var result = new List<(string, CloudObject)>();
+        while (rows.Read())
+        {
+            var file = JsonSerializer.Deserialize<CloudObject>(rows.GetString(1));
+            if (file is not { IsTrashPlaceholder: true, Action: "upload" } ||
+                file.Key != rows.GetString(2) || file.FileId != rows.GetString(3))
+                throw new InvalidDataException("A pending cloud Trash request is damaged.");
+            result.Add((rows.GetString(0), file));
+        }
+        return result;
+    }
+
+    internal HashSet<string> KeptLocal()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT path FROM kept_local";
+        using var rows = cmd.ExecuteReader();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (rows.Read()) paths.Add(rows.GetString(0));
+        return paths;
+    }
+
+    internal void ReleaseLocal(string path)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM kept_local WHERE path=$path";
+        cmd.Parameters.AddWithValue("$path", path);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void Remove(string path) => Remove(path, null);
+    internal void Remove(string path, string? keepLocal)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "DELETE FROM files WHERE path=$path; DELETE FROM pending_native_marks WHERE path=$path; DELETE FROM registration_recovery WHERE path='F:' || $path";
+        if (keepLocal is not null) command.Parameters.AddWithValue("$keep", keepLocal);
+        command.CommandText = (keepLocal is not null ? "INSERT OR IGNORE INTO kept_local(path) VALUES($keep); " : "") +
+            "DELETE FROM files WHERE path=$path; DELETE FROM pending_native_marks WHERE path=$path; DELETE FROM registration_recovery WHERE path='F:' || $path";
         command.Parameters.AddWithValue("$path", path);
         command.ExecuteNonQuery();
         transaction.Commit();
@@ -245,12 +307,18 @@ public sealed partial class SyncManifest
         command.ExecuteNonQuery();
     }
 
-    public void RemoveDirectory(string path)
+    public void RemoveDirectory(string path) => RemoveDirectory(path, null);
+    internal void RemoveDirectory(string path, string? hold)
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM directories WHERE path=$path; DELETE FROM registration_recovery WHERE path='D:' || $path";
+        using var transaction = connection.BeginTransaction();
+        command.Transaction = transaction;
+        if (hold is not null) command.Parameters.AddWithValue("$hold", hold);
+        command.CommandText = (hold is not null ? "INSERT OR IGNORE INTO kept_local(path) VALUES($hold); " : "") +
+            "DELETE FROM directories WHERE path=$path; DELETE FROM registration_recovery WHERE path='D:' || $path";
         command.Parameters.AddWithValue("$path", path);
         command.ExecuteNonQuery();
+        transaction.Commit();
     }
 }

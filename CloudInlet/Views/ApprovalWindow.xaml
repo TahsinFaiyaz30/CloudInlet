@@ -33,10 +33,11 @@
             </ListView>
         </Grid>
         <Border x:Name="Footer" Grid.Row="1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="20,12">
-            <Grid ColumnSpacing="8" RowSpacing="8">
+            <Grid x:Name="Buttons" ColumnSpacing="8" RowSpacing="8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                 <Button x:Name="Accept" HorizontalAlignment="Stretch" Click="Accept_Click" />
+                <Button x:Name="Keep" Visibility="Collapsed" Content="Keep on this PC" HorizontalAlignment="Stretch" Click="Keep_Click" />
                 <Button x:Name="Cancel" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Click="Cancel_Click" />
             </Grid>
         </Border>

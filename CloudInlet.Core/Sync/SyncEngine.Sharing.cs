@@ -48,10 +48,13 @@ public sealed partial class SyncEngine
         {
             var settings = _settings;
             await ReadLocalJournalAsync(ct);
+            var kept = _manifest.KeptLocal();
             var reviewed = new List<TransferEntry>(paths.Length);
             foreach (var item in paths)
             {
                 var relative = PathRules.ValidateRelative(Path.GetRelativePath(settings.RootPath, item).Replace(Path.DirectorySeparatorChar, '/'));
+                if (Held(kept, relative) || kept.Any(p => p.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException($"Resume local-only items in Folder backup before sharing {relative}.");
                 var safe = PathRules.FullPath(settings.RootPath, relative);
                 if (!Directory.Exists(safe)) continue;
                 if (PathRules.IsExcluded(relative, settings, true) || new DirectoryInfo(safe).LinkTarget is not null)
@@ -71,12 +74,15 @@ public sealed partial class SyncEngine
 
     private IEnumerable<(string Safe, string Relative, bool Folder)> SharePaths(AppSettings settings, IReadOnlyList<string> paths, CancellationToken ct)
     {
+        var kept = _manifest.KeptLocal();
         var pending = new Stack<string>(paths);
         while (pending.TryPop(out var path))
         {
             ct.ThrowIfCancellationRequested();
             var relative = PathRules.ValidateRelative(Path.GetRelativePath(settings.RootPath, path).Replace('\\', '/'));
             var safe = PathRules.FullPath(settings.RootPath, relative);
+            if (Held(kept, relative))
+                throw new IOException($"Resume backup for {relative} in Folder backup before sharing it.");
             var attrs = File.GetAttributes(safe);
             var folder = attrs.HasFlag(FileAttributes.Directory);
             if (new FileInfo(safe).LinkTarget is not null || (!folder && attrs.HasFlag(FileAttributes.ReparsePoint) && !_placeholders.IsPlaceholder(safe)))

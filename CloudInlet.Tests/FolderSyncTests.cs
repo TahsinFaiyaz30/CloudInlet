@@ -289,6 +289,147 @@ public sealed class FolderSyncTests
         Assert.IsTrue(h.Cloud.VersionKeys.Contains("CloudInlet/removed/new.txt"));
     }
 
+    [TestMethod]
+    public async Task KeepLocalAfterWebDeletionSurvivesRestartWithoutReupload()
+    {
+        await using var h = new Harness();
+        var settings = new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", FilesOnDemand = false, ReviewRemoteChanges = true };
+        h.Engine.Configure(settings);
+        h.Cloud.Seed("Shares/IT/a.txt", "original");
+        await h.Engine.SyncNowAsync();
+        h.Cloud.Remove("Shares/IT/a.txt");
+        await h.Engine.SyncNowAsync();
+        var review = h.Engine.CaptureDeletionReview()!;
+        Assert.AreEqual(1, review.LocalDeletions.Count);
+        h.Engine.ApproveDeletions(review, keepLocal: true);
+        await h.Engine.SyncNowAsync();
+        await h.RestartAsync();
+        h.Engine.Configure(settings);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("original", File.ReadAllText(h.Path("Shares/IT/a.txt")));
+        Assert.AreEqual(0, h.Cloud.Keys.Length);
+        Assert.IsNull(h.Engine.CaptureDeletionReview());
+        await h.Engine.ResumeLocalBackupAsync(h.Engine.LocalOnly.Single());
+        h.Cloud.Seed("Shares/IT/a.txt", "original");
+        await h.Engine.SyncNowAsync();
+        Assert.IsTrue(h.Manifest.ReadAll().ContainsKey("Shares/IT/a.txt"));
+        Assert.AreEqual(0, h.Cloud.Uploads);
+    }
+
+    [TestMethod]
+    public async Task RemovingReviewedCopiesPrunesOnlyEmptyDeletedFolders()
+    {
+        await using var h = new Harness();
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", FilesOnDemand = false, ReviewRemoteChanges = true });
+        h.Cloud.Seed("Shares/IT/Sub/a.txt", "original");
+        h.Cloud.Seed("Shares/sibling.txt", "safe");
+        await h.Engine.SyncNowAsync();
+        h.Cloud.Trash = ("Shares/IT/Sub/a.txt", h.Manifest.ReadAll()["Shares/IT/Sub/a.txt"].Remote);
+        h.Cloud.Remove("Shares/IT/Sub/a.txt");
+        await h.Engine.SyncNowAsync();
+        Assert.IsTrue(File.Exists(h.Path("Shares/IT/Sub/a.txt")));
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview());
+        await h.Engine.SyncNowAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.IsFalse(Directory.Exists(h.Path("Shares/IT")));
+        Assert.AreEqual("safe", File.ReadAllText(h.Path("Shares/sibling.txt")));
+        Assert.AreEqual(1, h.Cloud.Keys.Length);
+        Assert.AreEqual(0, h.Cloud.Uploads);
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+    }
+
+    [TestMethod]
+    public async Task KeepDeletedFolderStaysLocalUntilExplicitResume()
+    {
+        await using var h = new Harness();
+        var settings = new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", FilesOnDemand = false, ReviewRemoteChanges = true };
+        h.Engine.Configure(settings);
+        h.Cloud.Seed("Shares/IT/old.txt", "local");
+        h.Cloud.Seed("Shares/outside.txt", "outside");
+        await h.Engine.SyncNowAsync();
+        h.Cloud.Trash = ("Shares/IT/old.txt", h.Manifest.ReadAll()["Shares/IT/old.txt"].Remote);
+        h.Cloud.Remove("Shares/IT/old.txt");
+        File.WriteAllText(h.Path("Shares/IT/pending.txt"), "created during review");
+        await h.Engine.SyncNowAsync();
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview(), keepLocal: true);
+        await h.Engine.SyncNowAsync();
+        await h.RestartAsync();
+        h.Engine.Configure(settings);
+        Directory.CreateDirectory(h.Path("Shares/IT/new"));
+        File.WriteAllText(h.Path("Shares/IT/new/file.txt"), "another file");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("Shares/IT/", h.Engine.LocalOnly.Single());
+        Assert.AreEqual(0, h.Cloud.Uploads);
+        await h.Engine.ResumeLocalBackupAsync("Shares/IT/");
+        await h.Engine.SyncNowAsync();
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/Shares/IT/new/file.txt");
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/Shares/IT/pending.txt");
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/Shares/IT/old.txt");
+    }
+
+    [TestMethod]
+    public async Task ReviewedEmptyFolderCanBeKeptAndNewFilesCannotBypassItViaSharing()
+    {
+        await using var h = new Harness();
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", FilesOnDemand = false, ReviewRemoteChanges = true });
+        h.Cloud.Seed("Shares/IT/", "");
+        await h.Engine.SyncNowAsync();
+        h.Cloud.Trash = ("Shares/IT/", h.Manifest.ReadDirectories()["Shares/IT"].Remote);
+        h.Cloud.Remove("Shares/IT/");
+        await h.Engine.SyncNowAsync();
+        var review = h.Engine.CaptureDeletionReview()!;
+        Assert.AreEqual(1, review.LocalDeletions.Count);
+        h.Engine.ApproveDeletions(review, keepLocal:true);
+        await h.Engine.SyncNowAsync();
+        Assert.IsTrue(Directory.Exists(h.Path("Shares/IT")));
+        File.WriteAllText(h.Path("Shares/IT/document.txt"), "private");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(0, h.Cloud.Uploads);
+        await Assert.ThrowsExceptionAsync<IOException>(() => h.Engine.PrepareShareAsync(
+            [h.Path("Shares/IT/document.txt")], new Progress<string>(), default));
+        Assert.AreEqual(0, h.Cloud.Uploads);
+        await h.Engine.ResumeLocalBackupAsync("Shares/IT/");
+        await h.Engine.SyncNowAsync();
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/Shares/IT/document.txt");
+    }
+
+    [TestMethod]
+    public async Task BulkInboundReviewOnlyContainsLocalCopies()
+    {
+        await using var h = new Harness();
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", FilesOnDemand = false, ReviewRemoteChanges = true });
+        for (int i = 0; i < 12; i++) h.Cloud.Seed($"a{i}.txt", "unchanged");
+        await h.Engine.SyncNowAsync();
+        for (int i = 0; i < 12; i++) h.Cloud.Remove($"a{i}.txt");
+        await h.Engine.SyncNowAsync();
+        var review = h.Engine.CaptureDeletionReview()!;
+        Assert.IsTrue(review.Versions.SetEquals(review.LocalDeletions));
+        Assert.AreEqual(12, review.LocalDeletions.Count);
+        h.Engine.ApproveDeletions(review, keepLocal:true);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(12, h.Engine.LocalOnly.Count);
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        Assert.AreEqual(0, h.Cloud.Uploads);
+    }
+
+    [TestMethod]
+    public async Task DeletedWindowsFolderGroupsChildrenAtTheSelectedRoot()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Shares/IT/sub"));
+        File.WriteAllText(h.Path("Shares/IT/report.txt"), "one");
+        File.WriteAllText(h.Path("Shares/IT/sub/data.txt"), "two");
+        await h.Engine.SyncNowAsync();
+        // Windows also uploads the two directory markers for exclusion and
+        // recovery. They belong to the same deletion as the two file versions.
+        CollectionAssert.AreEquivalent(new[] { "Shares", "Shares/IT", "Shares/IT/sub" }, h.Manifest.ReadDirectories().Keys.ToArray());
+        Directory.Delete(h.Path("Shares/IT"), true);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(4, h.Cloud.Groups.Count);
+        Assert.AreEqual(1, h.Cloud.Groups.Select(g => g.Id).Distinct().Count());
+        CollectionAssert.AreEquivalent(new[] { 0, 1, 1, 2 }, h.Cloud.Groups.Select(g => g.Depth).ToArray());
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "CloudInlet.Folder.Tests", Guid.NewGuid().ToString("N"));
@@ -332,6 +473,14 @@ public sealed class FolderSyncTests
 
     private sealed class MarkerCloud : ICloudStore
     {
+        public (string Name, CloudObject File)? Trash;
+        public async IAsyncEnumerable<(string Path, CloudObject File)> ListTrashAsync(string bucketId, string prefix,
+            [EnumeratorCancellation] CancellationToken token = default)
+        {
+            await Task.Yield();
+            if (Trash is { } item)
+                yield return (item.Name, item.File with { TrashOrigin = new(item.File.FileId, "Shares/IT", "group") });
+        }
         public bool IgnoreHide;
         private readonly object _gate = new();
         private readonly Dictionary<string, (CloudObject File, byte[] Bytes)> _latest = new(StringComparer.Ordinal);
@@ -370,6 +519,14 @@ public sealed class FolderSyncTests
         {
             byte[] bytes; lock (_gate) { Downloads++; bytes = _latest[file.Key].Bytes; }
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length - offset)), cancellationToken);
+        }
+        public List<(Guid Id, int Depth)> Groups { get; } = [];
+        public Task DeleteReviewedAsync(string bucket, CloudObject expected, bool permanently,
+            IProgress<CloudDeletionProgress>? progress, CancellationToken token)
+        {
+            if (progress is ICloudTrashGroup { GroupId: { } id } folder) Groups.Add((id, folder.Depth));
+            return permanently ? ((ICloudStore)this).DeleteHistoryReviewedAsync(bucket, expected, token) :
+                ((ICloudStore)this).HideReviewedAsync(bucket, expected, token);
         }
         public Task HideAsync(string bucket, string key, CancellationToken ct = default)
         { lock (_gate) { Hidden.Add(key); if (!IgnoreHide) _latest.Remove(key); } return Task.CompletedTask; }

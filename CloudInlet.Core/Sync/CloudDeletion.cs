@@ -14,9 +14,9 @@ public static class CloudDeletion
         };
 
     public static async Task RunAsync(ICloudStore store, string bucket, CloudObject file, bool permanent,
-        string path, Action<string, CloudDeletionProgress> report, CancellationToken token, CloudOperationControl? control = null)
+        string path, Action<string, CloudDeletionProgress> report, CancellationToken token, CloudOperationControl? control = null, (Guid Id, int Depth)? group = null)
     {
-        var progress = new DeletionReporter(control, value =>
+        var progress = new DeletionReporter(control, group, value =>
         {
             var action = value.Stage switch
             {
@@ -38,9 +38,11 @@ public static class CloudDeletion
         finally { progress.Close(); }
     }
 
-    private sealed class DeletionReporter(CloudOperationControl? control, Action<CloudDeletionProgress> report)
-        : IProgress<CloudDeletionProgress>, ICloudRequestGate
+    private sealed class DeletionReporter(CloudOperationControl? control, (Guid Id, int Depth)? group, Action<CloudDeletionProgress> report)
+        : IProgress<CloudDeletionProgress>, ICloudRequestGate, ICloudTrashGroup
     {
+        public Guid? GroupId => group?.Id;
+        public int Depth => group?.Depth ?? 0;
         public ValueTask<IDisposable?> EnterRequestAsync(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();

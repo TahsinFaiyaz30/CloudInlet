@@ -31,7 +31,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     private int _folderRemovedDuringScan;
     private Task? _background;
-    private bool _refreshTrash = true;
+    private volatile bool _refreshTrash = true;
     // The watcher and Windows journal may deliver the same removal on different cycles.
     // Keep only recent verified leaves. A new local or remote entry always takes precedence.
     private readonly HashSet<string> _removedLeaves = new(StringComparer.Ordinal);
@@ -42,6 +42,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private readonly object _stateGate = new();
     private HashSet<string>? _pendingDeletionReview;
     private HashSet<string>? _approvedDeletionReview;
+    private HashSet<string> _localDeletions = new(StringComparer.Ordinal);
+    private bool _keepApproved;
+    private bool _trashReadThisCycle;
     private readonly object _progressGate = new();
     private readonly TransferTracker _transfers;
     private readonly string _rootName;
@@ -52,6 +55,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         Func<string?>? policy = null, string? rootDisplayName = null, ICloudChangeFeed? changeFeed = null)
     {
         _cloud = cloud; _placeholders = placeholders; _manifest = manifest; _settings = settings;
+        _localOnly = manifest.KeptLocal().ToArray();
+        if (manifest.TrashRequests(TrashScope(settings)).Count != 0) _trashDue = 0;
         _recoveryPath = recoveryPath; _activity = activity; _status = status; _policy = policy ?? (() => null);
         _changeFeed = cloud as ICloudChangeFeed ?? changeFeed;
         _rootName = rootDisplayName ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(settings.RootPath));
@@ -125,6 +130,27 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
     }
     public bool IsPaused => _paused;
+    public string RootPath => _settings.RootPath;
+    private string[] _localOnly = [];
+    public IReadOnlyList<string> LocalOnly => Volatile.Read(ref _localOnly);
+    private static bool Held(IReadOnlySet<string> kept, string path) =>
+        kept.Count != 0 && (kept.Contains(path) || kept.Contains(path + "/") || Ancestors(path).Any(p => kept.Contains(p + "/")));
+
+    public async Task ResumeLocalBackupAsync(string relative, CancellationToken token = default)
+    {
+        await _cycleGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var kept = _manifest.KeptLocal();
+            if (!kept.TryGetValue(relative, out var stored)) throw new IOException("This item is no longer local only.");
+            kept.Remove(stored);
+            _manifest.ReleaseLocal(stored);
+            Volatile.Write(ref _localOnly, kept.ToArray());
+            InvalidateInventory("Resuming backup for a local item");
+        }
+        finally { _cycleGate.Release(); }
+        Wake();
+    }
     public async Task WaitForCurrentCycleAsync(CancellationToken token)
     {
         await _cycleGate.WaitAsync(token).ConfigureAwait(false);
@@ -158,21 +184,25 @@ public sealed partial class SyncEngine : IAsyncDisposable
     public sealed record DeletionReview(IReadOnlySet<string> Versions, string Description)
     {
         public Guid? ActionId { get; init; }
+        public IReadOnlySet<string> LocalDeletions { get; init; } = new HashSet<string>();
     }
     private Guid? _reviewId;
     private string _reviewDescription = "";
     public DeletionReview? CaptureDeletionReview()
     {
-        lock (_stateGate) return _pendingDeletionReview is { } paths ? new(new HashSet<string>(paths, StringComparer.Ordinal), _reviewDescription) { ActionId = _reviewId } : null;
+        lock (_stateGate) return _pendingDeletionReview is { } paths ? new(new HashSet<string>(paths, StringComparer.Ordinal), _reviewDescription) { ActionId = _reviewId, LocalDeletions = new HashSet<string>(_localDeletions, StringComparer.Ordinal) } : null;
     }
 
-    public void ApproveDeletions(DeletionReview? reviewed = null)
+    public void ApproveDeletions(DeletionReview? reviewed = null, bool keepLocal = false)
     {
         lock (_stateGate)
         {
             if (reviewed is not null && (_pendingDeletionReview?.SetEquals(reviewed.Versions) != true ||
                 reviewed.ActionId is not null && reviewed.ActionId != _reviewId))
                 throw new IOException("The files awaiting deletion changed. Review them again.");
+            if (keepLocal && (reviewed is null || !_localDeletions.SetEquals(reviewed.LocalDeletions)))
+                throw new IOException("The local copies changed. Review them again.");
+            _keepApproved = keepLocal;
             _approvedDeletionReview = _pendingDeletionReview is null ? null : new(_pendingDeletionReview, StringComparer.Ordinal);
         }
         Wake();
@@ -243,6 +273,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 else
                 {
                     if (_nextRetry < due || _retryCycle) due = _nextRetry;
+                    var trashDue = Interlocked.Read(ref _trashDue);
+                    if (!_retryCycle && trashDue < due.UtcTicks) due = new DateTimeOffset(trashDue, TimeSpan.Zero);
                     var folderRetry = Interlocked.Read(ref _nextFolderStatusTicks);
                     if (!_retryCycle && folderRetry < due.UtcTicks) due = new DateTimeOffset(folderRetry, TimeSpan.Zero);
                 }
@@ -289,6 +321,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             var recovery = Interlocked.Exchange(ref _recoverFeed, 0) != 0;
             if (recovery) _nextRemoteCheck = DateTimeOffset.MinValue;
             await ReadLocalJournalAsync(cycle.Token);
+            if (Interlocked.Read(ref _trashDue) <= DateTime.UtcNow.Ticks || !background)
+                await ReplayTrashRequestsAsync(_settings, cycle.Token);
             CloudChangeBatch? batch;
             string[]? changes = null;
             lock (_changesGate)
@@ -330,6 +364,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     if (changes.Length == 0 && _snapshot.State is ClientState.UpToDate or ClientState.Attention or ClientState.Syncing)
                     {
                         await RetryFolderStatusAsync(cycle.Token);
+                        if (_refreshTrash) await RefreshTrashAsync(_settings, cycle.Token);
                         return;
                     }
                 }
@@ -361,6 +396,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     foreach (var key in (batch?.Keys ?? []).Distinct(StringComparer.Ordinal))
                     {
                         if (!key.StartsWith(settings.Prefix, StringComparison.Ordinal)) continue;
+                        if (key[settings.Prefix.Length..].Split('/').Contains(".cloudinlet", StringComparer.OrdinalIgnoreCase))
+                        {
+                            _refreshTrash = true;
+                            continue;
+                        }
                         var current = await FindCurrentAsync(settings.BucketId, key, cycle.Token);
                         if (current is null)
                         {
@@ -408,6 +448,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 // rebuilding the tree, rewriting folder marks or disturbing a pending review.
                 var reconcile = changes is not { Length: 0 } || changedKeys.Count > 0 || retry || approving ||
                     _retryCycle || cachedRestart || _snapshot.State is ClientState.Paused or ClientState.Connecting || !incremental && (_snapshot.State != ClientState.UpToDate || batch is { Reset: true });
+                _trashReadThisCycle = false;
                 SyncSnapshot? completed = null;
                 if (reconcile)
                 {
@@ -445,7 +486,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 }
                 if (completed is not null) SetStatus(completed);
                 // Refresh once per batch. Ordinary file edits do not enumerate Trash.
-                if (_refreshTrash || !incremental || batch is not null)
+                if (_refreshTrash || !_trashReadThisCycle && (!incremental || batch is not null))
                     await RefreshTrashAsync(settings, cycle.Token);
                 if (!incremental)
                     _quietPolls = !reconcile ? Math.Min(5, _quietPolls + 1) : 0;
@@ -495,7 +536,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private async Task<SyncSnapshot> ReconcileAsync(CancellationToken ct, string[]? changes, HashSet<string>? affected,
         Dictionary<string, SyncEntry>? replacements)
     {
-        bool Relevant(string path) => affected is null || affected.Contains(path) || Ancestors(path).Any(affected.Contains);
+        var kept = _manifest.KeptLocal();
+        bool Relevant(string path) => !Held(kept, path) && (affected is null || affected.Contains(path) || Ancestors(path).Any(affected.Contains));
         var settings = _settings;
         if (!Directory.Exists(settings.RootPath)) throw new IOException("The sync folder is unavailable. No deletions were sent to cloud storage.");
         if (DateTimeOffset.UtcNow >= _nextStagingCleanup)
@@ -642,7 +684,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
             .Concat(directoryBaseline.Keys.Where(p => Relevant(p) && !PathRules.IsExcluded(p, settings, isDirectory: true) && !localSnapshot.IsUnavailable(p) &&
                 !(registrationRecovery.Contains("D:" + p) && !localSnapshot.Directories.Contains(p) && remoteDirectories.ContainsKey(p)) &&
                 (!localSnapshot.Directories.Contains(p) || !remoteDirectories.ContainsKey(p))).Select(p => "D:" + p)).ToList();
-        var massDelete = deletions.Count >= 10 && deletions.Count > (baseline.Count + directoryBaseline.Count) / 4;
+        // Only live remote objects can be removed from storage. Absent
+        // cloud versions must never turn a local decision into remote approval.
+        var outbound = deletions.Count(p => p[0] == 'F' ? remote.ContainsKey(p[2..]) : remoteDirectories.ContainsKey(p[2..]));
+        var massDelete = outbound >= 10 && outbound > (baseline.Count + directoryBaseline.Count) / 4;
         // A cloud change must be reviewed before it restores a locally deleted file or subtree.
         // Infer a removed subtree from a previously verified entry, outside registration recovery.
         var missingFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -659,6 +704,15 @@ public sealed partial class SyncEngine : IAsyncDisposable
             if (p[0] == 'D' && !localSnapshot.Directories.Contains(path)) missingFolders.Add(path);
             if (!local.ContainsKey(path) && !localSnapshot.Directories.Contains(path)) TrackMissingAncestors(path);
         }
+        var folderGroups = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        (Guid Id, int Depth)? GroupFor(string relative)
+        {
+            if (settings.PermanentlyDeleteCloudHistory || missingFolders.Count == 0) return null;
+            var root = Ancestors(relative).Prepend(relative).LastOrDefault(missingFolders.Contains);
+            if (root is null) return null;
+            if (!folderGroups.TryGetValue(root, out var id)) folderGroups.Add(root, id = Guid.NewGuid());
+            return (id, relative[root.Length..].Count(c => c == '/'));
+        }
         var residuals = remote.Where(it => Relevant(it.Key) && !local.ContainsKey(it.Key) && !registrationRecovery.Contains("F:" + it.Key) &&
             (baseline.TryGetValue(it.Key, out var prior) ? prior.Remote.FileId != it.Value.FileId :
                 Ancestors(it.Key).Any(missingFolders.Contains)))
@@ -670,28 +724,90 @@ public sealed partial class SyncEngine : IAsyncDisposable
         {
             var key = item[2..];
             var version = item[0] == 'D' ? remoteDirectories.GetValueOrDefault(key)?.FileId : remote.GetValueOrDefault(key)?.FileId;
-            review.Add(item + "\0" + (version ?? "<absent>"));
+            if (version is not null) review.Add(item + "\0" + version);
         }
         foreach (var (path, file) in residuals)
             review.Add((file.Key.EndsWith('/') ? "D:" : "F:") + path + "\0" + file.FileId);
+        // A kept path is an explicit local-only decision. Keep it out of
+        // both synchronization directions until the owner opts back in.
+        var origins = new Dictionary<string, TrashOrigin>(StringComparer.OrdinalIgnoreCase);
+        if (deletions.Any(p => local.ContainsKey(p[2..]) || localSnapshot.Directories.Contains(p[2..])) &&
+            _cloud.ListTrashAsync(settings.BucketId, settings.Prefix, ct) is { } receipts)
+        {
+            async IAsyncEnumerable<(string Path, CloudObject File)> Inspect()
+            {
+                await foreach (var item in VisibleTrashAsync(receipts, settings, ct))
+                {
+                    var name = item.Path.TrimEnd('/');
+                    var prior = item.Path.EndsWith('/') ? directoryBaseline.GetValueOrDefault(name)?.Remote : baseline.GetValueOrDefault(name)?.Remote;
+                    if (item.File.TrashOrigin is { } origin && prior?.FileId == origin.Version &&
+                        !remote.ContainsKey(name) && !remoteDirectories.ContainsKey(name) &&
+                        (origin.Folder is null || name.StartsWith(origin.Folder + "/", StringComparison.Ordinal) ||
+                         item.Path.EndsWith('/') && name == origin.Folder))
+                        origins[name] = origin;
+                    yield return item;
+                }
+            }
+            try
+            {
+                if (_placeholders is ICloudTrashView view) await view.RefreshTrashAsync(Inspect(), ct);
+                else await foreach (var _ in Inspect()) { }
+                _trashReadThisCycle = true;
+                _refreshTrash = false;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                _refreshTrash = true;
+                ScheduleTrashRetry();
+                System.Diagnostics.Trace.TraceWarning("Trash metadata unavailable (0x{0:X8}).", e.HResult);
+            }
+        }
         var inbound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (settings.ReviewRemoteChanges)
         {
             foreach (var (path, previous) in baseline)
-                if (Relevant(path) && local.ContainsKey(path) && !PathRules.IsExcluded(path,settings) && !localSnapshot.IsUnavailable(path) &&
+                if (Relevant(path) && local.TryGetValue(path, out var disk) && (disk.Hydrated || disk.HasLocalChanges || remote.ContainsKey(path)) &&
+                    !PathRules.IsExcluded(path,settings) && !localSnapshot.IsUnavailable(path) &&
                     previous.Remote.FileId != remote.GetValueOrDefault(path)?.FileId)
                     inbound.Add("F:" + path);
+            foreach (var marker in directoryBaseline.Keys)
+                if (Relevant(marker) && localSnapshot.Directories.Contains(marker) && !remoteDirectories.ContainsKey(marker) &&
+                    !PathRules.IsExcluded(marker, settings, isDirectory: true) && !localSnapshot.IsUnavailable(marker) &&
+                    !remote.ContainsKey(marker))
+                    inbound.Add("D:" + marker);
             foreach (var item in inbound)
                 review.Add(item + "\0" + (remote.GetValueOrDefault(item[2..])?.FileId ?? "<absent>"));
         }
         if (!massDelete && residuals.Length == 0 && inbound.Count > 0)
             review.RemoveWhere(item => !inbound.Contains(item[..item.IndexOf('\0')]));
         var needsReview = massDelete || residuals.Length > 0 || inbound.Count > 0;
-        bool approved;
+        // A deleted cloud version cannot be deleted a second time. Tie the
+        // decision to the exact previous version and the local copy reviewed.
+        var localDeletions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in baseline.Keys)
+        {
+            if (!local.TryGetValue(path, out var disk) || !disk.Hydrated || remote.ContainsKey(path) ||
+                !review.Remove("F:" + path + "\0<absent>")) continue;
+            var key = $"F:{path}\0<absent>\0{baseline[path].Remote.FileId}\0{disk.Size}\0{disk.WriteUtc.UtcTicks}\0{origins.GetValueOrDefault(path)?.Folder}";
+            localDeletions.Add(key);
+            review.Add(key);
+        }
+        foreach (var item in inbound.Where(item => item.StartsWith("D:", StringComparison.Ordinal)))
+        {
+            var path = item[2..];
+            var key = $"{item}\0<absent>\0{directoryBaseline[path].Remote.FileId}\0{origins.GetValueOrDefault(path)?.Folder ?? path}";
+            review.Remove(item + "\0<absent>");
+            review.Add(key);
+            localDeletions.Add(key);
+        }
+        bool approved, keepApproved;
         Guid? newReview = null;
         lock (_stateGate)
         {
-            approved = _approvedDeletionReview?.SetEquals(review) == true;
+            approved = _approvedDeletionReview?.SetEquals(review) == true && _localDeletions.SetEquals(localDeletions);
+            keepApproved = approved && _keepApproved;
+            _keepApproved = false;
+            _localDeletions = localDeletions;
             if (!needsReview || approved) _reviewId = null;
             else if (_reviewId is null || _pendingDeletionReview?.SetEquals(review) != true)
                 newReview = _reviewId = Guid.NewGuid();
@@ -705,7 +821,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             _approvedDeletionReview = null;
         }
         if (newReview.HasValue)
-            RecordReview(review, newReview.Value);
+            RecordReview(review, newReview.Value, localDeletions.SetEquals(review));
         if (approved) Record(ActivityKind.Information, "", $"Approved {review.Count:N0} pending {(review.Count == 1 ? "change" : "changes")} for this sync folder.");
         var waitingForReview = needsReview && !approved;
         var deferred = waitingForReview
@@ -732,7 +848,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     Wake();
                     continue;
                 }
-                await DeleteReviewedAsync(settings, file, ct);
+                await DeleteReviewedAsync(settings, file, ct, GroupFor(relative));
                 (directory ? remoteDirectories : remote).Remove(relative);
                 Record(ActivityKind.Delete, relative, DeletionDetail(settings));
             }
@@ -745,6 +861,15 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 Record(ActivityKind.Error, relative, error.Message);
             }
         }
+        // A newly created file inside a deleted folder must not recreate the
+        // folder remotely while its owner is deciding what to do with it.
+        var pendingRoots = localDeletions.Select(key => key[(key.LastIndexOf('\0') + 1)..])
+            .Where(p => p.Length > 0).Select(p => p + "/").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (pendingRoots.Count > 0 && (waitingForReview || keepApproved))
+        {
+            foreach (var p in localSnapshot.Directories.Where(p => Held(pendingRoots, p))) deferred.Add("D:" + p);
+            foreach (var p in local.Keys.Where(p => Held(pendingRoots, p) && !baseline.ContainsKey(p))) deferred.Add("F:" + p);
+        }
         var handledMoves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (replacements is null && _cloud is ICloudMoveStore mover && _placeholders is IMovePlaceholderService native)
         {
@@ -753,7 +878,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             // a delete or an upload. An unrelated file with matching bytes is not a rename.
             foreach (var (target, disk) in local.Where(p => p.Value.IsPlaceholder && !baseline.ContainsKey(p.Key)).ToArray())
             {
-                if (PathRules.IsExcluded(target, settings) || localSnapshot.IsUnavailable(target)) continue;
+                if (deferred.Contains("F:" + target) || Held(kept, target) || PathRules.IsExcluded(target, settings) || localSnapshot.IsUnavailable(target)) continue;
                 var path = PathRules.FullPath(settings.RootPath, target);
                 string? source = null;
                 try
@@ -825,6 +950,22 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 }
             }
         }
+        var newlyKept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedParents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in localDeletions.Where(key => key.StartsWith("D:", StringComparison.Ordinal)))
+        {
+            var relative = ReviewPath(entry);
+            var folder = entry[(entry.LastIndexOf('\0') + 1)..];
+            if (keepApproved)
+            {
+                _manifest.RemoveDirectory(relative, folder + "/");
+                newlyKept.Add(folder + "/");
+            }
+            else if (approved)
+                removedParents.UnionWith(Ancestors(relative).Where(p => p.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
+                    p.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)));
+        }
+        var approvedLocal = approved ? localDeletions.Select(ReviewPath).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
         var uploads = new List<string>();
         var downloads = new List<RemoteChange>();
         if (replacements is null) SetStatus(_snapshot with { Message = "Comparing local and cloud files" });
@@ -853,12 +994,31 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     if (last is null) continue;
                     if (disk is not null)
                     {
-                        if (!await TryMoveUnchangedFileToRecoveryAsync(path, relative, last, ct))
+                        var reviewedLocal = approvedLocal.Contains(relative);
+                        if ((reviewedLocal && keepApproved) || !await TryMoveUnchangedFileToRecoveryAsync(path, relative, last, ct))
                         {
-                            // The deleted cloud file has no competing contents at this path. Keep
-                            // the local edit and baseline in place until its upload is verified.
-                            uploads.Add(relative);
+                            if (reviewedLocal)
+                            {
+                                // Never silently undo a Web deletion by re-uploading an edited copy.
+                                if (!ReadLocal(path).Hydrated) throw new IOException("The local copy is no longer available.");
+                                if (_placeholders is ILocalCopyPreserver preserver) preserver.KeepLocal(path);
+                                var hold = origins.GetValueOrDefault(relative)?.Folder is { } folder
+                                    ? folder + "/" : relative;
+                                _manifest.Remove(relative, hold);
+                                newlyKept.Add(hold);
+                                _cloudIndex?.TryRemove(last.Remote.Key, out _);
+                                Record(ActivityKind.Information, relative, keepApproved ?
+                                    "Kept on this PC only. Resume from Folder backup to sync again." :
+                                    "The file changed locally. Kept on this PC only.");
+                            }
+                            else uploads.Add(relative);
                             continue;
+                        }
+                        if (origins.TryGetValue(relative, out var receipt))
+                        {
+                            if (receipt.Folder is { } deletedRoot)
+                                removedParents.UnionWith(Ancestors(relative).Where(p => p.Equals(deletedRoot, StringComparison.OrdinalIgnoreCase) ||
+                                    p.StartsWith(deletedRoot + "/", StringComparison.OrdinalIgnoreCase)));
                         }
                         Record(ActivityKind.Delete, relative, "Moved to Recovery after confirming the file was removed from cloud storage.");
                     }
@@ -871,7 +1031,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     if (last is not null && cloud.FileId == last.Remote.FileId && !registrationRecovery.Contains("F:" + relative))
                     {
                         if (!IsAbsent(path)) { Wake(); continue; }
-                        await DeleteReviewedAsync(settings, cloud, ct);
+                        await DeleteReviewedAsync(settings, cloud, ct, GroupFor(relative));
                         _manifest.Remove(relative);
                         _cloudIndex?.TryRemove(last.Remote.Key, out _);
                         if (_removedLeaves.Count >= 256) _removedLeaves.Clear();
@@ -975,12 +1135,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
             SetStatus(_snapshot with { Pending = remaining, Message = "Backing up preserved local edits" });
             await UploadPipelineAsync(copies, settings, limits.Uploads, FinishTransfer, ct);
         }
+        kept.UnionWith(newlyKept);
+        Volatile.Write(ref _localOnly, kept.Order(StringComparer.OrdinalIgnoreCase).ToArray());
         // A conflict copy creates a new name and needs the ordinary hierarchy pass.
         if (preservedEdits.Count > 0) replacements = null;
         var final = replacements is null ? _manifest.ReadAll() :
             replacements.Keys.SelectMany(p => _manifest.ReadAll(p)).ToDictionary(e => e.Key, e => e.Value, StringComparer.OrdinalIgnoreCase);
         if (replacements is null)
-            errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Where(final.ContainsKey), deferred, settings, PendingPath, affected, ct);
+            errors += await ReconcileDirectoriesAsync(localSnapshot, remoteDirectories, directoryBaseline, remote.Keys.Concat(kept).Concat(deferred.Select(p => p[2..])), removedParents, kept, deferred, settings, PendingPath, GroupFor, affected, ct);
         // Recheck the paths we changed for disk usage. The watcher owns changes that arrived during this pass.
         var touched = scheduledUploads.Select(x => x.Relative).Concat(downloads.Select(x => x.Relative))
             .Concat(preservedEdits.Select(x => x.Relative)).Concat(local.Keys.Where(p => !final.ContainsKey(p))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -1010,7 +1172,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             foreach (var folder in candidates.OrderByDescending(p => p.Length))
             {
                 ct.ThrowIfCancellationRequested();
-                if (pendingFolders.ContainsKey(folder) || localSnapshot.IsUnavailable(folder) || PathRules.IsExcluded(folder, settings, true) || WasRemovedDuringPass(folder))
+                if (Held(kept, folder) || pendingFolders.ContainsKey(folder) || localSnapshot.IsUnavailable(folder) || PathRules.IsExcluded(folder, settings, true) || WasRemovedDuringPass(folder))
                 {
                     _deferredFolderStatus.Remove(folder);
                     continue;
@@ -1127,6 +1289,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
     {
         var settings = _settings;
         var previous = _snapshot;
+        if (LocalOnly.Count > 0)
+        {
+            var held = _manifest.KeptLocal();
+            if (changes.Any(p => Held(held, p))) return false;
+        }
         if (_localInventory is not { } snapshot || changes.Length > 64 ||
             previous.State != ClientState.UpToDate && _outstanding.Count == 0 && !snapshot.Conflicts.Any ||
             changes.Any(p => _stopped.ContainsKey(p) || _outstanding.Contains(p) || Ancestors(p).Any(_outstanding.Contains))) return false;
@@ -1328,7 +1495,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private static bool IsUnavailableScanError(Exception error) => error is IOException or UnauthorizedAccessException or
         System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
 
-    private async Task DeleteReviewedAsync(AppSettings settings, CloudObject file, CancellationToken ct)
+    private async Task DeleteReviewedAsync(AppSettings settings, CloudObject file, CancellationToken ct, (Guid Id, int Depth)? group)
     {
         var permanent = settings.PermanentlyDeleteCloudHistory;
         var path = file.Key[settings.Prefix.Length..].TrimEnd('/');
@@ -1344,7 +1511,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     State = ClientState.Syncing, Message = message, Deletion = value,
                     DeletionItem = CloudDeletion.Item("delete:" + settings.RootPath + "|" + path, _rootName,
                         settings.RootPath, path, message, value) with { Control = control }
-                }), control.Token, control);
+                }), control.Token, control, group);
             if (!permanent) _refreshTrash = true;
         }
         catch (OperationCanceledException) when (control.IsStopping && !ct.IsCancellationRequested)
@@ -1362,13 +1529,20 @@ public sealed partial class SyncEngine : IAsyncDisposable
         var token = control.Token;
         var settings = _settings;
         var path = ".cloudinlet/" + relative;
-        if (!await _cycleGate.WaitAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false))
-            throw new IOException("Sync is busy. Try deleting this Trash item again.");
+        if (!await _cycleGate.WaitAsync(0, token).ConfigureAwait(false))
+        {
+            QueueTrashRequest(settings, path, item);
+            return;
+        }
         var prior = _snapshot;
         try
         {
-            if (_paused || _policy() is not null || FeedScope(_settings) != FeedScope(settings))
-                throw new IOException("Resume this backup before permanently deleting from Trash.");
+            if (TrashScope(_settings) != TrashScope(settings)) throw new IOException("The backup location changed.");
+            if (_paused || _policy() is not null)
+            {
+                QueueTrashRequest(settings, path, item);
+                return;
+            }
             var progress = new CloudDeletionProgress(CloudDeletionStage.DeletingVersions, TotalVersions: 1);
             SetStatus(prior with
             {
@@ -1379,6 +1553,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
             token.ThrowIfCancellationRequested();
             await _cloud.PurgeTrashItemAsync(settings.BucketId, settings.Prefix, item, token).ConfigureAwait(false);
             Record(ActivityKind.Delete, path, "Permanently deleted this version from cloud Trash.");
+            RequestTrashRefresh();
+        }
+        catch (Exception error) when (!control.IsStopping && !request.IsCancellationRequested && !_lifetime.IsCancellationRequested &&
+            (TrashNetworkError(error) || error is OperationCanceledException && stop.IsCancellationRequested))
+        {
+            QueueTrashRequest(settings, path, item);
         }
         catch (Exception error)
         {
@@ -1402,13 +1582,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
         try
         {
             var items = _cloud.ListTrashAsync(settings.BucketId, settings.Prefix, ct);
-            if (items is not null) await view.RefreshTrashAsync(items, ct);
+            if (items is not null) await view.RefreshTrashAsync(VisibleTrashAsync(items, settings, ct), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { _refreshTrash = true; throw; }
         catch (Exception error)
         {
             // A failed projection cannot invalidate the live sync checkpoint.
             _refreshTrash = true;
+            ScheduleTrashRetry();
             System.Diagnostics.Trace.TraceWarning("Cloud Trash refresh will retry (0x{0:X8}).", error.HResult);
         }
     }
@@ -1420,8 +1601,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _cloud.GetCurrentObjectAsync(bucketId, key, ct);
 
     private async Task<int> ReconcileDirectoriesAsync(LocalSnapshot snapshot, Dictionary<string, CloudObject> remote,
-        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, IEnumerable<string> verifiedFiles, IReadOnlySet<string> deferred,
-        AppSettings settings, Action<string> pendingPath, HashSet<string>? affected, CancellationToken ct)
+        IReadOnlyDictionary<string, SyncDirectoryEntry> baseline, IEnumerable<string> verifiedFiles, IReadOnlySet<string> removedParents, IReadOnlySet<string> kept, IReadOnlySet<string> deferred,
+        AppSettings settings, Action<string> pendingPath, Func<string, (Guid Id, int Depth)?> groupFor, HashSet<string>? affected, CancellationToken ct)
     {
         var errors = 0;
         var local = snapshot.Directories;
@@ -1436,7 +1617,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         // Children first: remote folder removal only removes truly empty directories, never their data.
         var touchedParents = affected?.SelectMany(Ancestors).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var paths = local.Concat(remote.Keys).Concat(baseline.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(p => (affected is null || affected.Contains(p) || touchedParents!.Contains(p) || Ancestors(p).Any(affected.Contains)) && !deferred.Contains("D:" + p) && !PathRules.IsExcluded(p, settings, isDirectory: true) && !snapshot.IsUnavailable(p))
+            .Where(p => (affected is null || affected.Contains(p) || touchedParents!.Contains(p) || Ancestors(p).Any(affected.Contains)) && !Held(kept, p) && !deferred.Contains("D:" + p) && !PathRules.IsExcluded(p, settings, isDirectory: true) && !snapshot.IsUnavailable(p))
             .OrderBy(p => local.Contains(p) || !baseline.ContainsKey(p))
             .ThenByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         var checkedFolders = 0;
@@ -1468,16 +1649,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 if (WasRemovedDuringPass(relative) || existedInSnapshot && IsAbsent(path)) { Wake(); continue; }
                 if (cloud is null)
                 {
-                    if (last is not null)
+                    if (last is not null || removedParents.Contains(relative))
                     {
-                        if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+                        if (!impliedFolders.Contains(relative) && Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
                         {
                             Directory.Delete(path, recursive: false);
                             snapshot.Directories.Remove(relative); _inventoryWrites.Add(relative);
-                            Record(ActivityKind.Delete, relative, "Removed an empty local folder after its cloud folder marker was deleted.");
+                            Record(ActivityKind.Delete, relative, "Removed an empty folder after its cloud contents were removed.");
                         }
-                        _manifest.RemoveDirectory(relative);
-                        _cloudIndex?.TryRemove(last.Remote.Key, out _);
+                        if (last is not null)
+                        {
+                            _manifest.RemoveDirectory(relative);
+                            _cloudIndex?.TryRemove(last.Remote.Key, out _);
+                        }
                     }
                     else if (existedInSnapshot && !impliedFolders.Contains(relative) && Volatile.Read(ref _folderRemovedDuringScan) == 0)
                     {
@@ -1497,7 +1681,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     !registrationRecovery.Contains("D:" + relative))
                 {
                     ReportFolderOperation("Syncing deleted folder", relative);
-                    await DeleteReviewedAsync(settings, cloud, ct);
+                    await DeleteReviewedAsync(settings, cloud, ct, groupFor(relative));
                     _manifest.RemoveDirectory(relative);
                     _cloudIndex?.TryRemove(last.Remote.Key, out _);
                     Record(ActivityKind.Delete, relative, DeletionDetail(settings));

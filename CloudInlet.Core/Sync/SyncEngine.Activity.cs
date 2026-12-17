@@ -59,10 +59,12 @@ public sealed partial class SyncEngine
 
     public static string ReviewPath(string version) => version[2..version.IndexOf('\0')];
 
-    private void RecordReview(HashSet<string> versions, Guid id)
+    private void RecordReview(HashSet<string> versions, Guid id, bool localCopies)
     {
         var first = versions.Select(ReviewPath).Order(StringComparer.OrdinalIgnoreCase).First();
-        var message = versions.Count == 1
+        var message = localCopies
+            ? "Removed from cloud storage. Choose whether to keep the local copies on this PC."
+            : versions.Count == 1
             ? "Review this change before CloudInlet applies it."
             : $"Review {versions.Count:N0} changes in this sync folder before applying them.";
         _activity(new(DateTimeOffset.UtcNow, ActivityKind.Review, first, message) { SyncActionId = id });

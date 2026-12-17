@@ -17,8 +17,18 @@ using static CloudInlet.Windows.CloudFiles.CloudFilesNative;
 namespace CloudInlet.Windows.CloudFiles;
 
 /// <summary>Native Cloud Files provider. The OS owns cache residency, pinning, and Storage Sense eviction.</summary>
-public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILocalChangeJournal, ICloudTrashView
+public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILocalChangeJournal, ICloudTrashView, CloudInlet.Core.Sync.ILocalCopyPreserver
 {
+    public void KeepLocal(string path)
+    {
+        path = ValidateFilePath(path);
+        if (!IsPlaceholder(path)) return;
+        using var handle = Open(path, exclusive: true);
+        if (!IsHydrated(path)) throw new IOException("The local copy is no longer available.");
+        Check(CfRevertPlaceholder(handle, 0, IntPtr.Zero));
+        if (IsPlaceholder(path)) throw new IOException("Windows could not detach the local copy.");
+    }
+
     // Provider identity survives the product rename; changing it would orphan existing Windows placeholders.
     public static readonly Guid ProviderId = new("cb8ba37b-49da-4693-a2be-bf88b98c6225");
     private static readonly SemaphoreSlim ResidencyOperations = new(16);
@@ -202,7 +212,7 @@ public sealed partial class WindowsPlaceholderService : IPlaceholderService, ILo
             {
                 var metadata = GetMetadata(file);
                 if (file.IsTrashPlaceholder)
-                    metadata.BasicInfo.FileAttributes |= (uint)(FileAttributes.ReadOnly | FileAttributes.NotContentIndexed);
+                    metadata.BasicInfo.FileAttributes |= (uint)FileAttributes.NotContentIndexed;
                 var pinned = GCHandle.Alloc(identity, GCHandleType.Pinned);
                 try
                 {

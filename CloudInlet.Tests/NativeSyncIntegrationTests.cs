@@ -38,13 +38,19 @@ public sealed class NativeSyncIntegrationTests
             {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
                 ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference='Stop'; $p=$env:CLOUDINLET_FIXTURE; [IO.File]::SetAttributes($p, [IO.File]::GetAttributes($p) -band (-bnot [IO.FileAttributes]::ReadOnly)); [IO.File]::Delete($p)" }
+                    "$ErrorActionPreference='Stop'; $p=$env:CLOUDINLET_FIXTURE; [IO.File]::Delete($p)" }
             };
             start.Environment["CLOUDINLET_FIXTURE"] = path;
             using var process = System.Diagnostics.Process.Start(start)!;
             await process.WaitForExitAsync();
             return process.ExitCode;
         }
+        Assert.IsFalse(File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly));
+        // An old installation may have left a read-only placeholder behind.
+        File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+        await h.Placeholders.RefreshTrashAsync(Items(), default);
+        Assert.IsFalse(File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly));
+        Assert.IsFalse(h.Placeholders.IsHydrated(path));
         h.Cloud.BlockPurge = true;
         Assert.AreNotEqual(0, await DeleteOutsideProvider(), "An unconfirmed purge must keep its placeholder.");
         Assert.IsTrue(File.Exists(path));
@@ -58,9 +64,61 @@ public sealed class NativeSyncIntegrationTests
         Assert.IsTrue(File.Exists(other));
         Assert.IsFalse(h.Placeholders.IsHydrated(other));
         h.Cloud.PurgeRequest = null;
+        path = other;
+        h.Cloud.OfflinePurge = true;
+        Assert.AreEqual(0, await DeleteOutsideProvider());
+        Assert.IsFalse(File.Exists(path));
+        Assert.IsTrue(h.History.Any(e => e.Kind == ActivityKind.Waiting && e.Message.Contains("queued")));
+        await h.RestartAsync();
+        h.Cloud.PurgeRequest = null;
+        h.Cloud.OfflinePurge = false;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(second.FileId, h.Cloud.PurgeRequest?.FileId);
+        h.Cloud.PurgeRequest = null;
+        await h.Engine.SyncNowAsync();
+        Assert.IsNull(h.Cloud.PurgeRequest, "Confirmed requests must not replay.");
         await h.Placeholders.RefreshTrashAsync(Empty(), default);
         Assert.IsNull(h.Cloud.PurgeRequest, "Refreshing a stale projection is never a purge.");
         static async IAsyncEnumerable<(string, CloudObject)> Empty() { await Task.Yield(); yield break; }
+    }
+
+    [TestMethod]
+    [Timeout(60000)]
+    public async Task NativeFolderReceiptsAndStaleVersionsMatchWebAfterRefresh()
+    {
+        await using var h = await Harness.CreateAsync();
+        var first = h.Cloud.Seed(".cloudinlet/trash/v1/a", "older");
+        var latest = h.Cloud.Seed(".cloudinlet/trash/v1/b", "newer");
+        var marker = h.Cloud.Seed(".cloudinlet/trash/v1/c", "");
+        async IAsyncEnumerable<(string, CloudObject)> Items(bool prior, bool fail = false)
+        {
+            await Task.Yield();
+            yield return ("Shares/IT/sub/file.txt", (prior ? first : latest) with { TrashOrigin = new("original", "Shares/IT", "group") });
+            yield return ("Shares/empty/", marker with { TrashOrigin = new("folder", "Shares/empty", "empty") });
+            if (fail) throw new IOException("Interrupted second page");
+        }
+        var path = h.Path(".cloudinlet/IT/sub/file.txt");
+        await h.Placeholders.RefreshTrashAsync(Items(true), default);
+        Assert.IsFalse(Directory.Exists(h.Path(".cloudinlet/Shares")));
+        Assert.IsTrue(Directory.Exists(h.Path(".cloudinlet/empty")));
+        await Assert.ThrowsExceptionAsync<IOException>(() => h.Placeholders.RefreshTrashAsync(Items(false,true), default));
+        Assert.AreEqual(first.FileId, h.Placeholders.ReadMoveIdentity(path)?.FileId);
+        await h.Placeholders.RefreshTrashAsync(Items(false), default);
+        Assert.AreEqual(latest.FileId, h.Placeholders.ReadMoveIdentity(path)?.FileId);
+        Assert.IsFalse(h.Placeholders.IsHydrated(path));
+        Assert.AreEqual(1, Directory.GetFiles(h.Path(".cloudinlet/IT/sub")).Length);
+        Assert.IsNull(h.Cloud.PurgeRequest);
+        var start = new System.Diagnostics.ProcessStartInfo("pwsh.exe")
+        {
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; [IO.Directory]::Delete($env:CLOUDINLET_FIXTURE)" }
+        };
+        start.Environment["CLOUDINLET_FIXTURE"] = h.Path(".cloudinlet/empty");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        await process.WaitForExitAsync();
+        Assert.AreEqual(0, process.ExitCode);
+        Assert.AreEqual(marker.FileId, h.Cloud.PurgeRequest?.FileId);
     }
 
     [TestMethod]
@@ -156,6 +214,29 @@ public sealed class NativeSyncIntegrationTests
         Assert.IsFalse(h.Placeholders.HasLocalChanges(path));
         await h.Placeholders.FreeSpaceAsync(path);
         Assert.AreEqual("BBBB", await File.ReadAllTextAsync(path));
+    }
+
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task NativeKeptFileIsDetachedAndNeverReuploaded()
+    {
+        await using var h = await Harness.CreateAsync();
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket", ReviewRemoteChanges = true });
+        h.Cloud.Seed("report.txt", "keep these bytes");
+        await h.Engine.SyncNowAsync();
+        var path = h.Path("report.txt");
+        Assert.AreEqual("keep these bytes", await File.ReadAllTextAsync(path));
+        h.Cloud.Remove("report.txt");
+        await h.Engine.SyncNowAsync();
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview(), keepLocal: true);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("report.txt", h.Engine.LocalOnly.SingleOrDefault(), h.Snapshot.Message);
+        Assert.IsFalse(h.Placeholders.IsPlaceholder(path));
+        Assert.AreEqual("keep these bytes", await File.ReadAllTextAsync(path));
+        await File.WriteAllTextAsync(path, "kept edit");
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual("kept edit", await File.ReadAllTextAsync(path));
+        Assert.AreEqual("report.txt", h.Engine.LocalOnly.Single());
     }
 
     [TestMethod]
@@ -521,11 +602,12 @@ public sealed class NativeSyncIntegrationTests
             lock (_gate) { _latest[file.Key] = file; _versions[file.FileId] = bytes; }
             return file;
         }
-        public bool BlockPurge, CancelDownload;
+        public bool BlockPurge, OfflinePurge, CancelDownload;
         public CloudObject? PurgeRequest;
         public Task PurgeTrashItemAsync(string bucketId, string prefix, CloudObject expected, CancellationToken token)
         {
             PurgeRequest = expected;
+            if (OfflinePurge) throw new HttpRequestException("The network is offline.");
             if (BlockPurge) throw new IOException("Storage refused this deletion.");
             return Task.CompletedTask;
         }

@@ -775,6 +775,7 @@
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="BackupAside" Grid.Column="1" Spacing="22">
+                                    <StackPanel x:Name="LocalOnlyItems" Visibility="Collapsed" Spacing="8" />
                                     <StackPanel x:Name="BackupSummary" Spacing="12">
                                         <Grid MinHeight="32">
                                             <TextBlock Text="Destination" VerticalAlignment="Center" Style="{StaticResource CloudInletSectionHeadingStyle}"

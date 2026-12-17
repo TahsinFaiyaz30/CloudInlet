@@ -117,8 +117,47 @@ public sealed partial class MainWindow
             tile.Visibility = expanded || shown.Contains(name) ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private (CloudInlet.Core.Sync.SyncEngine Engine, string Relative)[] _shownLocalOnly = [];
+    private void UpdateLocalOnly()
+    {
+        var items = _controller.LocalOnlyItems().ToArray();
+        if (_shownLocalOnly.SequenceEqual(items)) return;
+        _shownLocalOnly = items;
+        LocalOnlyItems.Children.Clear();
+        LocalOnlyItems.Visibility = items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (items.Length == 0) return;
+        LocalOnlyItems.Children.Add(new TextBlock { Text = "On this PC only", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        LocalOnlyItems.Children.Add(SourceImportDialog.Text("Backup stays off for these items until you resume it.", true));
+        foreach (var (engine, relative) in items)
+        {
+            var full = System.IO.Path.Combine(engine.RootPath, relative.TrimEnd('/').Replace('/', '\\'));
+            var content = new StackPanel { Spacing = 2 };
+            content.Children.Add(SourceImportDialog.Text(full));
+            content.Children.Add(SourceImportDialog.Text("Resume backup", true));
+            var button = new Button { Content = ConnectorBranding.WithIcon(content,
+                FluentIcons.Create(relative.EndsWith('/') ? "folder" : "document", 22)),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(button, "Resume backup for " + full);
+            ToolTipService.SetToolTip(button, "Resume backup");
+            button.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (await ShowModalAsync(new ContentDialog { Title = "Resume backup?", CloseButtonText = "Cancel",
+                        Content = SourceImportDialog.Text(full + Environment.NewLine + "Local files may be uploaded again. Changes will sync both ways."),
+                        PrimaryButtonText = "Resume backup" }) != ContentDialogResult.Primary) return;
+                    await engine.ResumeLocalBackupAsync(relative);
+                    UpdateLocalOnly();
+                }
+                catch (Exception error) { if (!_closed) ShowError(error); }
+            };
+            LocalOnlyItems.Children.Add(button);
+        }
+    }
+
     private void UpdateBackupSummary()
     {
+        UpdateLocalOnly();
         var settings = BackupSettings;
         BackupSummary.Visibility = BackupFoldersView.Visibility = settings.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         BackupConnectInfo.Visibility = settings.IsConfigured ? Visibility.Collapsed : Visibility.Visible;

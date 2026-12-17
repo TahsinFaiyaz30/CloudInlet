@@ -781,6 +781,9 @@ public sealed partial class ClientController : IAsyncDisposable
 
     internal bool RetryActivity(Guid id) => SyncEngines.Any(engine => engine.Retry(id));
 
+    internal IEnumerable<(SyncEngine Engine, string Relative)> LocalOnlyItems() =>
+        SyncEngines.SelectMany(engine => engine.LocalOnly.Select(relative => (engine, relative)));
+
     internal IReadOnlyList<(SyncEngine Engine, SyncEngine.DeletionReview Review)> PendingDeletionReviews() =>
         SyncEngines
             .Select(engine => (Engine: engine, Review: engine.CaptureDeletionReview()))
