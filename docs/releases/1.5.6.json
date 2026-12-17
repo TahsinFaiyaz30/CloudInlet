@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.6",
+  "previousTag": "v1.5.5",
+  "summary": "Check your backups from the new Home page and share files directly from Windows.",
+  "categories": [
+    {
+      "title": "Home and tray",
+      "items": [
+        {
+          "text": "Home brings sync progress, storage use, backed-up folders and recent changes together. Jump straight to a folder, review a problem or start a transfer.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885"
+          ]
+        },
+        {
+          "text": "The tray panel keeps a consistent portrait size as activity changes. Scroll through recent files while the controls stay in place.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Sharing from Windows",
+      "items": [
+        {
+          "text": "Open Share from Home, the tray or Windows Share without bringing up the full app. Store installs also get Share with CloudInlet on the Explorer menu for files and folders.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885",
+            "1f7696640f684c6ab582f58968f42b0eccfcabc5"
+          ]
+        },
+        {
+          "text": "Review who can open a link and when it expires. Choose Permanent when the connector confirms Web access has no end date. Revoking the link or ending storage access still stops sharing.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885"
+          ]
+        },
+        {
+          "text": "Shorten a link or switch back to the full address. Copy link retries a busy clipboard and lets you copy manually if needed.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Cloud services",
+      "items": [
+        {
+          "text": "Find automatic updates beside the update status. Hover over connector features, release notes and detail rows to animate their icons when Windows animations are enabled.",
+          "commits": [
+            "2413d1a4261fab47be65cfef1421ef1e880ee885"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update through your existing installation channel. Microsoft Store updates arrive after approval.",
+    "For self-hosted CloudInlet Web, update the server to use short links and supported permanent links."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build completed with no warnings. All 1,470 non-live tests and 153 release automation checks passed.",
+      "Light and dark WinUI checks covered Home, the tray, sharing and connectors. The Explorer command and MSIX registration were checked in isolation.",
+      "Live provider accounts, installed Store upgrades and Microsoft certification were outside these local checks."
+    ],
+    "links": [
+      {
+        "label": "Home layout checks",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/2413d1a4261fab47be65cfef1421ef1e880ee885/CloudInlet/MainWindow.HomeValidation.cs"
+      },
+      {
+        "label": "Sharing tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/2413d1a4261fab47be65cfef1421ef1e880ee885/CloudInlet.Tests/WebWorkspaceTests.cs"
+      },
+      {
+        "label": "Explorer command validation",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/1f7696640f684c6ab582f58968f42b0eccfcabc5/packaging/ExplorerCommand/TestShareCommand.cpp"
+      }
+    ]
+  }
+}
