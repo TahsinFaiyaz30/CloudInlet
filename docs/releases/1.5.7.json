@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.7",
+  "previousTag": "v1.5.6",
+  "summary": "Choose what stays on this PC after a cloud deletion. Folders stay together in Trash, and Web Activity shows Windows transfer progress sooner.",
+  "categories": [
+    {
+      "title": "Local copies and folder backup",
+      "items": [
+        {
+          "text": "When a cloud item is deleted, choose Keep on this PC, Remove from PC or Decide later. CloudInlet reviews any other changes to cloud storage separately.",
+          "commits": [
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        },
+        {
+          "text": "Kept files and folders stay out of sync across restarts, including new files inside a kept folder. To sync them again, open Folder backup, find On this PC only and select Resume backup.",
+          "commits": [
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        },
+        {
+          "text": "Removing local copies moves unchanged files to Recovery, preserves local edits and cleans up empty folders left by the deletion.",
+          "commits": [
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Trash in Explorer and Web",
+      "items": [
+        {
+          "text": "A deleted folder appears under its own name in Trash. Restore keeps the original location, while Cut and Paste use the destination you chose.",
+          "commits": [
+            "d2f8ee07b0403ddd65731f9a895cfc8ebcf269a8",
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        },
+        {
+          "text": "Delete online-only items from Explorer Trash without downloading them. CloudInlet queues an offline request for the exact version and retries after reconnection, even across a restart.",
+          "commits": [
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        },
+        {
+          "text": "Explorer waits for a complete Trash listing before removing stale entries. Backblaze B2 1.0.16 saves new deletions under the backup folder so Windows and Web can see the same items with different key permissions.",
+          "commits": [
+            "d2f8ee07b0403ddd65731f9a895cfc8ebcf269a8",
+            "984cd484edc42c71012f89403a0386cef300f4b8"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Live activity",
+      "items": [
+        {
+          "text": "Web Activity shows recent byte counts from Windows during cloud copies and restores, including after the viewer reconnects and while the destination is verified.",
+          "commits": [
+            "b76e74ee61da89df768172e50f759524ac2b9e9a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connector support",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Connector SDK 1.9 adds optional folder grouping and original version information for Trash. Providers continue to verify each version before deletion.",
+          "commits": [
+            "d2f8ee07b0403ddd65731f9a895cfc8ebcf269a8"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet through your existing installation channel. Microsoft Store availability depends on approval.",
+    "For shared folder grouping, update Backblaze B2 to 1.0.16 in Cloud services and update any self-hosted Web instance. Older Trash entries outside a restricted key’s location still require access to their original storage prefix."
+  ],
+  "validation": {
+    "items": [
+      "The local Windows Release build had no warnings or errors. All 1,479 non-live tests passed, including native Cloud Files checks for deletion, recovery and keeping local files.",
+      "The release scripts passed 153 assertions. Connector package checks and light and dark Windows review dialogs were tested locally.",
+      "Live storage accounts, installed Store upgrades and Microsoft certification were outside the local checks."
+    ],
+    "links": [
+      {
+        "label": "Native Windows Trash and recovery tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/984cd484edc42c71012f89403a0386cef300f4b8/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "Folder backup tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/984cd484edc42c71012f89403a0386cef300f4b8/CloudInlet.Tests/FolderSyncTests.cs"
+      },
+      {
+        "label": "Web Activity tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b76e74ee61da89df768172e50f759524ac2b9e9a/CloudInlet.Tests/WebWorkspaceTests.cs"
+      }
+    ]
+  }
+}
