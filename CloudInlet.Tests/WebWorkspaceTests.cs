@@ -57,6 +57,30 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task DesktopActivityPublishesActualBytesAndVerificationForFastRestores()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        var location = new TransferLocation("community", "account", "container", "", "public", "Library");
+        await fixture.Store.ConnectLiveAsync(location, new("fixture-v1", null, null), "1.0.0", true, null, default);
+        var reporter = fixture.Store.ActivityFor(location, "public/");
+        using var control = new CloudOperationControl(default);
+        foreach (var n in new long[] { 0, 12, 42 })
+        {
+            var deletion = new CloudDeletionProgress(n == 42 ? CloudDeletionStage.VerifyingCopy : CloudDeletionStage.CopyingInStorage, n, 42);
+            var row = CloudDeletion.Item("secret-id", "Desktop", @"C:\private", "report.pdf", "Restoring", deletion)
+                with { Kind = ActivityKind.Restore, Control = control };
+            reporter.Publish(row);
+            await reporter.DrainAsync();
+            using var data = JsonDocument.Parse(fixture.Calls.Last().Body);
+            var step = data.RootElement.GetProperty("items")[0].GetProperty("step");
+            Assert.AreEqual(n, step.GetProperty("bytes").GetInt64());
+            Assert.AreEqual(42L, step.GetProperty("totalBytes").GetInt64());
+        }
+    }
+
+    [TestMethod]
     public async Task DesktopActivityAcceptsOnlyCommandsForTheMatchingLiveOperation()
     {
         using var fixture = new WorkspaceFixture();

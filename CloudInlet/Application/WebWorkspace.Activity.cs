@@ -25,7 +25,6 @@ internal sealed partial class WebWorkspace
         private readonly object _gate = new();
         private readonly Dictionary<string, Report> _batch = new(StringComparer.Ordinal);
         private Task? _sending;
-        private long _nextProgress;
         private readonly Dictionary<string, (Report Last, CloudOperationControl Control)> _active = new(StringComparer.Ordinal);
         private bool _pulsing;
         private volatile bool _watching;
@@ -91,8 +90,8 @@ internal sealed partial class WebWorkspace
             Queue(item.RelativePath, item.Control?.IsStopping == true ? "cancelling" : phase == "paused" ? "paused" : "running",
                 del?.Stage == CloudDeletionStage.DeletingVersions ? "purge" : item.Kind.ToString().ToLowerInvariant(),
                 new(phase, phase == "pausing" ? "Pausing…" : item.OperationLabel,
-                    copying && del!.BytesCopied > 0 ? del.BytesCopied : transfer ? item.Bytes : null,
-                    copying ? del!.TotalBytes : transfer ? item.TotalBytes : null,
+                    copying || del?.BytesCopied > 0 ? del!.BytesCopied : transfer ? item.Bytes : null,
+                    copying || del?.BytesCopied > 0 ? del!.TotalBytes : transfer ? item.TotalBytes : null,
                     del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control);
         }
 
@@ -121,15 +120,19 @@ internal sealed partial class WebWorkspace
                     if (!known && step.Phase == "verifying" && operation is "upload" or "download") return;
                     if (!known || controlled && !ReferenceEquals(active.Control, control))
                         id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                    else if (previous.Name == operation && previous.Phase == step.Phase &&
-                             controlled == (active.Control is not null) && state != "cancelling" &&
-                             Environment.TickCount64 < _nextProgress) return;
+                    else if (controlled && active.Last?.Step == step && previous.Name == operation && active.Last.State == state)
+                        return;
                     if (!known && _operations.Count >= 128) return;
                     _operations[relative] = (operation, step.Phase, id);
                 }
+                // Always save the latest sample for the heartbeat. Suppressing
+                // it before updating _active could replay 0 bytes for 15 seconds.
+                var coalesce = controlled && active.Last is { } last && last.Id == id &&
+                    last.State == state && last.Step.Phase == step.Phase && !_watching &&
+                    last.Step.Bytes is > 0 && step.Bytes < step.TotalBytes;
                 if (_batch.Count >= 128 && !_batch.ContainsKey(relative)) _batch.Remove(_batch.Keys.First());
                 var report = new Report(id, relative, state, operation, step, controlled);
-                _batch[relative] = report;
+                if (!coalesce || _batch.ContainsKey(relative)) _batch[relative] = report;
                 if (controlled)
                 {
                     _active[relative] = (report, control!);
@@ -140,7 +143,7 @@ internal sealed partial class WebWorkspace
                     }
                 }
                 else _active.Remove(relative);
-                _sending ??= Task.Run(SendAsync);
+                if (_batch.Count > 0) _sending ??= Task.Run(SendAsync);
             }
         }
         // A paused operation has no byte callbacks. Keep the same scoped ID alive
@@ -150,7 +153,7 @@ internal sealed partial class WebWorkspace
             var first = true;
             while (true)
             {
-                await Task.Delay(first || _watching ? 1200 : 15000).ConfigureAwait(false);
+                await Task.Delay(first || _watching ? 1000 : 4000).ConfigureAwait(false);
                 first = false;
                 lock (_gate)
                 {
@@ -231,7 +234,6 @@ internal sealed partial class WebWorkspace
                 lock (_gate)
                 {
                     _watching = watching;
-                    _nextProgress = Environment.TickCount64 + (watching ? 800 : 15000);
                 }
                 await Task.Delay(300).ConfigureAwait(false);
             }
