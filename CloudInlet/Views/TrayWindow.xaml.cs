@@ -25,11 +25,10 @@ public sealed partial class TrayWindow : Window
     private bool _busy;
     private bool _closed;
     private int _refreshPending;
-    private int _lastHeight;
-    private bool _anchorToTop;
+    private const int TrayWidth = 448;
+    private const int TrayHeight = 544;
     private RectInt32? _trayIconBounds;
     private bool _footerStacked;
-    private bool _suppressAutoResize;
     private bool _keepOpenForInspection;
     private readonly MicaWindowFrame _frame;
     private AppSettings DisplaySettings => _viewModel.Preview?.Settings ?? _controller.Settings;
@@ -56,10 +55,6 @@ public sealed partial class TrayWindow : Window
         TrayRoot.SizeChanged += (_, _) => UpdateFooterLayout();
         TrayPrimaryLabel.SizeChanged += (_, _) => UpdateFooterLayout();
         TrayActivityLabel.SizeChanged += (_, _) => UpdateFooterLayout();
-        TrayFooter.SizeChanged += (_, _) =>
-        {
-            if (!_closed && AppWindow.IsVisible && !_menuOpen && !_suppressAutoResize) ResizeToContent();
-        };
         AppWindow.Title = BuildInfo.ProductName + " activity";
         TrayProductName.Text = BuildInfo.ProductName;
         AppWindow.IsShownInSwitchers = false;
@@ -106,16 +101,10 @@ public sealed partial class TrayWindow : Window
         if (GetDpiForMonitor(monitor, 0, out var monitorDpi, out _) == 0) dpi = monitorDpi;
         var scale = dpi > 0 ? dpi / 96d : 1;
         var margin = (int)Math.Round(12 * scale);
-        var width = Math.Min((int)Math.Round(448 * scale), Math.Max(1, work.Width - margin * 2));
-        var frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
-        var frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
-        // AppWindow.Size includes the remaining native frame even without a
-        // title bar. Measure wrapping against client pixels and retain enough
-        // outer height for the full content rather than silently clipping it.
-        TrayRoot.Measure(new global::Windows.Foundation.Size(Math.Max(1, width - frameWidth) / scale, double.PositiveInfinity));
-        var height = Math.Min((int)Math.Ceiling(Math.Max(1, TrayRoot.DesiredSize.Height) * scale) + frameHeight,
-            Math.Max(1, work.Height - margin * 2));
-        _lastHeight = height;
+        // Activity, messages and wrapped content change the inner viewport only.
+        // Clamp both dimensions to the work area on the monitor hosting the icon.
+        var width = Math.Min((int)Math.Round(TrayWidth * scale), Math.Max(1, work.Width - margin * 2));
+        var height = Math.Min((int)Math.Round(TrayHeight * scale), Math.Max(1, work.Height - margin * 2));
         var x = work.X + work.Width - width - margin;
         var y = work.Y + work.Height - height - margin;
         // The notification area may live along any edge and on any monitor.
@@ -129,7 +118,6 @@ public sealed partial class TrayWindow : Window
             x = cursor.X - width / 2;
         x = Math.Clamp(x, work.X + margin, Math.Max(work.X + margin, work.X + work.Width - width - margin));
         y = Math.Clamp(y, work.Y + margin, Math.Max(work.Y + margin, work.Y + work.Height - height - margin));
-        _anchorToTop = cursor.Y < work.Y || (sideTaskbar && cursor.Y < work.Y + work.Height && y <= work.Y + margin);
         AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
         var requestActivation = forceActivationForValidation || !Environment.GetCommandLineArgs().Contains("--ui-smoke");
         _opening = true;
@@ -229,7 +217,6 @@ public sealed partial class TrayWindow : Window
         TrayStatusGlyph.Style = (Style)TrayRoot.Resources[statusStyle];
         UpdateStatusMotion();
         UpdateFooterLayout();
-        if (AppWindow.IsVisible && !_menuOpen) ResizeToContent();
     }
 
     private void DismissIfInactive()
@@ -245,8 +232,16 @@ public sealed partial class TrayWindow : Window
     {
         TrayPinnedDetail.Visibility = TrayStatusDetail.Visibility == Visibility.Visible || TrayTransferPanel.Visibility == Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
-        TrayScrollRegion.Visibility = _viewModel.HasTransfers || _viewModel.HasQueue || _viewModel.HasActivity || TrayError.IsOpen
-            ? Visibility.Visible : Visibility.Collapsed;
+        var hasRows = _viewModel.HasTransfers || _viewModel.HasQueue || _viewModel.HasActivity || TrayError.IsOpen;
+        TrayScrollRegion.Visibility = hasRows ? Visibility.Visible : Visibility.Collapsed;
+        TrayEmpty.Visibility = hasRows ? Visibility.Collapsed : Visibility.Visible;
+        if (!hasRows)
+        {
+            TrayEmptyTitle.Text = DisplaySnapshot.State == ClientState.NotConnected ? "Your activity will appear here" : "No recent activity";
+            TrayEmptyDetail.Text = DisplaySnapshot.State == ClientState.NotConnected
+                ? "Connect a cloud service to follow your backups and transfers."
+                : "File changes and transfers will appear here.";
+        }
     }
 
     private void StatusRow_Entered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)
@@ -300,25 +295,6 @@ public sealed partial class TrayWindow : Window
         }
         TrayFooter.ColumnSpacing = visibleColumns > 1 ? gap : 0;
         TrayFooter.RowSpacing = _footerStacked ? gap : 0;
-    }
-
-    private void ResizeToContent()
-    {
-        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
-        var scale = dpi > 0 ? dpi / 96d : 1;
-        var position = AppWindow.Position;
-        var size = AppWindow.Size;
-        var clientSize = AppWindow.ClientSize;
-        var frameHeight = Math.Max(0, size.Height - clientSize.Height);
-        var work = DisplayArea.GetFromPoint(position, DisplayAreaFallback.Nearest).WorkArea;
-        TrayRoot.Measure(new global::Windows.Foundation.Size(Math.Max(1, clientSize.Width) / scale, double.PositiveInfinity));
-        var height = Math.Min((int)Math.Ceiling(Math.Max(1, TrayRoot.DesiredSize.Height) * scale) + frameHeight,
-            Math.Max(1, work.Height - (int)(24 * scale)));
-        if (height == _lastHeight) return;
-        _lastHeight = height;
-        var y = Math.Clamp(_anchorToTop ? position.Y : position.Y + size.Height - height,
-            work.Y + (int)(12 * scale), Math.Max(work.Y, work.Y + work.Height - height));
-        AppWindow.MoveAndResize(new RectInt32(position.X, y, size.Width, height));
     }
 
     private void QuickSettings_Opening(object sender, object args) => _menuOpen = true;
@@ -505,7 +481,6 @@ public sealed partial class TrayWindow : Window
     private void TrayError_Closed(InfoBar sender, InfoBarClosedEventArgs args)
     {
         UpdateScrollRegion();
-        if (!_closed && AppWindow.IsVisible && !_menuOpen) ResizeToContent();
     }
 
     private void ShowError(Exception error)
@@ -514,7 +489,6 @@ public sealed partial class TrayWindow : Window
         TrayError.Message = error.Message;
         TrayError.IsOpen = true;
         UpdateScrollRegion();
-        if (AppWindow.IsVisible && !_menuOpen) ResizeToContent();
     }
 
     internal void SetPreview(ClientPreview preview) => _viewModel.SetPreview(preview);
@@ -544,15 +518,18 @@ public sealed partial class TrayWindow : Window
         foreach (var theme in themeArgument == "Light" ? new[] { ElementTheme.Light } : new[] { ElementTheme.Dark })
         {
             var suffix = theme == ElementTheme.Light ? "-light" : "";
+            SizeInt32? fixedSize = null;
             foreach (var state in new[] { ClientState.NotConnected, ClientState.Connecting, ClientState.UpToDate, ClientState.Syncing, ClientState.Paused, ClientState.Offline, ClientState.Attention })
             {
                 var preview = ClientPreview.ForState(state);
                 _viewModel.SetPreview(preview with { Settings = preview.Settings with { Theme = theme.ToString() } });
                 ShowAtTray();
                 await Task.Delay(220);
-                ResizeToContent();
                 TrayRoot.UpdateLayout();
                 AssertTrayLayout(state, outputDirectory);
+                fixedSize ??= AppWindow.Size;
+                if (AppWindow.Size.Width != fixedSize.Value.Width || AppWindow.Size.Height != fixedSize.Value.Height)
+                    throw new InvalidOperationException("Changing sync status resized the tray.");
                 if (state != ClientState.NotConnected)
                 {
                     AssertTrayActivityActions(TrayActivitySection, 0, openFolder: true, cloud: true);
@@ -568,7 +545,6 @@ public sealed partial class TrayWindow : Window
             _viewModel.SetPreview(actions with { Settings = actions.Settings with { Theme = theme.ToString() } });
             ShowAtTray();
             await Task.Delay(220);
-            ResizeToContent();
             TrayRoot.UpdateLayout();
             AssertTrayActivityActions(TrayActivitySection, 0, openFolder: true, cloud: true);
             AssertTrayActivityActions(TrayActivitySection, 1, openFolder: true, cloud: true);
@@ -578,12 +554,13 @@ public sealed partial class TrayWindow : Window
                 $"PASS: tray {theme} contextual local/cloud icons have accessible names and fit inside long-filename history rows; folder entries do not pretend to be cloud files.{Environment.NewLine}");
             var quiet = ClientPreview.Connected() with { Activity = [] };
             _viewModel.SetPreview(quiet with { Settings = quiet.Settings with { Theme = theme.ToString() } });
-            ShowAtTray();
+            var anchor = AppWindow.Position;
+            Refresh();
             await Task.Delay(220);
-            ResizeToContent();
             if (TrayScrollRegion.Visibility != Visibility.Collapsed || TrayActivitySection.Visibility != Visibility.Collapsed ||
-                AppWindow.Size.Height >= historyHeight)
-                throw new InvalidOperationException("The tray must shrink when there is no activity to display.");
+                TrayEmpty.Visibility != Visibility.Visible || AppWindow.Size.Height != historyHeight ||
+                AppWindow.Position.X != anchor.X || AppWindow.Position.Y != anchor.Y)
+                throw new InvalidOperationException("A quiet tray must keep the same bounds and show the empty state.");
             await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-quiet{suffix}.png"));
 
             var live = ClientPreview.TransferQueue();
@@ -602,7 +579,6 @@ public sealed partial class TrayWindow : Window
             });
             ShowAtTray();
             await Task.Delay(220);
-            ResizeToContent();
             TrayRoot.UpdateLayout();
             if (TrayLiveTransfers.Visibility != Visibility.Visible || TrayTransferPanel.Visibility == Visibility.Visible ||
                 TrayStatusDetail.Visibility == Visibility.Visible || _viewModel.RecentTransfers.Single().Progress != 25 ||
@@ -630,7 +606,6 @@ public sealed partial class TrayWindow : Window
                 });
                 ShowAtTray();
                 await Task.Delay(220);
-                ResizeToContent();
                 TrayRoot.UpdateLayout();
                 if (!PauseMenu.IsEnabled || !ResumeMenu.IsEnabled || QuickSyncNow.IsEnabled || QuickOpenFolder.IsEnabled ||
                     (ResumeMenu.Visibility == Visibility.Visible) != (cloudOnlyState == ClientState.Paused))
@@ -643,7 +618,6 @@ public sealed partial class TrayWindow : Window
             _viewModel.SetPreview(live with { Settings = live.Settings with { Theme = theme.ToString() } });
             ShowAtTray();
             await Task.Delay(220);
-            ResizeToContent();
             TrayContentScroll.ChangeView(null, 0, null, true);
             TrayRoot.UpdateLayout();
             AssertTrayLayout(ClientState.Syncing, outputDirectory);
@@ -693,7 +667,6 @@ public sealed partial class TrayWindow : Window
                     Snapshot = live.Snapshot with { State = mixedState, Message = "Another folder needs attention; these transfers continue." } });
                 ShowAtTray();
                 await Task.Delay(220);
-                ResizeToContent();
                 TrayRoot.UpdateLayout();
                 if (TrayTransferSpeed.Visibility != Visibility.Visible ||
                     _viewModel.RecentTransfers.Count(row => row.SpeedVisibility == Visibility.Visible) != 2)
@@ -718,7 +691,7 @@ public sealed partial class TrayWindow : Window
                     UploadBytesPerSecond = 0, DownloadBytesPerSecond = 0
                 }
             });
-            ShowAtTray(); await Task.Delay(220); ResizeToContent(); TrayRoot.UpdateLayout();
+            ShowAtTray(); await Task.Delay(220); TrayRoot.UpdateLayout();
             AssertTrayLayout(ClientState.Syncing, outputDirectory);
             if (!TrayProgress.IsIndeterminate || TrayProgressDetail.Visibility != Visibility.Visible ||
                 TrayProgressDetail.Text != "1 MiB transferred · 2 MiB discovered so far")
@@ -737,7 +710,6 @@ public sealed partial class TrayWindow : Window
             _viewModel.SetPreview(onlyQueued with { Settings = onlyQueued.Settings with { Theme = theme.ToString() } });
             ShowAtTray();
             await Task.Delay(220);
-            ResizeToContent();
             AssertTrayLayout(ClientState.Syncing, outputDirectory);
             if (TrayActivitySection.Visibility != Visibility.Collapsed || TrayViewActivity.Visibility != Visibility.Visible ||
                 TrayQueueAction.Visibility != Visibility.Visible || TrayLiveTransfers.Visibility != Visibility.Collapsed ||
@@ -767,7 +739,7 @@ public sealed partial class TrayWindow : Window
                 throw new InvalidOperationException("A height-constrained tray must scroll its content while retaining the footer.");
             await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-bounded{suffix}.png"));
             await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
-                $"PASS: quiet{suffix} shrinks and hides empty history; bounded{suffix} scrolls long content while retaining both footer actions.{Environment.NewLine}");
+                $"PASS: quiet{suffix} preserves the window bounds and hides empty history, bounded{suffix} scrolls long content while retaining both footer actions.{Environment.NewLine}");
 
             // Exercise double-size captions offscreen. Visible previews use the Windows typography settings.
             AppWindow.Hide();
@@ -798,34 +770,24 @@ public sealed partial class TrayWindow : Window
             }
             _viewModel.SetPreview(bounded with { Settings = bounded.Settings with { Theme = theme.ToString() } });
             ShowAtTray();
-            _suppressAutoResize = true;
-            try
-            {
-                AppWindow.Resize(new SizeInt32((int)Math.Round(264 * scale), (int)Math.Round(380 * scale)));
-                await Task.Delay(220);
-                TrayRoot.UpdateLayout();
-                await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
-                    $"Narrow footer{suffix} stacked={_footerStacked} scrollable={TrayContentScroll.ScrollableHeight}.{Environment.NewLine}");
-                if (!_footerStacked || TrayContentScroll.ScrollableHeight <= 0)
-                    throw new InvalidOperationException("A narrow tray must stack its actions and keep its body scrollable.");
-                AssertFooterWithinViewport();
-                await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-narrow-footer{suffix}.png"));
-                await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
-                    $"PASS: double-size captions fit the stacked footer, and the narrow preview uses native caption sizes{suffix}.{Environment.NewLine}");
-            }
-            finally { _suppressAutoResize = false; }
+            AppWindow.Resize(new SizeInt32((int)Math.Round(264 * scale), (int)Math.Round(380 * scale)));
+            await Task.Delay(220);
+            TrayRoot.UpdateLayout();
+            await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
+                $"Narrow footer{suffix} stacked={_footerStacked} scrollable={TrayContentScroll.ScrollableHeight}.{Environment.NewLine}");
+            if (!_footerStacked || TrayContentScroll.ScrollableHeight <= 0)
+                throw new InvalidOperationException("A narrow tray must stack its actions and keep its body scrollable.");
+            AssertFooterWithinViewport();
+            await UiSmokeCapture.SaveAsync(TrayRoot, Path.Combine(outputDirectory, $"tray-narrow-footer{suffix}.png"));
+            await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-assertions.txt"),
+                $"PASS: double-size captions fit the stacked footer, and the narrow preview uses native caption sizes{suffix}.{Environment.NewLine}");
             var current = ClientPreview.ForState(ClientState.UpToDate);
             _viewModel.SetPreview(current with { Settings = current.Settings with { Theme = theme.ToString() } });
             ShowAtTray();
-            _suppressAutoResize = true;
-            try
-            {
-                AppWindow.Resize(new SizeInt32((int)Math.Round(448 * scale), (int)Math.Round(300 * scale)));
-                await Task.Delay(220);
-                TrayRoot.UpdateLayout();
-                await CheckPinnedStatusAsync(TrayActivityHeading, outputDirectory, $"tray-up-to-date-scrolled{suffix}");
-            }
-            finally { _suppressAutoResize = false; }
+            AppWindow.Resize(new SizeInt32((int)Math.Round(448 * scale), (int)Math.Round(300 * scale)));
+            await Task.Delay(220);
+            TrayRoot.UpdateLayout();
+            await CheckPinnedStatusAsync(TrayActivityHeading, outputDirectory, $"tray-up-to-date-scrolled{suffix}");
         }
         _viewModel.SetPreview(null);
         Refresh();

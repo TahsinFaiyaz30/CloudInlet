@@ -65,7 +65,8 @@ public sealed partial class MainWindow
         RestartConnectors.Visibility = restart ? Visibility.Visible : Visibility.Collapsed;
         RestartConnectors.IsEnabled = !_connectorBusy;
         CheckConnectorUpdates.Visibility = subscribed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        AutomaticConnectorCard.Visibility = !_galleryOpen && _serviceId is null && subscribed.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectorUpdateOptions.Visibility = CheckConnectorUpdates.Visibility;
+        if (subscribed.Length == 0) ConnectorUpdateOptions.Flyout.Hide();
         if (FluentIcons.KindOf(ConnectorUpdateIcon) != icon)
         {
             ConnectorUpdateIcon.IconSource = FluentIcons.Source(icon);
@@ -90,6 +91,9 @@ public sealed partial class MainWindow
         ReviewConnectorUpdates.IsEnabled = !_connectorBusy;
         ConnectorUpdateActions.Visibility = Visibility.Visible;
         CheckConnectorUpdates.IsEnabled = !_connectorBusy;
+        var automaticStatus = state.Automatic ? "On" : "Off";
+        ToolTipService.SetToolTip(ConnectorUpdateOptions, "Automatic updates · " + automaticStatus);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(ConnectorUpdateOptions, automaticStatus);
         AutoConnectorUpdates.IsOn = state.Automatic;
         AutoConnectorUpdates.IsEnabled = !_connectorBusy;
         ManageUpdateConnectors.Content = "Open Cloud services";

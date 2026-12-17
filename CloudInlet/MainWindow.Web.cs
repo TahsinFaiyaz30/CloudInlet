@@ -31,25 +31,55 @@ public sealed partial class MainWindow
         };
     }
 
-    internal async Task ShowExplorerShareAsync(string[] paths)
+    private readonly HashSet<ExplorerShareWindow> _shares = [];
+
+    internal Task ShowExplorerShareAsync(string[] paths)
     {
-        if (_closed) return;
-        ShowWindow();
-        try
+        if (_closed || ConnectorToken.IsCancellationRequested) return Task.CompletedTask;
+        var share = _shares.FirstOrDefault(window => window.Matches(paths));
+        if (share is null)
         {
-            await InitialNavigationReady;
-            if (_controller.Web.Load() is not { SetupComplete: true })
-            {
-                _pendingWebShare = paths;
-                RequestNavigationRoute("web");
-                return;
-            }
-            using var share = new ExplorerShareDialog(_controller, paths, ConnectorToken)
-                { XamlRoot = RootGrid.XamlRoot, RequestedTheme = RootGrid.RequestedTheme };
-            await ShowModalAsync(share);
+            share = new ExplorerShareWindow(_controller, paths, ConnectorToken, StartWebSetup, ShowCloudServices);
+            _shares.Add(share);
+            share.Closed += (_, _) => _shares.Remove(share);
         }
-        catch (OperationCanceledException) when (ConnectorToken.IsCancellationRequested) { }
-        catch (Exception error) { if (!_closed) ShowWarning("Share with CloudInlet", error.GetBaseException().Message); }
+        share.Activate();
+        return Task.CompletedTask;
+
+        // Only the explicit setup button should bring the shell forward.
+        void StartWebSetup(string[] selection)
+        {
+            _pendingWebShare = selection;
+            RequestNavigationRoute("web");
+            ShowWindow();
+        }
+    }
+
+    internal void CloseShareWindows()
+    {
+        foreach (var share in _shares.ToArray()) share.Close();
+    }
+
+    internal async Task ValidateShareAsync(string output, string theme)
+    {
+        if (AppWindow.IsVisible || !Environment.GetCommandLineArgs().Contains("--ui-smoke"))
+            throw new InvalidOperationException("Share must start without showing the shell.");
+        await _controller.UpdatePreferencesAsync(new() { Theme = theme });
+        var file = Path.Combine(output, "Project notes.txt");
+        await File.WriteAllTextAsync(file, "Isolated share fixture");
+        if (!ExplorerShareSelection.TryDecode(ExplorerShareSelection.Encode([file]), out var selection))
+            throw new InvalidOperationException("Could not route the share fixture.");
+        foreach (var paths in new[] { selection, Array.Empty<string>() })
+        {
+            await ShowExplorerShareAsync(paths);
+            await ShowExplorerShareAsync(paths);
+            var window = _shares.Single();
+            await window.ValidateAsync(output, theme, paths.Length == 0);
+            if (AppWindow.IsVisible) throw new InvalidOperationException("Sharing exposed the main window.");
+            window.Close();
+            if (AppWindow.IsVisible || _shares.Count != 0 || _pendingWebShare is not null)
+                throw new InvalidOperationException("Dismissed sharing left an open window or pending action.");
+        }
     }
 
     internal async Task OpenBackupWebAsync(ClientController profile, ActivityActionTarget? item = null)

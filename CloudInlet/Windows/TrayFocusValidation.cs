@@ -38,7 +38,7 @@ internal static class TrayFocusValidation
         var observations = new List<Observation>();
         var menuCallbacks = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            ["Open app"] = 0, ["Open folder"] = 0, ["Toggle pause"] = 0, ["Settings"] = 0, ["Quit"] = 0
+            ["Open app"] = 0, ["Open folder"] = 0, ["Share"] = 0, ["Toggle pause"] = 0, ["Settings"] = 0, ["Quit"] = 0
         };
         var menuErrors = new List<string>();
         var status = "Running";
@@ -130,7 +130,7 @@ internal static class TrayFocusValidation
             menu.Hide();
             Record("Opening and dismissing Fluent menu does not invoke commands",
                 menuCallbacks.Values.All(count => count == 0) && menuErrors.Count == 0,
-                "Only dummy command callbacks were supplied; all five callback counts are zero and no command errors occurred.");
+                "Only dummy command callbacks were supplied; all six callback counts are zero and no command errors occurred.");
 
             Record("Validation leaves account and backup state unconfigured",
                 !controller.Settings.IsConfigured && controller.Settings.Backups.Count == 0 && controller.Settings.CustomBackups.Count == 0 &&
@@ -215,7 +215,7 @@ internal static class TrayFocusValidation
         TrayContextMenuWindow EnsureMenu()
         {
             if (menu is not null) return menu;
-            var actions = new TrayIconActions(MenuCallback("Open app"), MenuCallback("Open folder"),
+            var actions = new TrayIconActions(MenuCallback("Open app"), MenuCallback("Open folder"), MenuCallback("Share"),
                 MenuCallback("Toggle pause"), MenuCallback("Settings"), MenuCallback("Quit"))
             {
                 Error = error => menuErrors.Add($"{error.GetType().Name}: 0x{error.GetBaseException().HResult:X8}")

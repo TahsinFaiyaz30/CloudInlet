@@ -18,12 +18,22 @@ internal static class FluentIconMotion
     private static readonly ConditionalWeakTable<UIElement, Interaction> Interactions = new();
     private static readonly ConditionalWeakTable<MenuFlyout, object> Flyouts = new();
 
-    private static readonly ConditionalWeakTable<Panel, IconElement> RowIcons = new();
+    // Keep the mapping on the native XAML object. A row created in code can
+    // acquire a different managed wrapper between construction and hit testing.
+    private static readonly DependencyProperty RowIconProperty = DependencyProperty.RegisterAttached(
+        "RowIcon", typeof(IconElement), typeof(FluentIconMotion), new PropertyMetadata(null));
 
-    internal static void TrackRow(Panel row, IconElement icon)
+    internal static void TrackRow(FrameworkElement row, IconElement icon)
     {
-        row.Background ??= new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        RowIcons.Add(row, icon);
+        if (row is Panel panel) panel.Background ??= new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        row.SetValue(RowIconProperty, icon);
+    }
+
+    internal static IconElement? ValidateHover(UIElement root, DependencyObject? source)
+    {
+        var interaction = Interactions.GetValue(root, element => new Interaction(element));
+        interaction.SetTarget(source, source is null ? "Normal" : "PointerOver");
+        return interaction.Active;
     }
 
     internal static void Attach(UIElement root) => Interactions.GetValue(root, element => new Interaction(element));
@@ -179,7 +189,9 @@ internal static class FluentIconMotion
         private void ContrastChanged(UISettings sender, object args) => _root.DispatcherQueue.TryEnqueue(() =>
             FluentIcons.RefreshContrast(_root, _accessibility.HighContrast));
 
-        private void SetTarget(DependencyObject? source, string state, bool force = false)
+        internal IconElement? Active => _active;
+
+        internal void SetTarget(DependencyObject? source, string state, bool force = false)
         {
             var row = ActivityCardIcon(source);
             var command = FindIcon(source);
@@ -209,7 +221,7 @@ internal static class FluentIconMotion
             {
                 if (current is FrameworkElement { Tag: "StatusArtwork" }) return null;
                 if (current is Control { IsEnabled: false }) return null;
-                if (current is Panel panel && RowIcons.TryGetValue(panel, out var leading)) return leading;
+                if (current.GetValue(RowIconProperty) is IconElement leading) return leading;
                 if (current is IconElement icon) direct = icon;
                 if (current is NavigationViewItem navigation) return navigation.Icon;
                 if (current is AutoSuggestBox search) return search.QueryIcon;
@@ -300,7 +312,18 @@ internal static class FluentIconMotion
                         turn.InsertKeyFrame(1, 60, ease);
                         break;
                     case "sync":
+                        turn.InsertKeyFrame(0, 0);
                         turn.InsertKeyFrame(1, 360, ease);
+                        break;
+                    case "globe":
+                    case "link":
+                        turn.InsertKeyFrame(0.35f, 20, ease);
+                        turn.InsertKeyFrame(0.72f, -6, ease);
+                        break;
+                    case "delete":
+                        turn.InsertKeyFrame(0.28f, -12, ease);
+                        turn.InsertKeyFrame(0.58f, 10, ease);
+                        travel.InsertKeyFrame(0.28f, new Vector3(0, -2, 0), ease);
                         break;
                     case "folder":
                     case "document":

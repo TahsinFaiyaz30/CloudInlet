@@ -131,6 +131,30 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task PermanentSharingRequiresUnlimitedAccessAndShorteningKeepsKeysLocal()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        var gateway = new GatewayShare(ConnectionId, WebOrigin, "", false, true, true);
+        Task<ShareResult> Share(GatewayShare? destination) => fixture.Store.CreateShareAsync("Sample",
+            new(0, true, false, [], ""), [], destination, ["item"], null, [new("file.txt", false)], "Backup", null, null, default);
+        await Assert.ThrowsExceptionAsync<IOException>(() => Share(null));
+        await Assert.ThrowsExceptionAsync<IOException>(() => Share(gateway with { PermanentAllowed = false }));
+        await Assert.ThrowsExceptionAsync<IOException>(() => Share(gateway with { AccessUntil = DateTimeOffset.UtcNow.AddDays(7) }));
+        var result = await Share(gateway);
+        Assert.IsNull(result.Expires);
+        using var created = JsonDocument.Parse(fixture.Calls.Last().Body);
+        Assert.AreEqual(JsonValueKind.Null, created.RootElement.GetProperty("expiresAt").ValueKind);
+        var shortened = await fixture.Store.ShortenShareAsync(result, default);
+        var key = result.Link.Fragment.Split('.')[1];
+        Assert.AreEqual("#s=" + key, shortened.Fragment);
+        Assert.IsTrue(shortened.AbsoluteUri.Length < result.Link.AbsoluteUri.Length);
+        var request = fixture.Calls.Last();
+        Assert.IsFalse(request.Body.Contains(key));
+        Assert.AreEqual(B64(WebWorkspace.Derive("CloudInlet short v1\n"u8, Decode(key))), Read(request.Body, "locator"));
+    }
+
+    [TestMethod]
     public void RequiresAnOriginAndAllowsHttpOnlyForLoopback()
     {
         foreach (var invalid in new[] { "http://library.example.invalid", WebOrigin + "/path", WebOrigin + "?q=1", WebOrigin + "#secret",
@@ -455,6 +479,7 @@ public sealed class WebWorkspaceTests
                 "/api/sign-in-history/received" => new { received = true },
                 "/api/devices/" + PairId => new { revoked = true },
                 "/api/shares" => new { id = PairId },
+                _ when path == "/api/shares/" + PairId + "/short" => new { id = PairId },
                 "/api/workspaces" => new { id = WorkspaceId },
                 "/api/live-connections" => new { id = ConnectionId },
                 "/api/changes/" + ConnectionId + "/activity" => ActivityResponse?.Invoke(body) ?? new { watching = true },

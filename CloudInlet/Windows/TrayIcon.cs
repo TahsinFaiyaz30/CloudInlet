@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace CloudInlet.Windows;
 
 public sealed record TrayMenuAvailability(bool CanOpenFolder = true, bool CanPause = true, bool IsPaused = false);
-public sealed record TrayIconActions(Action ShowApp, Action OpenFolder, Action TogglePause, Action Settings, Action Quit)
+public sealed record TrayIconActions(Action ShowApp, Action OpenFolder, Action Share, Action TogglePause, Action Settings, Action Quit)
 {
     public Func<TrayMenuAvailability>? Availability { get; init; }
     public Action? BeforeMenuOpen { get; init; }

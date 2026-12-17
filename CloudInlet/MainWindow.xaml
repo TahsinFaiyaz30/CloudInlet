@@ -10,6 +10,14 @@
     </Window.SystemBackdrop>
     <Grid x:Name="RootGrid" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}">
         <Grid.Resources>
+            <Style x:Key="HomeShortcut" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="16,13"/>
+                <Setter Property="CornerRadius" Value="8"/>
+            </Style>
             <Style x:Key="BackupListRow" TargetType="settings:SettingsCard">
                 <Setter Property="CornerRadius" Value="10" />
                 <Setter Property="MinHeight" Value="64" />
@@ -451,103 +459,130 @@
                         Grid.Row="0"
                         HorizontalScrollBarVisibility="Disabled"
                         HorizontalContentAlignment="Stretch">
-                        <StackPanel x:Name="OverviewContent" Style="{StaticResource CloudInletPageContentStyle}">
-                            <Button x:Name="HomeConnectorRecovery" Content="Install required connectors" Visibility="Collapsed" Click="RequiredConnectors_Click" />
-                            <Border x:Name="WelcomePanel">
-                                <StackPanel Spacing="20">
-                                    <TextBlock Text="Start with your cloud" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                                    <TextBlock x:Name="HomeServiceHint" Text="Install a connector to use your cloud storage."
-                                               Style="{StaticResource CloudInletBodySecondaryTextStyle}" Margin="0,-8,0,0" />
-                                    <Button x:Name="ConnectAccountButton" Content="Open Cloud services" Tag="services" Click="QuickNavigate_Click"
-                                            Style="{StaticResource AccentButtonStyle}" MinHeight="36" />
-                                </StackPanel>
-                            </Border>
-                            <StackPanel x:Name="ConnectedOverview" Spacing="24" Visibility="Collapsed">
-                                <Border
-                                    CornerRadius="8"
-                                    Padding="24"
-                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1">
-                                    <StackPanel Spacing="20">
-                                        <Grid ColumnSpacing="16">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid Width="64" Height="64" VerticalAlignment="Top" Tag="StatusArtwork" IsHitTestVisible="False">
-                                                <IconSourceElement
-                                                    IconSource="{views:FluentIcon Kind=cloud, Size=56}"  Width="56" Height="56" Tag="cloud" />
-                                                <Border
-                                                    VerticalAlignment="Bottom"
-                                                    Height="20"
-                                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                                    Width="20"
-                                                    HorizontalAlignment="Right"
-                                                    CornerRadius="10">
-                                                    <Grid Width="12" Height="12">
-                                                        <IconSourceElement x:Name="OverviewPreviousStatusIcon" Width="12" Height="12" Opacity="0" />
-                                                        <IconSourceElement x:Name="OverviewStatusIcon" Width="12" Height="12" />
+                        <StackPanel x:Name="OverviewContent" Style="{StaticResource CloudInletPageContentStyle}" Spacing="16">
+                            <Button x:Name="HomeConnectorRecovery" Content="Install required connectors" Visibility="Collapsed" Click="RequiredConnectors_Click"/>
+                            <Border x:Name="HomeHero" Style="{StaticResource CloudInletSurfaceStyle}" Padding="0" CornerRadius="12"
+                                    PointerEntered="HomeHero_Entered">
+                                <Grid>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <Border x:Name="HomeTint" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                                <GradientStop Offset="0" Color="#000B94E7"/>
+                                                <GradientStop Offset=".6" Color="#0D169CE8"/>
+                                                <GradientStop Offset="1" Color="#34179FE5"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Grid x:Name="HomeHeroLayout" Padding="24,20,20,20" ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Border x:Name="WelcomePanel" VerticalAlignment="Center">
+                                            <StackPanel Spacing="8" MaxWidth="550" HorizontalAlignment="Left">
+                                                <TextBlock Text="Connect your cloud storage" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="HomeServiceHint" Text="Choose a cloud service to back up folders and transfer files."
+                                                           Style="{StaticResource CloudInletBodySecondaryTextStyle}"/>
+                                                <Button x:Name="ConnectAccountButton" Content="Open Cloud services" Tag="services" Click="QuickNavigate_Click"
+                                                        Style="{StaticResource AccentButtonStyle}" Margin="0,10,0,0" MinHeight="36"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <StackPanel x:Name="ConnectedOverview" Spacing="14" Visibility="Collapsed" VerticalAlignment="Center">
+                                            <StackPanel Spacing="6">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <Grid Width="28" Height="28" Tag="StatusArtwork" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                        <IconSourceElement x:Name="OverviewPreviousStatusIcon" Width="28" Height="28" Opacity="0"/>
+                                                        <IconSourceElement x:Name="OverviewStatusIcon" Width="28" Height="28"/>
                                                     </Grid>
-                                                </Border>
-                                            </Grid>
-                                            <StackPanel Grid.Column="1" Spacing="6">
-                                                <TextBlock
-                                                    Text="{Binding StatusTitle}"
-                                                    Style="{StaticResource SubtitleTextBlockStyle}"
-                                                    TextWrapping="Wrap" />
-                                                <TextBlock
-                                                    x:Name="OverviewStatusDetail"
-                                                    Text="{Binding StatusDescription}"
-                                                    Style="{StaticResource CloudInletBodySecondaryTextStyle}" />
-                                                <TextBlock
-                                                    x:Name="OverviewLastSync"
-                                                    Text="{Binding LastSyncLabel}"
-                                                    ToolTipService.ToolTip="{Binding LastSyncFullLabel}"
-                                                    Style="{StaticResource CloudInletSecondaryTextStyle}" />
+                                                    <TextBlock x:Name="HomeStatusTitle" Grid.Column="1" Style="{StaticResource SubtitleTextBlockStyle}"
+                                                               VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                                </Grid>
+                                                <TextBlock x:Name="OverviewStatusDetail" Text="{Binding StatusDescription}"
+                                                           Style="{StaticResource CloudInletBodySecondaryTextStyle}"/>
+                                                <TextBlock x:Name="OverviewLastSync" Text="{Binding LastSyncLabel}" ToolTipService.ToolTip="{Binding LastSyncFullLabel}"
+                                                           Style="{StaticResource CloudInletBodySecondaryTextStyle}"/>
+                                            </StackPanel>
+                                            <StackPanel x:Name="TransferProgressPanel" Spacing="6" Visibility="Collapsed">
+                                                <ProgressBar x:Name="TransferProgress" Value="{Binding Progress}" Maximum="100"
+                                                             AutomationProperties.Name="{Binding ProgressLabel}"/>
+                                                <TextBlock x:Name="TransferProgressDetail" Text="{Binding ProgressLabel}"
+                                                           Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <views:ActionWrapPanel x:Name="DashboardActions" Spacing="8">
+                                                <Button x:Name="ReviewDeletionsButton" Content="Review pending changes" Style="{StaticResource AccentButtonStyle}"
+                                                        Visibility="Collapsed" Click="ReviewDeletions_Click" MinHeight="36"/>
+                                                <Button x:Name="HomeInspect" Content="View activity" Visibility="Collapsed" Click="ViewActivity_Click" MinHeight="36"/>
+                                                <Button x:Name="OpenFolderButton" Content="Open folder" Style="{StaticResource AccentButtonStyle}" Click="OpenFolder_Click" MinHeight="36"/>
+                                                <Button x:Name="OpenBackupWebButton" Content="Open in web" Click="OpenBackupWeb_Click" MinHeight="36"/>
+                                                <Button x:Name="SyncNowButton" Content="Sync now" Click="SyncNow_Click" MinHeight="36"/>
+                                                <Button x:Name="DashboardPauseButton" Content="{Binding PauseLabel}" Click="Pause_Click" MinHeight="36"/>
+                                            </views:ActionWrapPanel>
+                                        </StackPanel>
+                                        <views:HomeArtwork x:Name="HomeArt" Grid.Column="1" Width="236" Height="128" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <Grid x:Name="HomeMetrics" Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                          Padding="22,14" ColumnSpacing="12" RowSpacing="10" Visibility="Collapsed">
+                                        <Grid ColumnSpacing="12" Background="Transparent">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=document, Size=28}" Tag="document" Width="28" Height="28" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" Spacing="1">
+                                                <TextBlock Text="Files" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="HomeFileCount" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Grid>
-                                        <StackPanel x:Name="TransferProgressPanel" Spacing="8" Visibility="Collapsed">
-                                            <ProgressBar
-                                                x:Name="TransferProgress"
-                                                Value="{Binding Progress}"
-                                                Maximum="100"
-                                                AutomationProperties.Name="{Binding ProgressLabel}" />
-                                            <TextBlock
-                                                x:Name="TransferProgressDetail"
-                                                Text="{Binding ProgressLabel}"
-                                                Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                        <views:ActionWrapPanel x:Name="DashboardActions" Spacing="8">
-                                            <Button
-                                                x:Name="ReviewDeletionsButton"
-                                                Content="Review pending changes"
-                                                Style="{StaticResource AccentButtonStyle}"
-                                                Visibility="Collapsed"
-                                                Click="ReviewDeletions_Click"
-                                                MinHeight="36" />
-                                            <Button
-                                                x:Name="OpenFolderButton"
-                                                Content="Open folder"
-                                                Style="{StaticResource AccentButtonStyle}"
-                                                Click="OpenFolder_Click"
-                                                MinHeight="36" />
-                                            <Button
-                                                x:Name="OpenBackupWebButton" Content="Open in web"
-                                                Click="OpenBackupWeb_Click" MinHeight="36" />
-                                            <Button
-                                                x:Name="SyncNowButton"
-                                                Content="Sync now"
-                                                Click="SyncNow_Click"
-                                                MinHeight="36" />
-                                            <Button
-                                                x:Name="DashboardPauseButton"
-                                                Content="{Binding PauseLabel}"
-                                                Click="Pause_Click"
-                                                MinHeight="36" />
-                                        </views:ActionWrapPanel>
-                                    </StackPanel>
-                                </Border>
+                                        <Grid ColumnSpacing="12" Background="Transparent">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=28}" Tag="cloud" Width="28" Height="28" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" Spacing="1">
+                                                <TextBlock Text="In cloud" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="HomeCloudSize" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnSpacing="12" Background="Transparent">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <IconSourceElement IconSource="{views:FluentIcon Kind=desktop, Size=28}" Tag="desktop" Width="28" Height="28" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="1" Spacing="1">
+                                                <TextBlock Text="On this PC" Style="{StaticResource CloudInletSecondaryTextStyle}" TextWrapping="Wrap"/>
+                                                <TextBlock x:Name="HomeLocalSize" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+                            <Grid x:Name="HomeQuickActions" ColumnSpacing="12" RowSpacing="12">
+                                <Button Style="{StaticResource HomeShortcut}" Click="ManageBackup_Click" AutomationProperties.Name="Folder backup">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=26}" Tag="folder" Width="26" Height="26"/>
+                                        <TextBlock Grid.Column="1" Text="Folder backup" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Button>
+                                <Button Style="{StaticResource HomeShortcut}" Tag="files" Click="QuickNavigate_Click" AutomationProperties.Name="Storage">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=26}" Tag="storage" Width="26" Height="26"/>
+                                        <TextBlock Grid.Column="1" Text="Storage" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Button>
+                                <Button Style="{StaticResource HomeShortcut}" Tag="services" Click="QuickNavigate_Click" AutomationProperties.Name="Cloud services">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=26}" Tag="cloud" Width="26" Height="26"/>
+                                        <TextBlock Grid.Column="1" Text="Cloud services" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Button>
+                                <Button Style="{StaticResource HomeShortcut}" x:Name="HomeShare" Click="HomeShare_Click" AutomationProperties.Name="Share">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <IconSourceElement IconSource="{views:FluentIcon Kind=link, Size=26}" Tag="link" Width="26" Height="26"/>
+                                        <TextBlock Grid.Column="1" Text="Share" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                        <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </Grid>
+                                </Button>
+                            </Grid>
+                            <StackPanel x:Name="HomeDetails" Spacing="16">
                                 <StackPanel x:Name="BackupSuggestion" Spacing="12" Visibility="Collapsed">
                                     <settings:SettingsCard
                                         Header="Choose folders to back up"
@@ -580,7 +615,7 @@
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock
-                                                        Text="Backed-up folders"
+                                                        x:Name="HomeFoldersTitle" Text="Backed-up folders"
                                                         VerticalAlignment="Center"
                                                         Style="{StaticResource CloudInletSectionHeadingStyle}" />
                                                     <HyperlinkButton
@@ -623,27 +658,6 @@
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
-                                </Grid>
-                            </StackPanel>
-                            <StackPanel Spacing="16">
-                                <TextBlock Text="Quick access" Style="{StaticResource CloudInletSectionHeadingStyle}" />
-                                <Grid x:Name="HomeQuickActions" ColumnSpacing="16" RowSpacing="16">
-                                    <settings:SettingsCard Header="Folder backup" Description="Choose the folders you want to protect."
-                                                           Style="{StaticResource CloudInletCategoryStyle}" Click="ManageBackup_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=folder, Size=24}"  Width="24" Height="24" Tag="folder" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                    <settings:SettingsCard x:Name="HomeCloudTransferCard" Header="Transfer between clouds" Description="Copy or move files between installed cloud services and this PC."
-                                                           Style="{StaticResource CloudInletCategoryStyle}" Click="CloudTransfer_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=sync, Size=24}"  Width="24" Height="24" Tag="sync" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                    <settings:SettingsCard Header="Storage" Description="Manage backed-up files and mount virtual drives."
-                                                           Style="{StaticResource CloudInletCategoryStyle}" Tag="files" Click="QuickNavigate_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=storage, Size=24}" Width="24" Height="24" Tag="storage" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
-                                    <settings:SettingsCard Header="Cloud services" Description="Connect an installed service or find a connector."
-                                                           Style="{StaticResource CloudInletCategoryStyle}" Tag="services" Click="QuickNavigate_Click">
-                                        <settings:SettingsCard.HeaderIcon><IconSourceElement IconSource="{views:FluentIcon Kind=cloud, Size=24}"  Width="24" Height="24" Tag="cloud" /></settings:SettingsCard.HeaderIcon>
-                                    </settings:SettingsCard>
                                 </Grid>
                             </StackPanel>
                         </StackPanel>
@@ -1630,6 +1644,22 @@
                                         </Grid>
                                         <views:ActionWrapPanel x:Name="ConnectorUpdateActions" Grid.Column="1" VerticalAlignment="Center" SizeChanged="ConnectorSummary_SizeChanged">
                                             <Button x:Name="CheckConnectorUpdates" Content="Check for updates" AutomationProperties.Name="Check for connector updates" Click="RefreshCatalog_Click"/>
+                                            <Button x:Name="ConnectorUpdateOptions" MinHeight="32" Padding="10,7" AutomationProperties.Name="Automatic update settings"
+                                                    ToolTipService.ToolTip="Automatic update settings">
+                                                <FontIcon Glyph="&#xE70D;" FontSize="12"/>
+                                                <Button.Flyout>
+                                                    <Flyout Placement="BottomEdgeAlignedRight">
+                                                        <StackPanel x:Name="ConnectorUpdateSettings" MaxWidth="292" Spacing="6">
+                                                            <TextBlock Text="Install updates automatically" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                                                            <TextBlock Text="Applies to enabled connectors that support automatic updates."
+                                                                       Style="{StaticResource CloudInletBodySecondaryTextStyle}" TextWrapping="Wrap"/>
+                                                            <ToggleSwitch x:Name="AutoConnectorUpdates" HorizontalAlignment="Left"
+                                                                          Style="{StaticResource CloudInletToggleStyle}" AutomationProperties.Name="Install connector updates automatically"
+                                                                          Toggled="AutoConnectorUpdates_Toggled"/>
+                                                        </StackPanel>
+                                                    </Flyout>
+                                                </Button.Flyout>
+                                            </Button>
                                             <Button x:Name="ReviewConnectorUpdates" Content="Review updates" Click="ReviewConnectorUpdates_Click" Visibility="Collapsed"/>
                                             <Button x:Name="RestartConnectors" Content="Restart CloudInlet" Click="RestartConnectors_Click" Visibility="Collapsed"/>
                                         </views:ActionWrapPanel>
@@ -1703,9 +1733,6 @@
                             </Expander>
                             </StackPanel>
                             <Button x:Name="ServicesRecoveryButton" Content="Install required connectors" Visibility="Collapsed" Click="RequiredConnectors_Click" />
-                            <settings:SettingsCard x:Name="AutomaticConnectorCard" Header="Install updates automatically" Description="Only for enabled connectors that allow automatic updates." Visibility="Collapsed">
-                                <ToggleSwitch x:Name="AutoConnectorUpdates" Style="{StaticResource CloudInletToggleStyle}" AutomationProperties.Name="Automatic connector updates" Toggled="AutoConnectorUpdates_Toggled" />
-                            </settings:SettingsCard>
                         </StackPanel>
                         <Canvas x:Name="ConnectorPreviewLayer" />
                         </Grid>

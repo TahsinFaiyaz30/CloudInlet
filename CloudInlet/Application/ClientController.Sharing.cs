@@ -73,6 +73,8 @@ public sealed partial class ClientController
         var storage = backup.ConnectorRoot?.StorageIdentity ?? WebStorageScope.Id(location.Provider, scope.AccountScope, location.ContainerId);
         progress.Report("Checking available sharing permissions…");
         var gateway = await Web.FindShareGatewayAsync(storage, fullPaths, ct);
+        if (options.Days == 0 && gateway?.CanSharePermanently != true)
+            throw new IOException("Permanent links require storage access until disconnected. Choose a shorter duration.");
         var reviewed = backup.FolderJob is { } job
             ? await ReviewFolderJobForShare(job, endpoint, settings, items, progress, ct)
             : await ReviewWindowsBackupForShare(backup, items, progress, ct, gateway?.Hosted==true);
@@ -84,7 +86,7 @@ public sealed partial class ClientController
             var grant = await Web.ReviewGatewayAsync(gateway, prefix, selected, reviewed, ct);
             if (options.Edit && !grant.CanEdit) throw new IOException("This connector gateway allows viewing only. Turn off editing to share.");
             var gatewayTargets = selected.Select(p => Target(p) with { Path = string.Join("/", new[] { prefix, p }.Where(s => s.Length > 0))[gateway.Prefix.Length..].Trim('/') }).ToArray();
-            return await Web.CreateShareAsync(name, options, [], gateway, grant.Selection, expires, gatewayTargets, settings.BucketName, null, null, ct);
+            return await Web.CreateShareAsync(name, options, [], gateway, grant.Selection, options.Days == 0 ? null : expires, gatewayTargets, settings.BucketName, null, null, ct);
         }
         if (options.Edit) throw new IOException("Editing needs a connected gateway with text editing enabled for this location. Turn off editing to share a read-only link.");
         if (endpoint is not IWebReadGrantEndpoint grants)

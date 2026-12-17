@@ -303,6 +303,7 @@ public partial class App : Microsoft.UI.Xaml.Application
             _trayWindow = new TrayWindow(_controller, () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = RequestQuitAsync());
             _startupStage = "Register notification icon";
             var trayActions = new TrayIconActions(MainWindow.ShowWindow, () => _controller.LaunchFolder(),
+                    () => _ = MainWindow.ShowExplorerShareAsync([]),
                     () => { if (_controller.IsTransferPauseActive) _controller.Resume(); else _controller.Pause(); },
                     () => { MainWindow.ShowSettings(); MainWindow.ShowWindow(); }, () => _ = RequestQuitAsync())
                 {
@@ -323,8 +324,9 @@ public partial class App : Microsoft.UI.Xaml.Application
             StartNotificationPolicy();
             var notificationActivation = commandLine.Any(value => value.StartsWith("----AppNotificationActivated:", StringComparison.Ordinal)) ||
                 _firstNotification.Task.IsCompleted;
-            if (commandLine.Contains("--show-services")) MainWindow.ShowCloudServices();
-            else if (ShouldShowLaunchWindow(commandLine, notificationActivation)) MainWindow.ShowWindow();
+            var shareActivation = shareCommand is not null || (isSmoke && commandLine.Contains("--ui-smoke-share"));
+            if (!shareActivation && commandLine.Contains("--show-services")) MainWindow.ShowCloudServices();
+            else if (ShouldShowLaunchWindow(commandLine, notificationActivation, shareActivation: shareActivation)) MainWindow.ShowWindow();
             _startupStage = "Start client controller";
             var clientStartup = _controller.StartAsync();
             _notificationCommandsReady = true;
@@ -385,7 +387,11 @@ public partial class App : Microsoft.UI.Xaml.Application
             File.Delete(failurePath);
             try
             {
-                if (commandLine.Contains("--ui-smoke-activity"))
+                if (commandLine.Contains("--ui-smoke-home"))
+                    await MainWindow.ValidateHomeAsync(output, smokeTheme ?? "Dark");
+                else if (commandLine.Contains("--ui-smoke-share"))
+                    await MainWindow.ValidateShareAsync(output, smokeTheme ?? "Dark");
+                else if (commandLine.Contains("--ui-smoke-activity"))
                 {
                     await MainWindow.ValidateSyncActivityAsync(_trayWindow, output, smokeTheme == "Light" ? ElementTheme.Light : ElementTheme.Dark);
                     await ApprovalWindow.ValidateAsync(MainWindow, output, smokeTheme ?? "Dark");
@@ -422,6 +428,8 @@ public partial class App : Microsoft.UI.Xaml.Application
     private static string LiveStateDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "CloudBay", "UiLive", "Client");
     private static string UiSmokeOutput => Path.Combine(Environment.CurrentDirectory, "artifacts",
+        Environment.GetCommandLineArgs().Contains("--ui-smoke-home") ? "ui-smoke-home" :
+        Environment.GetCommandLineArgs().Contains("--ui-smoke-share") ? "ui-smoke-share" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-activity") ? "ui-smoke-activity" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-web") ? "ui-smoke-web" :
         Environment.GetCommandLineArgs().Contains("--ui-smoke-connectors") ? "ui-smoke-connectors" :
@@ -558,7 +566,7 @@ public partial class App : Microsoft.UI.Xaml.Application
         finally { suiteGate.Release(); }
     }
 
-    private bool ShouldShowLaunchWindow(IReadOnlyCollection<string> commandLine, bool notificationActivation = false, bool isSecondaryLaunch = false)
+    private bool ShouldShowLaunchWindow(IReadOnlyCollection<string> commandLine, bool notificationActivation = false, bool isSecondaryLaunch = false, bool shareActivation = false)
     {
         if (_controller is null) return false;
         var hasServiceAccount = false;
@@ -568,10 +576,10 @@ public partial class App : Microsoft.UI.Xaml.Application
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or System.Security.Cryptography.CryptographicException)
             {
                 // An unreadable account vault needs recovery, even if an account was previously connected.
-                return ClientLaunchPolicy.ShouldShowWindow(_controller.Settings, false, ClientState.Attention, commandLine, notificationActivation, isSecondaryLaunch);
+                return ClientLaunchPolicy.ShouldShowWindow(_controller.Settings, false, ClientState.Attention, commandLine, notificationActivation, isSecondaryLaunch, shareActivation);
             }
         }
-        return ClientLaunchPolicy.ShouldShowWindow(_controller.Settings, hasServiceAccount, _controller.Snapshot.State, commandLine, notificationActivation, isSecondaryLaunch);
+        return ClientLaunchPolicy.ShouldShowWindow(_controller.Settings, hasServiceAccount, _controller.Snapshot.State, commandLine, notificationActivation, isSecondaryLaunch, shareActivation);
     }
 
     private async Task ListenForActivationAsync()
@@ -667,6 +675,7 @@ public partial class App : Microsoft.UI.Xaml.Application
     {
         if (_exiting) return; _exiting = true;
         ApprovalWindow.DismissAll();
+        MainWindow?.CloseShareWindows();
         _lifetime.Cancel();
         if (_controller is not null)
         {

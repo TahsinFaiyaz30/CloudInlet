@@ -4,8 +4,9 @@ namespace CloudInlet.Core;
 public static class ClientLaunchPolicy
 {
     public static bool ShouldShowWindow(AppSettings settings, bool hasOneDriveAccount, ClientState initialState,
-        IReadOnlyCollection<string> commandLine, bool notificationActivation = false, bool isSecondaryLaunch = false) =>
-        !notificationActivation && (IsInteractive(commandLine) || (!isSecondaryLaunch && initialState == ClientState.Attention) ||
+        IReadOnlyCollection<string> commandLine, bool notificationActivation = false, bool isSecondaryLaunch = false,
+        bool shareActivation = false) =>
+        !shareActivation && !commandLine.Contains("--share") && !notificationActivation && (IsInteractive(commandLine) || (!isSecondaryLaunch && initialState == ClientState.Attention) ||
             !(settings.IsConfigured || hasOneDriveAccount));
 
     public static string SecondaryCommand(IReadOnlyCollection<string> commandLine) =>

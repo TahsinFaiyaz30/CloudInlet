@@ -49,6 +49,18 @@ public sealed class ClientLaunchPolicyTests
     }
 
     [TestMethod]
+    public void ShareOwnsItsWindowForShellAndPackagedActivations()
+    {
+        foreach (var settings in new[] { new AppSettings(), ConnectedB2 })
+        {
+            Assert.IsFalse(ClientLaunchPolicy.ShouldShowWindow(settings, false, ClientState.Attention,
+                ["CloudInlet.exe", "--share", @"C:\Docs\Notes.txt"]));
+            Assert.IsFalse(ClientLaunchPolicy.ShouldShowWindow(settings, false, ClientState.Attention,
+                ["CloudInlet.exe"], shareActivation: true));
+        }
+    }
+
+    [TestMethod]
     public void NotificationActivationLeavesWindowChoiceToItsAction()
     {
         Assert.IsFalse(ClientLaunchPolicy.ShouldShowWindow(new(), false, ClientState.Attention, ["CloudInlet.exe"], notificationActivation: true));

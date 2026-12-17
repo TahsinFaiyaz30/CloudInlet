@@ -229,7 +229,6 @@
             x:Name="TrayContentSurface"
             Grid.Row="1"
             Margin="12,0"
-            MaxHeight="424"
             CornerRadius="8"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
@@ -272,6 +271,15 @@
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>
+                <ScrollViewer x:Name="TrayEmpty" Grid.Row="1" Visibility="Collapsed" VerticalContentAlignment="Center"
+                              HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Padding="20" Spacing="6" HorizontalAlignment="Center" MaxWidth="336">
+                        <IconSourceElement IconSource="{views:FluentIcon Kind=history, Size=36}" Tag="history" Width="36" Height="36"
+                                           Margin="0,0,0,6" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="TrayEmptyTitle" TextAlignment="Center" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+                        <TextBlock x:Name="TrayEmptyDetail" TextAlignment="Center" Style="{StaticResource CloudInletBodySecondaryTextStyle}"/>
+                    </StackPanel>
+                </ScrollViewer>
                 <Border x:Name="TrayScrollRegion" Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                     <ScrollViewer x:Name="TrayContentScroll" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
@@ -293,6 +301,7 @@
                                       SelectionMode="None" HorizontalContentAlignment="Stretch" Padding="0"
                                       ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.ItemContainerTransitions><TransitionCollection/></ListView.ItemContainerTransitions>
                                 <ListView.ItemContainerStyle>
                                     <Style TargetType="ListViewItem">
                                         <Setter Property="Padding" Value="0" />

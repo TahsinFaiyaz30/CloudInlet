@@ -103,19 +103,25 @@ public sealed partial class MainWindow
         else ServiceDetail.Children.Add(SourceImportDialog.Surface(features));
 
         var requirements = new StackPanel { Spacing = 14 };
-        requirements.Children.Add(ConnectorPresentation.Label("link", "Dependencies"));
+        requirements.Children.Add(ConnectorPresentation.Label("link", "Dependencies", out var dependencyIcon));
+        void Requirement(FrameworkElement row)
+        {
+            FluentIconMotion.TrackRow(row, dependencyIcon);
+            requirements.Children.Add(row);
+        }
         void Link(ConnectorManifest dependency, string status)
         {
             var open = new HyperlinkButton { Content = dependency.Name, Padding = new Thickness(0, 4, 0, 4) };
+            FluentIconMotion.TrackRow(open, dependencyIcon);
             AutomationProperties.SetName(open, "View " + dependency.Name + " details");
             open.Click += (_, _) => OpenConnectorDetail(dependency.Id);
             var pair = new StackPanel { Spacing = 2 };
             pair.Children.Add(open);
             pair.Children.Add(SourceImportDialog.Text(status, true));
-            requirements.Children.Add(ConnectorBranding.WithIcon(pair, ConnectorBranding.Icon(dependency.LogoPng, 32)));
+            Requirement(ConnectorBranding.WithIcon(pair, ConnectorBranding.Icon(dependency.LogoPng, 32)));
         }
         if (release.Dependencies.All(d => d.Optional))
-            requirements.Children.Add(SourceImportDialog.Text("No other connectors required.", true));
+            Requirement(SourceImportDialog.Text("No other connectors required.", true));
         foreach (var dep in release.Dependencies)
         {
             var existing = state.Installed.GetValueOrDefault(dep.Id);
@@ -132,7 +138,7 @@ public sealed partial class MainWindow
                 selected is null ? " · Review compatibility" :
                 local?.Version == selected.Version ? " · Will be enabled" :
                 local is null ? " · Will install " + selected.Version : " · Will update to " + selected.Version;
-            if (match is null) requirements.Children.Add(ConnectorPresentation.Line("apps", dep.Id, $"{status} · {range}"));
+            if (match is null) Requirement(ConnectorPresentation.Line("apps", dep.Id, $"{status} · {range}"));
             else Link(match, $"{status} · {range}");
         }
         var package = new StackPanel { Spacing = 14 };

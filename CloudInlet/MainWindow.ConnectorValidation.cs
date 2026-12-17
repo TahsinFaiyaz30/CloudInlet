@@ -260,6 +260,39 @@ public sealed partial class MainWindow
         await Until(() => ServiceDetail.Visibility == Visibility.Visible && Action(ServiceDetail, "Install") is not null);
         await Task.Delay(300);
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "gallery-details.png"));
+        void CheckHover(DependencyObject? source, string? expected)
+        {
+            if (source is null)
+            {
+                File.WriteAllText(Path.Combine(output, "hover-error.txt"), $"Missing hover surface for {expected}");
+                throw new InvalidOperationException("Missing hover surface for " + expected);
+            }
+            var icon = FluentIconMotion.ValidateHover(RootGrid, source);
+            if ((icon is null ? null : FluentIcons.KindOf(icon)) != expected)
+            {
+                File.WriteAllText(Path.Combine(output, "hover-error.txt"), $"Expected {expected} for {source.GetType().Name}, got {icon?.Tag}");
+                throw new InvalidOperationException("Wrong connector motion target for " + expected);
+            }
+            FluentIconMotion.ValidateHover(RootGrid, null);
+        }
+        foreach (var (label, kind) in new[] { ("Files and backup", "folder"), ("Folder backup · Files On-Demand · Browse", "folder"),
+                    ("Transfers", "sync"), ("Accounts and web", "globe"), ("Deletion", "delete"),
+                    ("Dependencies", "link"), ("No other connectors", "link"), ("Connector information", "info"),
+                    ("Windows  ·", "desktop"), ("License", "document") })
+            CheckHover(FindDescendant<TextBlock>(ServiceDetail, t => t.Text.StartsWith(label, StringComparison.Ordinal)), kind);
+        var changes = FindDescendant<TextBlock>(ServiceDetail, t => t.Text == "What’s new");
+        if (changes is not null)
+        {
+            CheckHover(changes, "history");
+            var notes = (StackPanel)((FrameworkElement)((FrameworkElement)changes.Parent).Parent).Parent;
+            CheckHover(notes, null);
+            foreach (var point in notes.Children.OfType<Grid>())
+            {
+                CheckHover(point.Children[0], "history");
+                CheckHover(point.Children[1], "history");
+                CheckHover(point, null);
+            }
+        }
         Invoke(Action(ServiceDetail, "Install")!);
         await Until(() => _activeDialog is { } dialog && Action(dialog, "Install") is not null);
         await Task.Delay(300);
@@ -372,11 +405,21 @@ public sealed partial class MainWindow
         await ChangeView(ListViewChoice, ConnectorLayout.List, "installed-list");
         OpenServiceFilter(ServiceFilter.Installed);
         await Until(() => ConnectorUpdateTitle.Text == "Your connectors are up to date" && ReviewConnectorUpdates.Visibility == Visibility.Collapsed && CheckConnectorUpdates.ActualWidth > 40);
+        ConnectorUpdatesPanel.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        await Until(() => ConnectorUpdateOptions.IsLoaded && ConnectorUpdateOptions.ActualWidth > 20);
+        var bannerHeight = ConnectorUpdatesPanel.ActualHeight;
+        ConnectorUpdateOptions.Flyout.ShowAt(ConnectorUpdateOptions);
+        await Until(() => AutoConnectorUpdates.IsLoaded && AutoConnectorUpdates.ActualWidth > 40);
+        await Task.Delay(300);
+        if (Math.Abs(ConnectorUpdatesPanel.ActualHeight - bannerHeight) > 1)
+            throw new InvalidOperationException("Update options moved the installed connectors.");
+        await UiSmokeCapture.SaveAsync(ConnectorUpdateSettings, Path.Combine(output, "automatic-updates.png"));
         bool automatic = Manager.Snapshot.Automatic;
         AutoConnectorUpdates.IsOn = !automatic;
         await Until(() => Manager.Snapshot.Automatic != automatic);
         AutoConnectorUpdates.IsOn = automatic;
         await Until(() => Manager.Snapshot.Automatic == automatic);
+        ConnectorUpdateOptions.Flyout.Hide();
         ConnectorUpdatesPanel.StartBringIntoView();
         await Task.Delay(250);
         await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, "connector-updates.png"));

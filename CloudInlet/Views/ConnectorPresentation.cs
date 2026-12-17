@@ -12,8 +12,15 @@ namespace CloudInlet.Views;
 /// <summary>Consistent catalog, package review and account identity presentation.</summary>
 internal static class ConnectorPresentation
 {
-    internal static Grid Label(string icon, string text) =>
-        ConnectorBranding.WithIcon(Heading(text), FluentIcons.Create(icon, 21));
+    internal static Grid Label(string icon, string text) => Label(icon, text, out _);
+
+    internal static Grid Label(string icon, string text, out IconElement leading)
+    {
+        leading = FluentIcons.Create(icon, 21);
+        var row = ConnectorBranding.WithIcon(Heading(text), leading);
+        FluentIconMotion.TrackRow(row, leading);
+        return row;
+    }
 
     internal static Grid Line(string icon, string label, string? detail = null)
     {
@@ -157,11 +164,13 @@ internal static class ConnectorPresentation
         var notes = new StackPanel { Spacing = 14 };
         var title = new ActionWrapPanel();
         var icon = FluentIcons.Create("history", 21);
-        title.Children.Add(ConnectorBranding.WithIcon(Heading("What’s new"), icon));
-        FluentIconMotion.TrackRow(notes, icon);
+        var heading = ConnectorBranding.WithIcon(Heading("What’s new"), icon);
+        FluentIconMotion.TrackRow(heading, icon);
+        title.Children.Add(heading);
         var badge = Surface(Text(manifest.Version));
         badge.CornerRadius = new CornerRadius(6);
         badge.Padding = new Thickness(9, 3, 9, 3);
+        FluentIconMotion.TrackRow(badge, icon);
         title.Children.Add(badge);
         notes.Children.Add(title);
         var paragraphs = manifest.ReleaseNotes.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -177,6 +186,10 @@ internal static class ConnectorPresentation
             var marker = new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(3),
                 Background = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["AccentFillColorDefaultBrush"],
                 VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 8, 0, 0) };
+            // The space between notes and the empty part of the card are inert.
+            line.HorizontalAlignment = HorizontalAlignment.Left;
+            FluentIconMotion.TrackRow(line, icon);
+            FluentIconMotion.TrackRow(marker, icon);
             Grid.SetColumn(line, 1);
             item.Children.Add(marker);
             item.Children.Add(line);

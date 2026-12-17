@@ -8,15 +8,19 @@ using CloudInlet.Core.Transfers;
 namespace CloudInlet.Application;
 
 internal sealed record ShareOptions(int Days, bool Download, bool Edit, string[] Emails, string Password);
-internal sealed record GatewayShare(string ConnectionId, string Origin, string Prefix, bool CanEdit, bool Hosted = false);
+internal sealed record GatewayShare(string ConnectionId, string Origin, string Prefix, bool CanEdit, bool Hosted = false,
+    bool PermanentAllowed = false, DateTimeOffset? AccessUntil = null)
+{
+    internal bool CanSharePermanently => PermanentAllowed && AccessUntil is null;
+}
 internal sealed record NativeTarget(string Path, bool Directory, string? Alias = null);
-internal sealed record ShareResult(Uri Link, DateTimeOffset Expires);
+internal sealed record ShareResult(Uri Link, DateTimeOffset? Expires, string Id, string Locator);
 
 internal sealed partial class WebWorkspace
 {
     private static readonly HttpClient GatewayHttp = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(46), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
-    private sealed record GatewayRegistration(string Id, string Box);
+    private sealed record GatewayRegistration(string Id, string Box, bool PermanentAllowed = false, long? AccessUntil = null);
     private sealed record GatewayList(GatewayRegistration[] Connections);
     private sealed record GatewayBox(string Mode, string Gateway);
     private sealed record Lease(string Ticket);
@@ -91,7 +95,14 @@ internal sealed partial class WebWorkspace
                     var scope = await GatewayRead<Scope>(origin, "/v1/location", lease, limit.Token);
                     if (scope.Storage == storage && paths.All(p => scope.Path == "" || p == scope.Path || p.StartsWith(scope.Path + "/", StringComparison.Ordinal)) &&
                         (closest is null || closest.Prefix.Length < scope.Path.Length))
-                        closest = new(registration.Id, origin, scope.Path, scope.CanEdit, profile.Folders.Any(f => f.ConnectionId == registration.Id && f.Live && f.Protocol != "gateway-v1"));
+                    {
+                        var saved = profile.Folders.FirstOrDefault(f => f.ConnectionId == registration.Id && f.Live);
+                        var until = saved?.Until;
+                        if (registration.AccessUntil is { } ms && (until is null || ms < until.Value.ToUnixTimeMilliseconds()))
+                            until = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+                        closest = new(registration.Id, origin, scope.Path, scope.CanEdit, saved is not null && saved.Protocol != "gateway-v1",
+                            registration.PermanentAllowed, until);
+                    }
                 }
                 catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or OperationCanceledException) { }
             }
@@ -176,10 +187,27 @@ internal sealed partial class WebWorkspace
         finally { CryptographicOperations.ZeroMemory(input); }
     }
 
+    internal async Task<Uri> ShortenShareAsync(ShareResult result, CancellationToken ct)
+    {
+        var profile = ReadyProfile();
+        if (result.Link.GetLeftPart(UriPartial.Authority) != profile.WebOrigin)
+            throw new IOException("Reopen this link from its original workspace.");
+        using var request = Authorized(profile, HttpMethod.Post, "/api/shares/" + result.Id + "/short");
+        request.Content = JsonContent.Create(new { workspaceId = profile.WorkspaceId, locator = result.Locator });
+        if (await SendForIdAsync(request, ct) != result.Id) throw new IOException("Could not shorten this link.");
+        var fragment = result.Link.Fragment;
+        return new Uri(profile.WebOrigin + (fragment.StartsWith("#locked=", StringComparison.Ordinal) ? "/#p=" : "/#s=")
+            + fragment[(fragment.LastIndexOf('.') + 1)..]);
+    }
+
     internal async Task<ShareResult> CreateShareAsync(string name, ShareOptions options, IReadOnlyList<WebFile> entries,
-        GatewayShare? gateway, string[] selection, DateTimeOffset expiry, IReadOnlyList<NativeTarget> targets, string libraryName,
+        GatewayShare? gateway, string[] selection, DateTimeOffset? expiry, IReadOnlyList<NativeTarget> targets, string libraryName,
         string? preferred, IReadOnlyList<NativeTarget>? preferredTargets, CancellationToken ct)
     {
+        if (expiry is null && (options.Days != 0 || gateway?.CanSharePermanently != true))
+            throw new IOException("Permanent links require storage access until disconnected.");
+        if (gateway?.AccessUntil is { } until && (expiry is null || expiry > until)) expiry = until;
+        if (expiry <= DateTimeOffset.UtcNow) throw new IOException("Storage access has ended. Reconnect this location first.");
         var profile = ReadyProfile();
         var secret = RandomNumberGenerator.GetBytes(32);
         var key = await Task.Run(() => SharingKey(options.Password, secret), ct);
@@ -197,7 +225,8 @@ internal sealed partial class WebWorkspace
                 proof = Base64Url(Derive("CloudInlet share v1\n"u8, key)), box = await StoreBoxAsync(profile, Seal(key, plain), ct), ownerBox = await StoreBoxAsync(profile, Seal(vault, owner), ct),
                 selection, permissions, emails = options.Emails, expiresAt = expiry });
             var id = await SendForIdAsync(request, ct);
-            return new(new Uri(profile.WebOrigin + (options.Password.Length == 0 ? "/#share=" : "/#locked=") + id + "." + Base64Url(secret)), expiry);
+            return new(new Uri(profile.WebOrigin + (options.Password.Length == 0 ? "/#share=" : "/#locked=") + id + "." + Base64Url(secret)),
+                expiry, id, Base64Url(Derive("CloudInlet short v1\n"u8, secret)));
         }
         finally
         {

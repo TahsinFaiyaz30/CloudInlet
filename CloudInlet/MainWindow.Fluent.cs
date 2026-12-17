@@ -30,8 +30,8 @@ public sealed partial class MainWindow
         {
             var providers = Manager.AvailableProviders();
             _hasServiceAccount = providers.Any(m => _controller.ServiceAccounts(m).Count > 0);
-            HomeServiceHint.Text = providers.Length == 0 ? "Install a connector to use your cloud storage."
-                : "Open Cloud services to connect an installed provider.";
+            HomeServiceHint.Text = providers.Length == 0 ? "Install a connector, then connect an account to back up folders or transfer files."
+                : "Choose an installed service and connect an account to start backing up files.";
             RefreshStartupAvailability(HasConnectedService);
         }
         catch (Exception error) { ShowError(error); }
@@ -183,6 +183,13 @@ public sealed partial class MainWindow
         _ => ""
     };
 
+    private void HomeHero_Entered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args) => HomeArt.Play();
+
+    private async void HomeShare_Click(object sender, RoutedEventArgs args)
+    {
+        if (_viewModel.Preview is null) await ShowExplorerShareAsync([]);
+    }
+
     private void UpdateFluentLayout()
     {
         if (HomeQuickActions is null || _viewModel is null) return;
@@ -190,8 +197,16 @@ public sealed partial class MainWindow
         ArrangeThemeChoices(ThemeChoiceGrid.ActualWidth);
         var homeWidth = OverviewContent.Width - OverviewContent.Padding.Left - OverviewContent.Padding.Right;
         if (double.IsFinite(homeWidth) && homeWidth > 0)
-            ArrangeTiles(HomeQuickActions, homeWidth >= 576 * scale ? 2 : 1);
-        HomeCloudTransferCard.IsEnabled = !_busy && _viewModel.Preview is null;
+        {
+            ArrangeTiles(HomeQuickActions, homeWidth >= 824 * scale ? 4 : homeWidth >= 414 * scale ? 2 : 1);
+            ArrangeTiles(HomeMetrics, homeWidth >= 474 * scale ? 3 : 1);
+            var art = homeWidth >= 664 * scale && !new global::Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+            HomeArt.Visibility = HomeTint.Visibility = art ? Visibility.Visible : Visibility.Collapsed;
+            HomeArt.Width = homeWidth >= 820 * scale ? 242 : 175;
+            HomeHeroLayout.ColumnSpacing = art ? 16 : 0;
+            HomeHeroLayout.Padding = new Thickness(homeWidth < 520 ? 16 : 22, 18, 16, 18);
+        }
+        HomeShare.IsEnabled = !_busy;
         WebPage.IsEnabled = !_busy && _viewModel.Preview is null;
         ServicesPage.IsEnabled = !_busy && _viewModel.Preview is null;
 

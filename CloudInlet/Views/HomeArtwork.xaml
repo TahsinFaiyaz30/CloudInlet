@@ -1,0 +1,77 @@
+<UserControl
+    x:Class="CloudInlet.Views.HomeArtwork"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    AutomationProperties.AccessibilityView="Raw" IsHitTestVisible="False">
+    <Viewbox Stretch="Uniform">
+        <Canvas Width="270" Height="152">
+            <Ellipse Canvas.Left="28" Canvas.Top="121" Width="218" Height="29">
+                <Ellipse.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop Color="#39102F58" Offset="0"/>
+                        <GradientStop Color="#00102F58" Offset="1"/>
+                    </RadialGradientBrush>
+                </Ellipse.Fill>
+            </Ellipse>
+            <!-- The cloud is behind the two sheets so the folder can open independently. -->
+            <Canvas x:Name="Cloud" Width="262" Height="146">
+                <Path Data="M91,116 C70,116 54,103 54,84 C54,66 67,52 85,51 C91,25 111,11 137,11 C164,11 185,28 191,53 C212,53 228,67 228,85 C228,105 213,116 194,116 Z"
+                      StrokeThickness="1.2" Stroke="#6783DDFD">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint=".45,0" EndPoint=".56,1">
+                            <GradientStop Color="#B2F6FF" Offset="0"/>
+                            <GradientStop Color="#5EDCFB" Offset=".28"/>
+                            <GradientStop Color="#209CE9" Offset=".69"/>
+                            <GradientStop Color="#1165CC" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+                <Path Data="M87,51 C101,52 115,64 134,86 C153,107 169,115 194,116 L91,116 C67,116 54,101 54,84 C54,66 68,52 87,51 Z">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,.15" EndPoint=".48,1">
+                            <GradientStop Color="#A6F3FF" Offset="0"/>
+                            <GradientStop Color="#3CB9FB" Offset=".43"/>
+                            <GradientStop Color="#186BDB" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+                <Path Data="M96,116 C144,115 151,53 191,53 C213,53 228,67 228,85 C228,104 213,116 194,116 Z">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint=".72,0" EndPoint=".38,1">
+                            <GradientStop Color="#73E3FF" Offset="0"/>
+                            <GradientStop Color="#18ABF5" Offset=".5"/>
+                            <GradientStop Color="#0066D8" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+                <Path Data="M87,48 C99,6 158,-4 183,36" StrokeThickness="1.7" Stroke="#80EDFEFF" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <Canvas x:Name="Folder" Canvas.Left="34" Canvas.Top="65" Width="100" Height="74">
+                <Path Data="M4,8 Q4,2 11,2 H36 Q39,2 43,6 L48,11 H90 Q97,11 96,18 L91,62 Q90,69 84,69 H16 Q9,69 9,62 Z"
+                      Fill="#DE8916" Stroke="#DFFFC857" StrokeThickness="1"/>
+                <Canvas x:Name="Paper" Width="92" Height="68">
+                    <Border Canvas.Left="16" Canvas.Top="8" Width="64" Height="49" Background="#D2E8FA" CornerRadius="5" RenderTransformOrigin=".5,.5">
+                        <Border.RenderTransform><RotateTransform Angle="-9"/></Border.RenderTransform>
+                    </Border>
+                    <Border Canvas.Left="24" Canvas.Top="-3" Width="62" Height="53" CornerRadius="5" Background="#F6FDFF" RenderTransformOrigin=".5,.5">
+                        <Border.RenderTransform><RotateTransform Angle="7"/></Border.RenderTransform>
+                        <StackPanel Spacing="5" Padding="9,8,8,0">
+                            <Rectangle Width="19" HorizontalAlignment="Left" Height="4" RadiusX="2" RadiusY="2" Fill="#358FE4"/>
+                            <Rectangle Height="3" RadiusX="1.5" RadiusY="1.5" Fill="#B7D5EE"/>
+                            <Rectangle Width="34" HorizontalAlignment="Left" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="#B7D5EE"/>
+                        </StackPanel>
+                    </Border>
+                </Canvas>
+                <Path Data="M6,29 Q6,23 13,23 H94 Q101,23 100,30 L94,62 Q93,70 86,70 H16 Q9,70 9,63 Z" StrokeThickness="1" Stroke="#CCFFDA6E">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint=".45,0" EndPoint=".58,1">
+                            <GradientStop Color="#FFF18B" Offset="0"/>
+                            <GradientStop Color="#FFCD45" Offset=".53"/>
+                            <GradientStop Color="#FFAE1B" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+            </Canvas>
+        </Canvas>
+    </Viewbox>
+</UserControl>

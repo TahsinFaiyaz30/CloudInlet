@@ -486,6 +486,14 @@ public sealed partial class MainWindow : Window
         }
         var hasService = canPauseTransfers || HasConnectedService;
         WelcomePanel.Visibility = hasService ? Visibility.Collapsed : Visibility.Visible;
+        HomeDetails.Visibility = hasService ? Visibility.Visible : Visibility.Collapsed;
+        HomeStatusTitle.Text = hasService && snapshot.State == ClientState.NotConnected ? "Your storage is connected" : _viewModel.StatusTitle;
+        HomeInspect.Visibility = !_viewModel.HasReview && (snapshot.State == ClientState.Attention || _viewModel.HasTransferSummary)
+            ? Visibility.Visible : Visibility.Collapsed;
+        HomeMetrics.Visibility = hasService && _viewModel.HasStorageSummary ? Visibility.Visible : Visibility.Collapsed;
+        HomeFileCount.Text = $"{snapshot.FileCount:N0}";
+        HomeCloudSize.Text = ClientViewModel.FormatSize(snapshot.CloudBytes);
+        HomeLocalSize.Text = ClientViewModel.FormatSize(snapshot.LocalBytes);
         ConnectedOverview.Visibility = hasService ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusMotion();
         FilesConnectPanel.Visibility = BackupSettings.IsConfigured ? Visibility.Collapsed : Visibility.Visible;
@@ -659,7 +667,7 @@ public sealed partial class MainWindow : Window
         PageTitle.Visibility = PageTitleRow.Visibility = settingsDetail || NestedService || (_currentPage == "web" && _workspaceView is { Depth: > 0 }) ? Visibility.Collapsed : Visibility.Visible;
         BrowseConnectors.Visibility = _currentPage == "services" && !NestedService && Manager.Snapshot.Installed.Count > 0
             ? Visibility.Visible : Visibility.Collapsed;
-        CloudTransferAction.Visibility = _currentPage == "activity" ? Visibility.Visible : Visibility.Collapsed;
+        CloudTransferAction.Visibility = _currentPage is "activity" or "overview" ? Visibility.Visible : Visibility.Collapsed;
         AddBackupAction.Visibility = _currentPage == "backup" ? Visibility.Visible : Visibility.Collapsed;
         if (_currentPage != "files") _tabMotion.Stop();
         FileSections.Visibility = _currentPage == "files" ? Visibility.Visible : Visibility.Collapsed;
@@ -988,6 +996,8 @@ public sealed partial class MainWindow : Window
         var settings = BackupSettings;
         var revision = $"{settings.IsConfigured}|{_busy}|" + string.Join('|', settings.Backups.Select(folder => $"{folder.Name}:{folder.DestinationPath}")) +
             string.Join('|', settings.CustomBackups.Select(folder => $"{folder.Name}:{folder.SourcePath}"));
+        var count = settings.Backups.Count + settings.CustomBackups.Count;
+        HomeFoldersTitle.Text = count > 6 ? $"Backed-up folders · 6 of {count:N0}" : "Backed-up folders";
         ProtectedFoldersSection.Visibility = settings.IsConfigured && settings.Backups.Count + settings.CustomBackups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_protectedFoldersRevision == revision) { UpdateOverviewLayout(); return; }
         _protectedFoldersRevision = revision;
@@ -1005,7 +1015,7 @@ public sealed partial class MainWindow : Window
                 Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["BodyStrongTextBlockStyle"] });
             var button = new Button
             {
-                Content = contents, Tag = folder, Padding = new Thickness(20), MinHeight = 100, IsEnabled = !_busy,
+                Content = contents, Tag = folder, Padding = new Thickness(10, 14, 10, 14), MinHeight = 96, IsEnabled = !_busy,
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0)
             };
@@ -1038,15 +1048,15 @@ public sealed partial class MainWindow : Window
         if (!double.IsFinite(innerWidth) || innerWidth <= 0) return;
         var protectedVisible = ProtectedFoldersSection.Visibility == Visibility.Visible;
         var recentVisible = RecentActivitySection.Visibility == Visibility.Visible;
-        var wide = innerWidth >= 820 * _uiSettings.TextScaleFactor && protectedVisible && recentVisible;
+        var wide = innerWidth >= 760 * _uiSettings.TextScaleFactor && protectedVisible && recentVisible;
         OverviewSections.ColumnSpacing = wide ? 16 : 0;
-        OverviewSections.ColumnDefinitions[0].Width = new GridLength(wide ? 3 : 1, GridUnitType.Star);
-        OverviewSections.ColumnDefinitions[1].Width = wide ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
+        OverviewSections.ColumnDefinitions[0].Width = new GridLength(wide ? 12 : 1, GridUnitType.Star);
+        OverviewSections.ColumnDefinitions[1].Width = wide ? new GridLength(13, GridUnitType.Star) : new GridLength(0);
         Grid.SetColumn(RecentActivitySection, wide ? 1 : 0);
         Grid.SetRow(RecentActivitySection, !wide && protectedVisible ? 1 : 0);
-        var protectedWidth = wide ? (innerWidth - 24) * 3 / 5 : innerWidth;
+        var protectedWidth = wide ? (innerWidth - 16) * 12 / 25 : innerWidth;
         var protectedPadding = ProtectedFolderSurface.Padding.Left + ProtectedFolderSurface.Padding.Right;
-        ArrangeTiles(ProtectedFolderRows, Math.Clamp((int)((protectedWidth - protectedPadding) / (128 * _uiSettings.TextScaleFactor)), 1, 3));
+        ArrangeTiles(ProtectedFolderRows, Math.Clamp((int)((protectedWidth - protectedPadding) / (116 * _uiSettings.TextScaleFactor)), 1, wide ? 3 : 6));
     }
 
     private sealed record ProtectedFolderLink(string Name, bool Custom);

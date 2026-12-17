@@ -23,7 +23,7 @@ public sealed partial class TrayContextMenuWindow : Window
     private readonly Func<string> _theme;
     private readonly MenuFlyout _items = new();
     private readonly MenuFlyoutItem _openApp;
-    private readonly MenuFlyoutItem _openFolder;
+    private readonly MenuFlyoutItem _openFolder, _share;
     private readonly MenuFlyoutItem _pause;
     private readonly MenuFlyoutItem _settings;
     private readonly MenuFlyoutItem _quit;
@@ -47,6 +47,7 @@ public sealed partial class TrayContextMenuWindow : Window
         FluentIconMotion.Attach(MenuRoot);
         _openApp = AddItem("Open CloudInlet", "\uE80F", MenuCommand.OpenApp);
         _openFolder = AddItem("Open folder", "\uE8B7", MenuCommand.OpenFolder);
+        _share = AddItem("Share…", "\uE72D", MenuCommand.Share);
         _pause = AddItem("Pause syncing", "\uE769", MenuCommand.TogglePause);
         _settings = AddItem("Settings", "\uE713", MenuCommand.Settings);
         _items.Items.Add(new MenuFlyoutSeparator());
@@ -249,9 +250,11 @@ public sealed partial class TrayContextMenuWindow : Window
             {
                 MenuCommand.OpenApp => _actions.ShowApp,
                 MenuCommand.OpenFolder => _actions.OpenFolder,
+                MenuCommand.Share => _actions.Share,
                 MenuCommand.TogglePause => _actions.TogglePause,
                 MenuCommand.Settings => _actions.Settings,
-                _ => _actions.Quit
+                MenuCommand.Quit => _actions.Quit,
+                _ => throw new ArgumentOutOfRangeException(nameof(command))
             };
             action();
         }
@@ -319,7 +322,7 @@ public sealed partial class TrayContextMenuWindow : Window
                 await Task.Delay(180);
                 MenuRoot.UpdateLayout();
                 AssertCaptionsFit(outputDirectory, fixture.Name + suffix);
-                if (MenuPresenter.ActualWidth < 248 || MenuPresenter.ActualHeight < 150 || MenuPresenter.Items.Count != 6)
+                if (MenuPresenter.ActualWidth < 248 || MenuPresenter.ActualHeight < 150 || MenuPresenter.Items.Count != 7)
                     throw new InvalidOperationException("The Fluent tray menu is not fully laid out.");
                 if (_openFolder.IsEnabled != fixture.State.CanOpenFolder || _pause.IsEnabled != fixture.State.CanPause ||
                     _pause.Text != (fixture.State.IsPaused ? "Resume syncing" : "Pause syncing"))
@@ -327,7 +330,7 @@ public sealed partial class TrayContextMenuWindow : Window
                 var menuPeer = FrameworkElementAutomationPeer.CreatePeerForElement(MenuPresenter);
                 if (menuPeer?.GetAutomationControlType() != AutomationControlType.Menu)
                     throw new InvalidOperationException("The tray presenter does not expose standard menu accessibility.");
-                foreach (var item in new[] { _openApp, _openFolder, _pause, _settings, _quit })
+                foreach (var item in new[] { _openApp, _openFolder, _share, _pause, _settings, _quit })
                 {
                     var peer = FrameworkElementAutomationPeer.CreatePeerForElement(item);
                     if (peer?.GetAutomationControlType() != AutomationControlType.MenuItem ||
@@ -339,7 +342,7 @@ public sealed partial class TrayContextMenuWindow : Window
                 }
                 await SaveMenuCaptureAsync(Path.Combine(outputDirectory, $"tray-context-menu-{fixture.Name}{suffix}.png"));
                 await File.AppendAllTextAsync(Path.Combine(outputDirectory, "tray-context-menu-assertions.txt"),
-                    $"PASS {fixture.Name}{suffix}: Fluent presenter, five standard accessible commands, separator, correct availability, {MenuRoot.ActualWidth:0.##}x{MenuRoot.ActualHeight:0.##}{Environment.NewLine}");
+                    $"PASS {fixture.Name}{suffix}: Fluent presenter, six standard accessible commands, separator, correct availability, {MenuRoot.ActualWidth:0.##}x{MenuRoot.ActualHeight:0.##}{Environment.NewLine}");
             }
             _validationAvailability = new TrayMenuAvailability(true, true, false);
             _validationCommand = null;
@@ -348,6 +351,12 @@ public sealed partial class TrayContextMenuWindow : Window
             await Task.Delay(80);
             if (_validationCommand != MenuCommand.Settings || IsVisible)
                 throw new InvalidOperationException("Invoking a Fluent menu command did not dismiss and dispatch it.");
+            ShowAt(new PointInt32(DisplayArea.Primary.WorkArea.X + 300, DisplayArea.Primary.WorkArea.Y + 300));
+            var shareProvider = (IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(_share).GetPattern(PatternInterface.Invoke);
+            shareProvider.Invoke();
+            await Task.Delay(80);
+            if (_validationCommand != MenuCommand.Share || IsVisible)
+                throw new InvalidOperationException("Share must dismiss the menu and dispatch its own command.");
             ShowAt(new PointInt32(DisplayArea.Primary.WorkArea.X + 300, DisplayArea.Primary.WorkArea.Y + 300));
             if (!HandleDismissKey(VirtualKey.Escape) || IsVisible)
                 throw new InvalidOperationException("Escape did not dismiss the tray menu.");
@@ -471,7 +480,7 @@ public sealed partial class TrayContextMenuWindow : Window
         }
     }
 
-    private enum MenuCommand { OpenApp, OpenFolder, TogglePause, Settings, Quit }
+    private enum MenuCommand { OpenApp, OpenFolder, Share, TogglePause, Settings, Quit }
     private delegate nint NativeFrameProc(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data);
     [StructLayout(LayoutKind.Sequential)] private readonly record struct NativePoint(int X, int Y);
     [DllImport("comctl32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
