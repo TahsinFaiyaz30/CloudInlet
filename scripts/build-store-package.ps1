@@ -66,6 +66,11 @@ try {
     & (Join-Path $PSScriptRoot 'assert-core-payload.ps1') -AppFolder $app
     if (!$LocalValidationIdentity) { & (Join-Path $PSScriptRoot 'write-connector-bootstrap.ps1') -AppFolder $app -VerifyOnly }
     Get-ChildItem -LiteralPath $app -Force | Copy-Item -Destination $payload -Recurse
+    $shareClassId = if ($LocalValidationIdentity) { 'BFB59309-253B-4631-A957-B5CB2609D278' } else { 'E2697E0B-3B24-4E37-9AE0-796B11A35785' }
+    $native = Join-Path $staging 'Explorer'
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'build-explorer-command.ps1') -OutputDirectory $native -ClassId $shareClassId -Test
+    if ($LASTEXITCODE) { throw 'Could not validate the packaged Explorer command.' }
+    Copy-Item -LiteralPath (Join-Path $native 'CloudInlet.Explorer.dll') -Destination $payload
     $distribution = [ordered]@{ schemaVersion = 1; version = $Version; buildFlavor = 'Release'; installerKind = 'Store'; architecture = 'x64'; installScope = 'perUser'; installDirectory = ''; startWithWindows = $false; desktopShortcut = $false; sourceRevision = $SourceRevision }
     $distribution | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $payload 'distribution.json') -Encoding utf8NoBOM
     $assetRoot = Join-Path $payload 'StoreAssets'
@@ -124,11 +129,13 @@ try {
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
  xmlns:desktop3="http://schemas.microsoft.com/appx/manifest/desktop/windows10/3"
+ xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+ xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
- IgnorableNamespaces="uap desktop desktop3 desktop6 virtualization com rescap">
+ IgnorableNamespaces="uap desktop desktop3 desktop4 desktop5 desktop6 virtualization com rescap">
  <Identity Name="$identityXml" Publisher="$publisherXml" Version="$Version.0" ProcessorArchitecture="x64" />
  <Properties>
   <DisplayName>CloudInlet</DisplayName><PublisherDisplayName>$displayXml</PublisherDisplayName><Logo>StoreAssets\Logo50.png</Logo>
@@ -155,6 +162,12 @@ $registryExclusionsXml
   <uap:Extension Category="windows.shareTarget">
    <uap:ShareTarget><uap:SupportedFileTypes><uap:SupportsAnyFileType /></uap:SupportedFileTypes><uap:DataFormat>StorageItems</uap:DataFormat></uap:ShareTarget>
   </uap:Extension>
+  <desktop4:Extension Category="windows.fileExplorerContextMenus">
+   <desktop4:FileExplorerContextMenus>
+    <desktop5:ItemType Type="*"><desktop5:Verb Id="CloudInletShareFile" Clsid="$shareClassId" /></desktop5:ItemType>
+    <desktop5:ItemType Type="Directory"><desktop5:Verb Id="CloudInletShareFolder" Clsid="$shareClassId" /></desktop5:ItemType>
+   </desktop4:FileExplorerContextMenus>
+  </desktop4:Extension>
   <desktop3:Extension Category="windows.cloudFiles">
    <desktop3:CloudFiles IconResource="Assets\CloudInlet-32.png" />
   </desktop3:Extension>
@@ -165,6 +178,9 @@ $registryExclusionsXml
    <com:ExeServer Executable="CloudInlet.exe" DisplayName="CloudInlet" Arguments="----AppNotificationActivated:">
     <com:Class Id="$notificationActivatorId" />
    </com:ExeServer>
+   <com:SurrogateServer DisplayName="Share with CloudInlet">
+    <com:Class Id="$shareClassId" Path="CloudInlet.Explorer.dll" ThreadingModel="STA" />
+   </com:SurrogateServer>
   </com:ComServer></com:Extension>
   </Extensions>
  </Application></Applications>

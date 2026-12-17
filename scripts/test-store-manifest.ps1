@@ -12,6 +12,7 @@ try {
     if ($archive.Entries.FullName -match '(?i)(\.cipack$|\.dpapi$|^StoreConnectors/|(?:^|/)CloudInlet\.Connectors\..*\.dll$|(?:^|/)ExampleConnector\.dll$)') {
         throw 'The MSIX contains provider code or private signing material.'
     }
+    $shareDll = $archive.GetEntry('CloudInlet.Explorer.dll')
     $entry = $archive.GetEntry('AppxManifest.xml')
     if (!$entry) { throw 'Package manifest missing.' }
     $reader = [IO.StreamReader]::new($entry.Open())
@@ -39,6 +40,16 @@ if ($application.GetAttribute('Id') -cne 'CloudBay' -or $application.GetAttribut
 if ($manifest.SelectSingleNode("//*[local-name()='StartupTask']").GetAttribute('TaskId') -cne 'CloudBayStartup') { throw 'Durable startup identity changed.' }
 $cloudFiles = @($manifest.SelectNodes("//*[local-name()='Extension' and @Category='windows.cloudFiles']/*[local-name()='CloudFiles']"))
 if ($cloudFiles.Count -ne 1 -or $cloudFiles[0].GetAttribute('IconResource') -cne 'Assets\CloudInlet-32.png') { throw 'Packaged Cloud Files registration is missing or incorrect.' }
+# Preserve validation of older, immutable published installers.
+if (!$PublishedVersion -or [Version]$PublishedVersion -gt [Version]'1.5.5' -or $shareDll) {
+    $server = $application.SelectSingleNode(".//*[local-name()='SurrogateServer']/*[local-name()='Class' and @Path='CloudInlet.Explorer.dll']")
+    $items = @($application.SelectNodes(".//*[local-name()='FileExplorerContextMenus']/*[local-name()='ItemType']"))
+    if (!$shareDll -or !$server -or !$application.SelectSingleNode(".//*[@Category='windows.shareTarget']")) { throw 'Missing Explorer command or Windows Share target.' }
+    Assert-Set ($items | ForEach-Object { $_.GetAttribute('Type') }) @('*','Directory') 'Share selection types'
+    foreach ($item in $items) {
+        if ($item.SelectSingleNode("*[local-name()='Verb']").GetAttribute('Clsid') -ine $server.GetAttribute('Id')) { throw 'Explorer Share command class mismatch.' }
+    }
+}
 if (!$PublishedVersion) {
     $metadataPath = Join-Path ([IO.Path]::GetDirectoryName($path)) ([IO.Path]::GetFileNameWithoutExtension($path) + '-package-info.json')
     $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
