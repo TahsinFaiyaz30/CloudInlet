@@ -80,8 +80,16 @@ public sealed partial class B2CloudStore : ICloudMoveStore
         if (sourceBucket == destinationBucketId && source.Key == destinationKey)
             throw new ArgumentException("An import destination cannot be the source cloud path.", nameof(destinationKey));
         var metadata = CopyMetadata(sourceInfo.RootElement, entry);
+        metadata.Remove("cloudinlet_trash_group");
+        metadata.Remove("cloudinlet_part_size");
         if (moving) { metadata.Remove("cloudinlet_copy"); metadata.Remove("cloudinlet_trash_path"); }
-        if (trashPath is not null) metadata["cloudinlet_trash_path"] = trashPath;
+        if (trashPath is not null)
+        {
+            metadata["cloudinlet_trash_path"] = trashPath;
+            if (progress is ICloudTrashGroup { GroupId: { } group, Depth: >= 0 and <= 9999 } deletion)
+                metadata["cloudinlet_trash_group"] = group.ToString("N") + "." +
+                    deletion.Depth.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         void Persist(B2TransferIntentJournal.Entry value)
         { entry = value; _volatileIntents[memoryId] = value; if (journal is not null) journal.Write(path!, value); }
         void Forget() { _volatileIntents.TryRemove(memoryId, out _); journal?.Remove(path!); }

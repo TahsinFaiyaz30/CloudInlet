@@ -4,9 +4,9 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "sdk": {
-    "min": "1.8.0",
+    "min": "1.9.0",
     "max": "2.0.0"
   },
   "platforms": [
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Restore unchanged files from CloudInlet Trash without downloading them. CloudInlet verifies the destination before removing that version from Trash. Pause waits for active storage requests to finish. Requires Connector SDK 1.8.",
+  "releaseNotes": "Keep files from the same deleted folder together in Trash. CloudInlet can keep the whole folder on this PC without uploading it again. Requires Connector SDK 1.9.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

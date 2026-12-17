@@ -11,11 +11,11 @@ public sealed partial class B2CloudStore
             throw new IOException("Restore the file through its connected backup.");
         if (_syncTrash is { } scope)
         {
-            var trash = source.Key.StartsWith(scope.Trash, StringComparison.Ordinal);
+            var trash = IsTrashKey(scope, source.Key);
             if (scope.Bucket != bucket || trash != source.IsTrashPlaceholder ||
                 (!trash && !source.Key.StartsWith(scope.Prefix, StringComparison.Ordinal)) ||
                 !destination.StartsWith(scope.Prefix, StringComparison.Ordinal) ||
-                destination.StartsWith(scope.Trash, StringComparison.Ordinal))
+                IsTrashKey(scope, destination))
                 throw new IOException("The move is outside the connected folder.");
             var relative = destination[scope.Prefix.Length..];
             Sync.ConnectorPaths.ValidateRelative(relative);

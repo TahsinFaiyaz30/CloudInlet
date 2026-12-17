@@ -16,6 +16,14 @@ public interface ICloudRequestGate : ICloudOperationCheckpoint
     ValueTask<IDisposable?> EnterRequestAsync(CancellationToken token);
 }
 
+/// <summary>Optional grouping for individually reviewed versions of a removed
+/// folder. Only a display hint. It never authorizes recursive deletion.</summary>
+public interface ICloudTrashGroup
+{
+    Guid? GroupId { get; }
+    int Depth { get; }
+}
+
 public static class CloudOperationCheckpoint
 {
     public static async ValueTask<IDisposable?> BeginRequestAsync<T>(this IProgress<T>? sink, CancellationToken token)

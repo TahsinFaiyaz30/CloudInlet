@@ -2,6 +2,14 @@
 
 The x64 EXE, MSI, portable and MSIX builds use the same in-app catalog and download provider code on demand. In **Cloud services**, choose **Install connector**. When no connectors are installed, use **Browse Inlet Gallery**. The gallery loads signed catalog metadata and includes both available and installed packages. Grid, Cards and List are available in both views. CloudInlet saves each layout independently. Hold the pointer over a connector for a quick preview or select it for features, release notes and dependencies. Expand **Signature and source** for the full publisher fingerprint, package hash and copy controls. Select an HTTPS catalog address to open it in your default browser. Installing the reviewed plan fetches the selected provider and its required dependencies. Backblaze B2 and OneDrive use the same signed package format and transfer SDK. This PC is part of the host. S3, Azure Blob Storage, Google Cloud Storage and Google Drive are prospective connectors.
 
+## Folder deletions in SDK 1.9
+
+The host can supply `ICloudTrashGroup` on the deletion progress sink. A non-null `GroupId` identifies one deleted folder across all its reviewed versions. `Depth` counts the path components below the selected folder, starting at zero for its own directory marker. For example, deleting `Shares/IT` gives the marker depth zero and `Shares/IT/setup.txt` depth one. Keep the original key and immutable source version for each object.
+
+In `ListTrashAsync`, set `CloudObject.TrashOrigin` to `new TrashOrigin(sourceVersion, folder, group)` after verifying the receipt. Use the exact backup-relative folder without a trailing slash. Return `new TrashOrigin(sourceVersion)` for an individual file. The host uses these hints for display and to let users keep a deleted folder on this PC. Each destructive operation still requires a specific, revalidated object. A connector without these hints retains its own paths.
+
+B2 1.0.16 and CloudInlet Web store new receipts in `<backup prefix>/.cloudinlet/trash/v1/` regardless of the key's scope. The optional metadata field `cloudinlet_trash_group` contains the 32 lowercase hexadecimal digits of the group ID, a dot and the decimal depth. Remove it when restoring the content. If permitted, also read and validate older receipts from the bucket root. A restricted key cannot list a private location outside its grant.
+
 ## Request completion and Trash moves in SDK 1.8
 
 For concurrent storage operations, use a request lease from the host progress sink. Call `using var request = await progress.BeginRequestAsync(token)` before sending each part. Release it after validating and reporting that part. The host stops admitting requests immediately when the user requests a pause and shows Pausing while leases remain. An older sink can still use ordinary checkpoints.

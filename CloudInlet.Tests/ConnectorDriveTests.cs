@@ -361,7 +361,7 @@ public sealed class ConnectorDriveTests
         Assert.AreEqual(2, server.CopyCalls);
         Assert.IsNull(await drive.FindAsync("renamed.bin", default));
         var trash = JsonSerializer.SerializeToElement(server.Files.Single().Value);
-        StringAssert.StartsWith(trash.GetProperty("fileName").GetString(), ".cloudinlet/trash/v1/");
+        StringAssert.StartsWith(trash.GetProperty("fileName").GetString(), "docs/.cloudinlet/trash/v1/");
         permanent = true;
         server.Seed("next", "bucket", "docs/another.bin", 127, B2TransferEndpointTests.Server.Digest(127));
         await drive.DeleteAsync((await drive.FindAsync("another.bin", default))!, default);

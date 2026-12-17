@@ -16,11 +16,17 @@ public sealed partial class B2CloudStore
     {
         if (prefix.Split('/').Contains(".cloudinlet", StringComparer.OrdinalIgnoreCase))
             throw new IOException("Choose a backup location outside CloudInlet's private storage.");
-        // Never ask for a wider key. Folder-restricted keys can only reach
-        // the root of their authorized location.
-        var root = string.IsNullOrEmpty(Current.Account.AllowedNamePrefix) ? "" : prefix;
-        _syncTrash = (bucket, prefix, root + TrashDirectory);
+        // Key scope differs between a desktop installation and a delegated Web
+        // grant. The backup location determines where new receipts belong.
+        _syncTrash = (bucket, prefix, prefix + TrashDirectory);
     }
+
+    private bool CanReadLegacyTrash((string Bucket, string Prefix, string Trash) sync) =>
+        sync.Prefix.Length != 0 && string.IsNullOrEmpty(Current.Account.AllowedNamePrefix);
+
+    private bool IsTrashKey((string Bucket, string Prefix, string Trash) sync, string key) =>
+        key.StartsWith(sync.Trash, StringComparison.Ordinal) ||
+        CanReadLegacyTrash(sync) && key.StartsWith(TrashDirectory, StringComparison.Ordinal);
 
     private static string TrashId(string key, string version) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + key + "\n" + version))).ToLowerInvariant();
@@ -34,6 +40,15 @@ public sealed partial class B2CloudStore
             ? ListTrashObjectsAsync(sync, cancellationToken) : null;
 
     private async IAsyncEnumerable<(string, CloudObject)> ListTrashObjectsAsync(
+        (string Bucket, string Prefix, string Trash) sync, [EnumeratorCancellation] CancellationToken token)
+    {
+        await foreach (var row in ListTrashAtAsync(sync, token)) yield return row;
+        if (CanReadLegacyTrash(sync))
+            await foreach (var row in ListTrashAtAsync((sync.Bucket, sync.Prefix, TrashDirectory), token))
+                yield return row;
+    }
+
+    private async IAsyncEnumerable<(string, CloudObject)> ListTrashAtAsync(
         (string Bucket, string Prefix, string Trash) sync, [EnumeratorCancellation] CancellationToken token)
     {
         ValidateAccess(sync.Bucket, sync.Trash, "listFiles");
@@ -81,7 +96,16 @@ public sealed partial class B2CloudStore
         try { Sync.ConnectorPaths.ValidateRelative(path); }
         catch (InvalidDataException) { return false; }
         if (Sync.ConnectorPaths.IsExcluded(path, Array.Empty<string>())) return false;
-        file = ParseObject(item);
+        var origin = new TrashOrigin(sourceId);
+        var group = OptionalString(info, "cloudinlet_trash_group");
+        if (group is { Length: >= 34 and <= 37 } && group[32] == '.' && group[..32].All(Uri.IsHexDigit) &&
+            int.TryParse(group.AsSpan(33), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var depth))
+        {
+            var parts = path.Split('/');
+            if ((directory || depth > 0) && depth < parts.Length)
+                origin = new(sourceId, string.Join('/', parts.Take(parts.Length - depth)), group[..32]);
+        }
+        file = ParseObject(item) with { TrashOrigin = origin };
         return file.Action == "upload" && !string.IsNullOrEmpty(file.FileId) && (!directory || file.Size == 0);
     }
 
@@ -95,7 +119,11 @@ public sealed partial class B2CloudStore
     {
         if (_syncTrash is not { } sync || sync.Bucket != bucketId || sync.Prefix != prefix ||
             !expected.IsTrashPlaceholder || expected.Action != "upload" || string.IsNullOrEmpty(expected.FileId) ||
-            !expected.Key.StartsWith(sync.Trash, StringComparison.Ordinal) || expected.Key.Length != sync.Trash.Length + 64 ||
+            !IsTrashKey(sync, expected.Key))
+            throw new IOException("This Trash item is outside the selected backup.");
+        if (!expected.Key.StartsWith(sync.Trash, StringComparison.Ordinal))
+            sync.Trash = TrashDirectory;
+        if (expected.Key.Length != sync.Trash.Length + 64 ||
             !expected.Key[sync.Trash.Length..].All(Uri.IsHexDigit))
             throw new IOException("This Trash item is outside the selected backup.");
         ValidateAccess(bucketId, expected.Key, "deleteFiles");

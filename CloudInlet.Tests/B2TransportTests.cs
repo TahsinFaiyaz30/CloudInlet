@@ -669,7 +669,7 @@ public sealed class B2TransportTests
         var scope = scenario == "restricted" ? "CloudInlet/" : "";
         var purged = false;
         var lookup = 0;
-        var trash = scope + ".cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
+        var trash = "CloudInlet/.cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + File.Key + "\n" + File.FileId))).ToLowerInvariant();
         var copied = false;
         var interrupted = false;
@@ -693,7 +693,12 @@ public sealed class B2TransportTests
             switch (method)
             {
                 case "b2_list_file_names":
-                    if (q.GetProperty("prefix").GetString() == scope + ".cloudinlet/trash/v1/")
+                    if (q.GetProperty("prefix").GetString() == ".cloudinlet/trash/v1/")
+                    {
+                        Assert.AreNotEqual("restricted", scenario);
+                        return Page();
+                    }
+                    if (q.GetProperty("prefix").GetString() == "CloudInlet/.cloudinlet/trash/v1/")
                     {
                         Assert.IsTrue(copied);
                         return Page(Version(true));
@@ -818,6 +823,7 @@ public sealed class B2TransportTests
             {
                 Assert.AreEqual("data.txt", found[0].Path);
                 Assert.AreEqual("trash-copy", found[0].File.FileId);
+                Assert.AreEqual(File.FileId, found[0].File.TrashOrigin?.Version);
                 if (scenario is "ordinary" or "restricted")
                 {
                     var target = found[0].File with { IsTrashPlaceholder = true };
