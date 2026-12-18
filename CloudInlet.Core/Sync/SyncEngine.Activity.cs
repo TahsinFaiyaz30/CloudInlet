@@ -73,7 +73,7 @@ public sealed partial class SyncEngine
     private void RecordWaiting(string path) =>
         Record(ActivityKind.Waiting, path, "Another app is using this file. CloudInlet will retry automatically.");
 
-    private void Record(ActivityKind kind, string path, string message, long bytes = 0)
+    private void Record(ActivityKind kind, string path, string message, long bytes = 0, string? selectionName = null)
     {
         Guid? id = null;
         if (kind is ActivityKind.Error or ActivityKind.Waiting)
@@ -87,6 +87,6 @@ public sealed partial class SyncEngine
         else if (kind is ActivityKind.Move or ActivityKind.Copy or ActivityKind.Restore or ActivityKind.Delete or ActivityKind.Download or ActivityKind.Upload ||
                  kind == ActivityKind.Information && path.Length > 0)
             _retryActions.TryRemove(path, out _);
-        _activity(new(DateTimeOffset.UtcNow, kind, path, message, bytes) { SyncActionId = id });
+        _activity(new(DateTimeOffset.UtcNow, kind, path, message, bytes) { SyncActionId = id, SelectionName = selectionName });
     }
 }

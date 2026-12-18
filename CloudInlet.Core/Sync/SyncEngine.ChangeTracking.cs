@@ -203,11 +203,41 @@ public sealed partial class SyncEngine
         return changedKeys.All(known.Contains) && changes.All(files.ContainsKey) ? files : null;
     }
 
+    // Explorer and the Windows journal can deliver a child notification long
+    // before the parent. Collapse only ancestors known to the previous inventory
+    // that Windows positively reports missing. A live parent means a selection
+    // of individual children, even when every child was removed.
+    private string[] IncludeRemovedParents(AppSettings settings, string[] paths)
+    {
+        if (_localInventory is not { } inventory || paths.Length == 0) return paths;
+        var parents = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            var root = path;
+            foreach (var parent in Ancestors(path))
+            {
+                if (!inventory.Directories.Contains(parent) || inventory.IsUnavailable(parent)) break;
+                if (!parents.TryGetValue(parent, out var absent))
+                {
+                    try { absent = IsAbsent(PathRules.FullPath(settings.RootPath, parent)); }
+                    catch (Exception e) when (IsUnavailableScanError(e)) { absent = false; }
+                    parents[parent] = absent;
+                }
+                if (!absent) break;
+                root = parent;
+            }
+            roots.Add(root);
+        }
+        return roots.ToArray();
+    }
+
     private async Task RefreshCloudPathsAsync(AppSettings settings, string[] changes, CancellationToken ct)
     {
         var index = _cloudIndex!;
         var local = _localInventory!;
         var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requests = new List<(string Key, bool Tree)>(changes.Length);
         foreach (var relative in changes.OrderBy(p => p.Length))
         {
             ct.ThrowIfCancellationRequested();
@@ -215,25 +245,46 @@ public sealed partial class SyncEngine
             var path = PathRules.FullPath(settings.RootPath, relative);
             bool folder = Directory.Exists(path) || local.Directories.Contains(relative);
             if (PathRules.IsExcluded(relative, settings, folder)) continue;
-            var key = settings.Prefix + relative;
-            var current = await FindCurrentAsync(settings.BucketId, key, ct);
+            bool tree = folder || !(local.Files.ContainsKey(relative) || File.Exists(path));
+            requests.Add((settings.Prefix + relative, tree));
+            if (tree) scanned.Add(relative);
+        }
+
+        // Independent branches and loose files can be checked together. Keep a
+        // single ceiling on requests, and only retire a branch after its last page.
+        var previousByRoot = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        if (scanned.Count != 0)
+        {
+            var prefixes = requests.Where(r => r.Tree).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+            foreach (var key in index.Keys)
+            {
+                var parent = Ancestors(key).FirstOrDefault(prefixes.Contains);
+                if (parent is null) continue;
+                if (!previousByRoot.TryGetValue(parent, out var keys)) previousByRoot[parent] = keys = [];
+                keys.Add(key);
+            }
+        }
+        var options = new ParallelOptions { CancellationToken = ct,
+            MaxDegreeOfParallelism = Math.Clamp(TransferLimits.For(settings).Uploads, 1, 16) };
+        await Parallel.ForEachAsync(requests, options, async (request, token) =>
+        {
+            var (key, tree) = request;
+            var current = await FindCurrentAsync(settings.BucketId, key, token);
             if (current is null) index.TryRemove(key, out _);
             else index[key] = current;
-
-            // A directory deletion must include objects created by another device below that directory.
-            if (!folder && (local.Files.ContainsKey(relative) || File.Exists(path))) continue;
+            if (!tree) return;
             var prefix = key + "/";
             var branch = new Dictionary<string, CloudObject>(StringComparer.Ordinal);
-            await foreach (var file in _cloud.ListCurrentAsync(settings.BucketId, prefix, ct))
+            await foreach (var file in _cloud.ListCurrentAsync(settings.BucketId, prefix, token))
             {
                 if (!file.Key.StartsWith(prefix, StringComparison.Ordinal) || !branch.TryAdd(file.Key, file))
                     throw new InvalidDataException("The connector returned an inconsistent folder listing.");
             }
-            foreach (var previous in index.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal) && !branch.ContainsKey(k)))
-                index.TryRemove(previous, out _);
+            if (previousByRoot.TryGetValue(key, out var previous))
+                foreach (var old in previous)
+                    if (!branch.ContainsKey(old)) index.TryRemove(old, out _);
             foreach (var file in branch.Values) index[file.Key] = file;
-            scanned.Add(relative);
-        }
+        }).ConfigureAwait(false);
     }
 
     private readonly HashSet<string> _inventoryWrites = new(StringComparer.OrdinalIgnoreCase);

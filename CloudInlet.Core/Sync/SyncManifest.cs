@@ -21,6 +21,16 @@ public sealed partial class SyncManifest
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL, local_size INTEGER NOT NULL, local_write TEXT NOT NULL); CREATE TABLE IF NOT EXISTS directories (path TEXT PRIMARY KEY COLLATE NOCASE, remote TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pending_native_marks (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS registration_recovery (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS local_root_identity (id INTEGER PRIMARY KEY, identity TEXT NOT NULL); CREATE TABLE IF NOT EXISTS inventory_stamp (id INTEGER PRIMARY KEY, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS local_inventory (path TEXT PRIMARY KEY COLLATE NOCASE, data TEXT); CREATE TABLE IF NOT EXISTS local_changes (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS trash_requests (scope TEXT NOT NULL, path TEXT NOT NULL, object_key TEXT NOT NULL, version TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(scope,object_key,version)); CREATE TABLE IF NOT EXISTS kept_local (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS stopped_items (path TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE IF NOT EXISTS change_checkpoint (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, cursor TEXT NOT NULL, checked_at INTEGER NOT NULL);";
+        command.CommandText += """
+            CREATE TABLE IF NOT EXISTS folder_moves (
+                scope TEXT NOT NULL, source TEXT NOT NULL COLLATE NOCASE,
+                version TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(scope,source)
+            );
+            CREATE TABLE IF NOT EXISTS pending_removals (
+                scope TEXT NOT NULL, item TEXT NOT NULL COLLATE NOCASE,
+                version TEXT NOT NULL, intent TEXT NOT NULL, PRIMARY KEY(scope,item)
+            );
+            """;
         command.ExecuteNonQuery();
     }
 
@@ -36,7 +46,7 @@ public sealed partial class SyncManifest
             // The directory at this path was replaced. Missing files here cannot prove a cloud deletion.
             command.CommandText="INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; " +
                 "INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories; " +
-                "DELETE FROM trash_requests; DELETE FROM kept_local; DELETE FROM inventory_stamp; DELETE FROM local_changes; DELETE FROM change_checkpoint;";
+                "DELETE FROM trash_requests; DELETE FROM pending_removals; DELETE FROM folder_moves; DELETE FROM kept_local; DELETE FROM inventory_stamp; DELETE FROM local_changes; DELETE FROM change_checkpoint;";
             command.ExecuteNonQuery();
         }
         command.CommandText="INSERT OR REPLACE INTO local_root_identity(id,identity) VALUES(1,$identity)";
@@ -147,7 +157,7 @@ public sealed partial class SyncManifest
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories;";
+        command.CommandText = "DELETE FROM pending_removals; DELETE FROM folder_moves; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories;";
         command.ExecuteNonQuery();
         transaction.Commit();
     }

@@ -418,15 +418,15 @@ public sealed class NativeSyncIntegrationTests
             ArgumentList = { "-NoProfile", "-NonInteractive", "-STA", "-Command",
                 "$ErrorActionPreference='Stop'; $shell=New-Object -ComObject Shell.Application; " +
                 "$folder=$shell.NameSpace($env:CLOUDINLET_TO); $folder.MoveHere($env:CLOUDINLET_FROM, 0x614); " +
-                "for($n=0; $n -lt 100 -and [IO.File]::Exists($env:CLOUDINLET_FROM); $n++) { Start-Sleep -Milliseconds 50 }" }
+                "for($n=0; $n -lt 100 -and [IO.Path]::Exists($env:CLOUDINLET_FROM); $n++) { Start-Sleep -Milliseconds 50 }" }
         };
         start.Environment["CLOUDINLET_FROM"] = System.IO.Path.GetFullPath(source);
         start.Environment["CLOUDINLET_TO"] = System.IO.Path.GetFullPath(destination);
         using var process = System.Diagnostics.Process.Start(start)!;
         await process.WaitForExitAsync();
         Assert.AreEqual(0, process.ExitCode);
-        Assert.IsFalse(File.Exists(source), "Shell did not move the file.");
-        Assert.IsTrue(File.Exists(System.IO.Path.Combine(destination, System.IO.Path.GetFileName(source))));
+        Assert.IsFalse(System.IO.Path.Exists(source), "Shell did not move the item.");
+        Assert.IsTrue(System.IO.Path.Exists(System.IO.Path.Combine(destination, System.IO.Path.GetFileName(source))));
     }
 
     [DataTestMethod]
@@ -500,6 +500,47 @@ public sealed class NativeSyncIntegrationTests
         Assert.AreEqual("original", h.Cloud.Text(target));
         Assert.AreEqual(1, h.Cloud.Moves);
         Assert.AreEqual(0, h.Cloud.DownloadCount);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    [Timeout(60000)]
+    public async Task NativeFolderCutMovesTheTreeIncludingMarkersWithoutRecallOrTrash(bool interrupt)
+    {
+        await using var h = await Harness.CreateAsync();
+        Directory.CreateDirectory(h.Path("next"));
+        foreach (var folder in new[] { "from/", "from/sub/", "from/sub/empty/" }) h.Cloud.Seed(folder, "");
+        for (int i = 0; i < 16; i++) h.Cloud.Seed("from/sub/file" + i, "bytes-" + i);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+        await ShellMoveAsync(h.Path("from"), h.Path("next"));
+        if (interrupt)
+        {
+            using var quit = new CancellationTokenSource();
+            h.Cloud.AfterCopy = quit.Cancel;
+            await h.Engine.SyncNowAsync(quit.Token);
+            h.Cloud.AfterCopy = null;
+            await h.RestartAsync();
+        }
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.IsNull(h.Engine.CaptureDeletionReview());
+        Assert.AreEqual(19, h.Cloud.Copies);
+        Assert.AreEqual(19, h.Cloud.Moves);
+        Assert.AreEqual(0, h.Cloud.FileUploads);
+        Assert.AreEqual(0, h.Cloud.DownloadCount);
+        Assert.AreEqual(0, h.History.Count(e => e.Kind == ActivityKind.Delete));
+        Assert.AreEqual(1, h.History.Count(e => e.Kind == ActivityKind.Move && e.Path == "next/from"));
+        Assert.AreEqual("", h.Cloud.Text("next/from/sub/empty/"));
+        for (int i = 0; i < 16; i++)
+        {
+            Assert.IsFalse(h.Placeholders.IsHydrated(h.Path("next/from/sub/file" + i)));
+            Assert.AreEqual("bytes-" + i, h.Cloud.Text("next/from/sub/file" + i));
+        }
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(19, h.Cloud.Copies);
+        Assert.IsFalse(Directory.Exists(h.Path("from")));
     }
 
     private sealed class Harness : IAsyncDisposable

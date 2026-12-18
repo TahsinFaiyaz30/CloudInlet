@@ -107,6 +107,21 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
         var markers = new Dictionary<string,CloudObject>(StringComparer.OrdinalIgnoreCase);
         var groups = new Dictionary<(string, string), string>();
         var groupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nextAlias = new Dictionary<(string, bool), int>();
+        string AllocateName(string leaf, bool directory)
+        {
+            if (groupNames.Add(leaf)) return leaf;
+            var key = (leaf.ToUpperInvariant(), directory);
+            var n = nextAlias.GetValueOrDefault(key, 1);
+            string alias;
+            do
+            {
+                var suffix = $" (deleted {n++})";
+                alias = directory ? leaf + suffix : ConnectorPaths.ConflictFileName(leaf, suffix);
+            } while (!groupNames.Add(alias));
+            nextAlias[key] = n;
+            return alias;
+        }
         var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in receipts.Values)
@@ -121,19 +136,14 @@ public sealed partial class WindowsPlaceholderService : IMovePlaceholderService
                 {
                     if (!groups.TryGetValue((rootFolder, group), out var alias))
                     {
-                        var leaf = Path.GetFileName(rootFolder);
-                        alias = leaf;
-                        for (var n = 1; !groupNames.Add(alias); n++) alias = leaf + $" (deleted {n})";
+                        alias = AllocateName(Path.GetFileName(rootFolder), true);
                         groups.Add((rootFolder, group), alias);
                     }
                     name = alias + name[rootFolder.Length..];
                 }
                 else
                 {
-                    var leaf = Path.GetFileName(original);
-                    var alias = leaf;
-                    for (var n = 1; !groupNames.Add(alias); n++)
-                        alias = ConnectorPaths.ConflictFileName(leaf, $" (deleted {n})");
+                    var alias = AllocateName(Path.GetFileName(original), name.EndsWith('/'));
                     name = alias + (name.EndsWith('/') ? "/" : "");
                 }
                 file = file with { TrashOrigin = null };

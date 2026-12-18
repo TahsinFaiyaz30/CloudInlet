@@ -430,6 +430,202 @@ public sealed class FolderSyncTests
         CollectionAssert.AreEquivalent(new[] { 0, 1, 1, 2 }, h.Cloud.Groups.Select(g => g.Depth).ToArray());
     }
 
+    [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task UpgradeOnlyAdoptsTrashGroupWithMatchingSourceVersion(bool matching)
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Shares/IT"));
+        File.WriteAllText(h.Path("Shares/IT/a"), "one");
+        File.WriteAllText(h.Path("Shares/IT/b"), "two");
+        await h.Engine.SyncNowAsync();
+        var version = h.Cloud.Objects.Single(f => f.Key.EndsWith("/a"));
+        var id = Guid.NewGuid();
+        h.Cloud.TrashGroup = id.ToString("N");
+        h.Cloud.Trash = ("Shares/IT/a", matching ? version : version with { FileId = "older" });
+        h.Cloud.Remove("Shares/IT/a");
+        Directory.Delete(h.Path("Shares/IT"), true);
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual(2, h.Cloud.Groups.Count);
+        Assert.AreEqual(matching, h.Cloud.Groups.Select(g => g.Id).Distinct().Single() == id);
+        Assert.IsFalse(h.Cloud.Hidden.Contains(version.Key));
+    }
+
+    [TestMethod]
+    public async Task ChildOnlyNotificationsRetireTheTwoMissingRootsInParallel()
+    {
+        await using var h = new Harness();
+        foreach (var root in new[] { "Left/Photos", "Right/Photos" })
+        {
+            Directory.CreateDirectory(h.Path(root + "/sub"));
+            File.WriteAllText(h.Path(root + "/sub/one.bin"), "first");
+            File.WriteAllText(h.Path(root + "/two.bin"), "second");
+        }
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("Left/Photos"), true);
+        Directory.Delete(h.Path("Right/Photos"), true);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Cloud.OnDelete = async (item, token) =>
+        {
+            if (item.Key.Contains("/Left/")) first.TrySetResult();
+            else second.TrySetResult();
+            await Task.WhenAll(first.Task, second.Task).WaitAsync(TimeSpan.FromSeconds(6), token);
+        };
+        await h.Engine.RefreshPathsAsync(["Left/Photos/sub/one.bin", "Right/Photos/two.bin"]);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual(2, h.Cloud.Groups.Select(g => g.Id).Distinct().Count());
+        Assert.AreEqual(8, h.Cloud.Groups.Count);
+        CollectionAssert.AreEquivalent(new[] { "Left/Photos", "Right/Photos" },
+            h.Activity.Where(a => a.Kind == ActivityKind.Delete).Select(a => a.Path).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "CloudInlet/Left/", "CloudInlet/Right/" }, h.Cloud.Keys);
+        Assert.AreEqual(0, h.Cloud.Downloads);
+        Assert.IsTrue(h.Cloud.Peak >= 2);
+    }
+
+    [TestMethod]
+    public async Task PausingOneFolderLeavesSlotsForTheWholeOtherSelection()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var first = new CloudBatch("1", "PC", null, "one", ActivityKind.Delete, "Trash", 10, false, _ => { }, timeout.Token);
+        using var second = new CloudBatch("2", "PC", null, "two", ActivityKind.Delete, "Trash", 10, false, _ => { }, timeout.Token);
+        first.Control.SetPaused(true);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int other = 0;
+        var run = CloudBatch.RunAsync(Enumerable.Range(0, 20), 2, i => i < 10 ? first : second,
+            (_, _, _) => Task.CompletedTask, (i, _) =>
+            {
+                if (i >= 10 && ++other == 10) finished.TrySetResult();
+            }, timeout.Token);
+        try
+        {
+            await finished.Task.WaitAsync(timeout.Token);
+            Assert.AreEqual(0, first.Completed);
+            Assert.IsFalse(run.IsCompleted);
+        }
+        finally { first.Control.SetPaused(false); await run; }
+        Assert.AreEqual(10, first.Completed);
+        Assert.AreEqual(10, second.Completed);
+    }
+
+    [TestMethod]
+    public async Task ThousandLooseFilesUseBoundedWorkersOneActivityAndNoInventedTrashFolder()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Keep"));
+        const int count = 1024;
+        for (int i = 0; i < count; i++)
+        {
+            var name = "Keep/" + i + ".txt";
+            var obj = h.Cloud.Seed(name, "content");
+            h.Manifest.Put(new(name, obj, obj.Size, obj.ModifiedUtc));
+        }
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview());
+        h.Cloud.OnDelete = async (_, token) => await Task.Delay(1, token);
+        var live = new List<int>();
+        h.Observe = s =>
+        {
+            if (s.Deletion is { TotalVersions: count } d) live.Add(d.VersionsDeleted);
+        };
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.IsTrue(h.Cloud.Peak is >= 2 and <= 8);
+        Assert.AreEqual(count, h.Cloud.Hidden.Distinct().Count());
+        Assert.AreEqual(0, h.Cloud.Groups.Count);
+        Assert.AreEqual(0, h.Manifest.ReadAll().Count);
+        Assert.AreEqual($"{count:N0} files",
+            h.Activity.Single(a => a.Kind == ActivityKind.Delete).SelectionName);
+        Assert.IsTrue(Directory.Exists(h.Path("Keep")));
+        Assert.AreEqual(0, live.First());
+        Assert.AreEqual(count, live.Last());
+        Assert.IsTrue(live.Count < count && live.SequenceEqual(live.Order()));
+    }
+
+    [TestMethod]
+    public async Task InterruptedApprovedFolderResumesOnlyUnfinishedVersionsWithItsOriginalGroup()
+    {
+        await using var h = new Harness();
+        for (var i = 0; i < 85; i++)
+        {
+            var name = "Projects/sub/" + i;
+            var obj = h.Cloud.Seed(name, "content");
+            h.Manifest.Put(new(name, obj, obj.Size, obj.ModifiedUtc));
+        }
+        await h.Engine.SyncNowAsync();
+        h.Engine.ApproveDeletions(h.Engine.CaptureDeletionReview());
+        using var stop = new CancellationTokenSource();
+        int started = 0;
+        h.Cloud.OnDelete = (_, token) =>
+        {
+            if (Interlocked.Increment(ref started) == 43) stop.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+        await h.Engine.SyncNowAsync(stop.Token);
+        Assert.IsTrue(h.Cloud.Hidden.Count is > 0 and < 85);
+        var group = h.Cloud.Groups[0].Id;
+        h.Cloud.OnDelete = null;
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.AreEqual(85, h.Cloud.Hidden.Count);
+        Assert.AreEqual(85, h.Cloud.Hidden.Distinct().Count());
+        Assert.IsTrue(h.Cloud.Groups.All(g => g.Id == group && g.Depth == 2));
+        Assert.AreEqual(0, h.Manifest.ReadAll().Count);
+    }
+
+    [TestMethod]
+    public async Task DisconnectionKeepsParentAndNeverDeletesChangedCloudVersionOnReplay()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Docs/Sub"));
+        File.WriteAllText(h.Path("Docs/Sub/a"), "one");
+        File.WriteAllText(h.Path("Docs/Sub/b"), "two");
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("Docs"), true);
+        h.Cloud.OnDelete = (file, _) => file.Key.EndsWith("/a") ?
+            Task.FromException(new HttpRequestException("Offline")) : Task.CompletedTask;
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/Docs/"));
+        Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/Docs/Sub/"));
+        Assert.IsFalse(h.Activity.Any(a => a.Kind == ActivityKind.Delete && a.Path == "Docs"));
+        h.Cloud.OnDelete = null;
+        h.Cloud.Seed("Docs/Sub/a", "replacement");
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.IsNotNull(h.Engine.CaptureDeletionReview());
+        Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/Docs/Sub/a"));
+        Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/Docs/"));
+    }
+
+    [TestMethod]
+    public async Task UserStopHoldsTheWholeFolderAcrossRestartUntilExplicitRetry()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Notes"));
+        File.WriteAllText(h.Path("Notes/first"), "one");
+        File.WriteAllText(h.Path("Notes/second"), "two");
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("Notes"), true);
+        h.Observe = s => s.DeletionItem?.Control?.Cancel();
+        await h.Engine.SyncNowAsync();
+        h.Observe = null;
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(0, h.Cloud.Hidden.Count);
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        Assert.IsTrue(h.Engine.Retry(h.Engine.PendingRetryIds.Single()));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(3, h.Cloud.Hidden.Count);
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State);
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "CloudInlet.Folder.Tests", Guid.NewGuid().ToString("N"));
@@ -439,6 +635,7 @@ public sealed class FolderSyncTests
         public SyncEngine Engine { get; private set; }
         public SyncSnapshot Snapshot { get; private set; } = new(ClientState.NotConnected, "");
         public List<ActivityEvent> Activity { get; } = [];
+        public Action<SyncSnapshot>? Observe;
         public Harness()
         {
             Directory.CreateDirectory(Root);
@@ -447,7 +644,7 @@ public sealed class FolderSyncTests
         }
         private SyncEngine CreateEngine() => new(Cloud, new NoPlaceholders(), Manifest,
             new AppSettings { RootPath = Root, KeyId = "key", BucketId = "bucket" }, System.IO.Path.Combine(_directory, "Recovery"),
-            activity => { lock (Activity) Activity.Add(activity); }, value => Snapshot = value);
+            activity => { lock (Activity) Activity.Add(activity); }, value => { Snapshot = value; Observe?.Invoke(value); });
         public string Path(string name) => System.IO.Path.Combine(Root, name.Replace('/', System.IO.Path.DirectorySeparatorChar));
         public async Task RestartAsync() { await Engine.DisposeAsync(); Engine = CreateEngine(); }
         public async ValueTask DisposeAsync()
@@ -474,12 +671,13 @@ public sealed class FolderSyncTests
     private sealed class MarkerCloud : ICloudStore
     {
         public (string Name, CloudObject File)? Trash;
+        public string TrashGroup = "group";
         public async IAsyncEnumerable<(string Path, CloudObject File)> ListTrashAsync(string bucketId, string prefix,
             [EnumeratorCancellation] CancellationToken token = default)
         {
             await Task.Yield();
             if (Trash is { } item)
-                yield return (item.Name, item.File with { TrashOrigin = new(item.File.FileId, "Shares/IT", "group") });
+                yield return (item.Name, item.File with { TrashOrigin = new(item.File.FileId, "Shares/IT", TrashGroup) });
         }
         public bool IgnoreHide;
         private readonly object _gate = new();
@@ -491,19 +689,20 @@ public sealed class FolderSyncTests
         public string[] Keys { get { lock (_gate) return _latest.Keys.ToArray(); } }
         public string[] VersionKeys { get { lock (_gate) return _versionKeys.ToArray(); } }
         public CloudObject[] Objects { get { lock (_gate) return _latest.Values.Select(v => v.File).ToArray(); } }
-        public void Seed(string name, string value)
+        public CloudObject Seed(string name, string value)
         {
             var bytes = Encoding.UTF8.GetBytes(value);
             var file = new CloudObject(Guid.NewGuid().ToString("N"), "CloudInlet/" + name, bytes.Length,
                 Convert.ToHexString(SHA1.HashData(bytes)).ToLowerInvariant(), DateTimeOffset.UtcNow);
             lock (_gate) { _latest[file.Key] = (file, bytes); _versionKeys.Add(file.Key); }
+            return file;
         }
         public void Remove(string name) { lock (_gate) _latest.Remove("CloudInlet/" + name); }
         public async IAsyncEnumerable<CloudObject> ListAsync(string bucket, string prefix, [EnumeratorCancellation] CancellationToken ct = default)
         {
             await Task.Yield();
             if (FailList) throw new IOException("Interrupted listing.");
-            foreach (var file in Objects) { ct.ThrowIfCancellationRequested(); yield return file; }
+            foreach (var file in Objects) { ct.ThrowIfCancellationRequested(); if (file.Key.StartsWith(prefix, StringComparison.Ordinal)) yield return file; }
         }
         public async Task<CloudObject> UploadAsync(string bucket, string key, Stream source, long length, string sha1, DateTimeOffset modified,
             IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
@@ -521,12 +720,31 @@ public sealed class FolderSyncTests
             await destination.WriteAsync(bytes.AsMemory((int)offset, (int)(length ?? bytes.Length - offset)), cancellationToken);
         }
         public List<(Guid Id, int Depth)> Groups { get; } = [];
-        public Task DeleteReviewedAsync(string bucket, CloudObject expected, bool permanently,
+        private int _active;
+        public int Peak;
+        public Func<CloudObject, CancellationToken, Task>? OnDelete;
+        public async Task DeleteReviewedAsync(string bucket, CloudObject expected, bool permanently,
             IProgress<CloudDeletionProgress>? progress, CancellationToken token)
         {
-            if (progress is ICloudTrashGroup { GroupId: { } id } folder) Groups.Add((id, folder.Depth));
-            return permanently ? ((ICloudStore)this).DeleteHistoryReviewedAsync(bucket, expected, token) :
-                ((ICloudStore)this).HideReviewedAsync(bucket, expected, token);
+            if (progress is ICloudTrashGroup { GroupId: { } id } folder) lock (_gate) Groups.Add((id, folder.Depth));
+            if (OnDelete is not null && !permanently)
+            {
+                lock (_gate) Peak = Math.Max(Peak, ++_active);
+                try
+                {
+                    await OnDelete(expected, token);
+                    token.ThrowIfCancellationRequested();
+                    lock (_gate)
+                    {
+                        Assert.AreEqual(expected.FileId, _latest[expected.Key].File.FileId);
+                        Hidden.Add(expected.Key);
+                        _latest.Remove(expected.Key);
+                    }
+                }
+                finally { lock (_gate) _active--; }
+            }
+            else if (permanently) await ((ICloudStore)this).DeleteHistoryReviewedAsync(bucket, expected, token);
+            else await ((ICloudStore)this).HideReviewedAsync(bucket, expected, token);
         }
         public Task HideAsync(string bucket, string key, CancellationToken ct = default)
         { lock (_gate) { Hidden.Add(key); if (!IgnoreHide) _latest.Remove(key); } return Task.CompletedTask; }

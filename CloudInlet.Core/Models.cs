@@ -10,6 +10,7 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
     public string? LocalRoot { get; init; }
     public CloudDeletionProgress? Deletion { get; init; }
     public string? OperationLabel { get; init; }
+    public string? SelectionName { get; init; }
 }
 public enum UploadMode { Intelligent, MaximumThroughput, Manual }
 public enum ActivityKind { Upload, Download, Delete, Restore, Conflict, Backup, Information, Error, FolderSync, Review, Waiting, Retrying, Move, Copy, Cancelled }
@@ -20,6 +21,7 @@ public sealed record ActivityEvent(DateTimeOffset Time, ActivityKind Kind, strin
 {
     public ActivityLocation? Location { get; init; }
     public string? TransferJobId { get; init; }
+    public string? SelectionName { get; init; }
     // A historical row must never authorize work against a later issue at the same path.
     public Guid? SyncActionId { get; init; }
 }
@@ -31,6 +33,7 @@ public sealed record SyncSnapshot(ClientState State, string Message, int Pending
 {
     public CloudDeletionProgress? Deletion { get; init; }
     public TransferSnapshot? DeletionItem { get; init; }
+    public IReadOnlyList<TransferSnapshot> AdditionalDeletions { get; init; } = [];
     public IReadOnlyList<TransferSnapshot> Transfers { get; init; } = [];
     /// <summary>False while any participating transfer is still discovering its full inventory.</summary>
     public bool TransferTotalKnown { get; init; } = true;
