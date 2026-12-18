@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "sdk": {
     "min": "1.9.0",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Move and copy empty folders alongside their files with CloudInlet 1.5.8. Folder markers are checked before the original is removed. Requires Connector SDK 1.9.",
+  "releaseNotes": "Move files and folders to Trash without creating hide markers. CloudInlet verifies each recoverable version before removing it from the source. Moves require deleteFiles access. Requires Connector SDK 1.9.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

@@ -36,7 +36,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
 
     private async Task<CloudObject> CopyToCoreAsync(string destinationBucketId, string destinationKey, CloudObject source,
         string operationId, CancellationToken cancellationToken, string? trashPath = null,
-        IProgress<CloudDeletionProgress>? progress = null, bool moving = false)
+        IProgress<CloudDeletionProgress>? progress = null, bool moving = false, bool historical = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ValidateKey(destinationKey); ValidateAccess(destinationBucketId, destinationKey, "writeFiles");
@@ -86,7 +86,7 @@ public sealed partial class B2CloudStore : ICloudMoveStore
         if (trashPath is not null)
         {
             metadata["cloudinlet_trash_path"] = trashPath;
-            if (progress is ICloudTrashGroup { GroupId: { } group, Depth: >= 0 and <= 9999 } deletion)
+            if (!historical && progress is ICloudTrashGroup { GroupId: { } group, Depth: >= 0 and <= 9999 } deletion)
                 metadata["cloudinlet_trash_group"] = group.ToString("N") + "." +
                     deletion.Depth.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }

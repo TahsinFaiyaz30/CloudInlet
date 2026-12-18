@@ -87,6 +87,13 @@ public sealed partial class B2CloudStore
         if (source.IsTrashPlaceholder)
             await PurgeTrashItemAsync(bucket, _syncTrash!.Value.Prefix, source, token).ConfigureAwait(false);
         else
-            await HideCurrentAsync(bucket, source, token, verifyPrevious: true).ConfigureAwait(false);
+        {
+            // A retry after losing the final acknowledgement is complete
+            // only when the verified destination is still current.
+            var current = await FindTransferCurrentAsync(bucket, source.Key, token).ConfigureAwait(false);
+            if (current is null) return;
+            if (current.FileId != source.FileId) throw new IOException("The source changed during the move.");
+            await RetireSourceAsync(bucket, source, destination, null, token).ConfigureAwait(false);
+        }
     }
 }

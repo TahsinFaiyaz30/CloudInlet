@@ -122,36 +122,23 @@ public sealed partial class B2CloudStore
             throw new TransferSourceChangedException("The selected B2 source version changed or is no longer available.");
     }
 
-    internal async Task DeleteTransferSourceAsync(string bucketId, CloudObject expected, CancellationToken token)
+    internal async Task PurgeCurrentAsync(string bucketId, CloudObject expected, CancellationToken token, bool moving = false)
     {
         ValidateAccess(bucketId, expected.Key, "deleteFiles");
         await ValidateTransferSourceAsync(bucketId, expected, token, deletingVerifiedVersion: true).ConfigureAwait(false);
         var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
         if (current?.FileId != expected.FileId)
             throw new TransferSourceChangedException("A newer B2 source version exists. The copied version was retained.");
-        await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
-    }
-
-    internal async Task PurgeCurrentAsync(string bucketId, CloudObject expected, CancellationToken token)
-    {
-        ValidateAccess(bucketId, expected.Key, "deleteFiles");
-        var versions = new List<CloudObject>(2);
-        await foreach (var version in ListVersionsAsync(bucketId, expected.Key, token).ConfigureAwait(false))
+        // A purge preview of one version cannot authorize moving unreviewed history.
+        if (!moving)
         {
-            if (version.Key != expected.Key) break;
-            if (version.Action is "upload" or "hide") versions.Add(version);
-            if (versions.Count == 2) break;
-        }
-        if (versions.FirstOrDefault()?.FileId != expected.FileId)
-            throw new TransferSourceChangedException("The current B2 version changed after the preview.");
-        if (versions.Skip(1).FirstOrDefault()?.Action != "upload")
-        {
-            await DeleteTransferSourceAsync(bucketId, expected, token).ConfigureAwait(false);
+            if (await ReadPredecessorAsync(bucketId, expected, token).ConfigureAwait(false) is not null)
+                throw new TransferConflictException("An earlier version would reappear. Review version history before purging this file.");
+            await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
             return;
         }
-        // Removing only the head upload would make the preceding upload visible again.
-        await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
-        await DeleteExactVersionAsync(expected, token).ConfigureAwait(false);
+        // The transfer engine has already verified the destination.
+        await RetireSourceAsync(bucketId, expected, null, null, token).ConfigureAwait(false);
     }
 
     public Task DeleteHistoryReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>

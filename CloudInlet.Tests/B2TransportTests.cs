@@ -661,6 +661,10 @@ public sealed class B2TransportTests
     [DataRow("new-version")]
     [DataRow("invalid-receipt")]
     [DataRow("older-versions")]
+    [DataRow("older-invalid")]
+    [DataRow("older-lost-ack")]
+    [DataRow("no-permission")]
+    [DataRow("existing-hide")]
     [DataRow("interrupted")]
     [DataRow("concurrent-upload")]
     [DataRow("permanent")]
@@ -671,6 +675,16 @@ public sealed class B2TransportTests
         var lookup = 0;
         var trash = "CloudInlet/.cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + File.Key + "\n" + File.FileId))).ToLowerInvariant();
+        var olderTrash = "CloudInlet/.cloudinlet/trash/v1/" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes("cloudinlet-trash-v1\n" + File.Key + "\nolder"))).ToLowerInvariant();
+        var archived = false;
+        var olderRemoved = false;
+        var historyMetadata = new Dictionary<string,string>();
+        object Archive() => new {
+            fileName = olderTrash, fileId = "history-copy", bucketId = "bucket",
+            contentLength = Data.Length, action = "upload", uploadTimestamp = Modified.ToUnixTimeMilliseconds(),
+            contentSha1 = DataSha, fileInfo = historyMetadata
+        };
         var copied = false;
         var interrupted = false;
         var hidden = false;
@@ -686,10 +700,15 @@ public sealed class B2TransportTests
         using var store = new B2CloudStore(new FakeHandler(async (request, ct) =>
         {
             var method = Operation(request);
-            if (method == "b2_authorize_account") return Authorization(["readFiles", "listFiles", "writeFiles", "deleteFiles"],
+            if (method == "b2_authorize_account") return Authorization(scenario == "no-permission" ? ["readFiles", "listFiles", "writeFiles"] : ["readFiles", "listFiles", "writeFiles", "deleteFiles"],
                 [new { id = "bucket", name = "my-bucket" }], prefix: scope);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));
             var q = body.RootElement;
+            if (method is "b2_list_file_names" or "b2_list_file_versions" && q.GetProperty("prefix").GetString() == olderTrash)
+            {
+                if (scenario == "older-invalid") historyMetadata.Remove("cloudinlet_trash_path");
+                return archived ? Page(Archive()) : Page();
+            }
             switch (method)
             {
                 case "b2_list_file_names":
@@ -713,12 +732,24 @@ public sealed class B2TransportTests
                 case "b2_list_file_versions":
                     if (q.GetProperty("prefix").GetString() == trash)
                         return copied && !purged && (scenario != "delayed-trash" || ++lookup > 1) ? Page(Version(true)) : Page();
-                    if (scenario is "older-versions" or "concurrent-upload")
-                        return hidden ? Page(Version(id: "marker"), Version(id: scenario == "older-versions" ? File.FileId : "other"))
-                            : Page(Version(), Version(id: "older"));
+                    if (scenario == "existing-hide")
+                        return Page(Version(), new { fileName = File.Key, fileId = "prior-hide", action = "hide" });
+                    if ((scenario.StartsWith("older-") || scenario == "concurrent-upload") && !olderRemoved)
+                        return Page(Version(id: archived && scenario == "concurrent-upload" ? "newer" : null), Version(id: "older"));
                     return Page(Version(id: scenario == "new-version" ? "newer" : null));
-                case "b2_get_file_info": return Json(Version(q.GetProperty("fileId").GetString() == "trash-copy"));
+                case "b2_get_file_info":
+                    var fileId = q.GetProperty("fileId").GetString();
+                    return Json(fileId == "history-copy" ? Archive() : Version(fileId == "trash-copy", fileId));
                 case "b2_copy_file":
+                    if (q.GetProperty("sourceFileId").GetString() == "older")
+                    {
+                        Assert.IsTrue(copied && !archived && !deleted);
+                        Assert.AreEqual(olderTrash, q.GetProperty("fileName").GetString());
+                        historyMetadata = q.GetProperty("fileInfo").Deserialize<Dictionary<string,string>>()!;
+                        Assert.AreEqual("older", historyMetadata["cloudbay_source_id"]);
+                        archived = true;
+                        return Json(Archive());
+                    }
                     Assert.IsFalse(copied);
                     Assert.AreEqual(File.FileId, q.GetProperty("sourceFileId").GetString());
                     Assert.AreEqual(trash, q.GetProperty("fileName").GetString());
@@ -735,10 +766,12 @@ public sealed class B2TransportTests
                         purged = true;
                         return Json(q);
                     }
-                    if (scenario == "concurrent-upload")
+                    if (q.GetProperty("fileId").GetString() == "older")
                     {
-                        Assert.AreEqual("marker", q.GetProperty("fileId").GetString());
-                        hidden = false;
+                        Assert.IsTrue(archived && !olderRemoved && !deleted);
+                        Assert.AreEqual(File.Key, q.GetProperty("fileName").GetString());
+                        olderRemoved = true;
+                        if (scenario == "older-lost-ack") throw new HttpRequestException("Committed before disconnect.");
                         return Json(q);
                     }
                     if (scenario == "interrupted" && !interrupted)
@@ -797,22 +830,27 @@ public sealed class B2TransportTests
             Assert.AreEqual(1, progress.Last().VersionsDeleted);
             Assert.AreEqual(1, progress.Last().TotalVersions);
         }
-        else if (scenario is "new-version" or "invalid-receipt" or "concurrent-upload")
+        else if (scenario is "new-version" or "invalid-receipt" or "concurrent-upload" or "older-invalid" or "no-permission")
             await Assert.ThrowsExceptionAsync<IOException>(() => store.HideReviewedAsync("bucket", File, default));
         else
         {
-            if (scenario == "interrupted")
+            if (scenario is "interrupted" or "older-lost-ack")
                 await Assert.ThrowsExceptionAsync<HttpRequestException>(() => store.HideReviewedAsync("bucket", File, default));
             await store.DeleteReviewedAsync("bucket", File, false, progress, default);
             if (scenario == "delayed-trash")
                 Assert.IsTrue(progress.RemoveAll(p => p.Stage == CloudDeletionStage.AwaitingConfirmation) == 1);
-            CollectionAssert.AreEqual(new[] { CloudDeletionStage.Checking, CloudDeletionStage.CopyingToTrash,
+            if (scenario == "older-versions")
+                CollectionAssert.AreEqual(new[] { CloudDeletionStage.Checking, CloudDeletionStage.CopyingToTrash,
+                    CloudDeletionStage.VerifyingTrash, CloudDeletionStage.RemovingOriginal, CloudDeletionStage.CopyingToTrash,
+                    CloudDeletionStage.VerifyingTrash, CloudDeletionStage.RemovingOriginal }, progress.Select(p => p.Stage).ToArray());
+            else CollectionAssert.AreEqual(new[] { CloudDeletionStage.Checking, CloudDeletionStage.CopyingToTrash,
                 CloudDeletionStage.VerifyingTrash, CloudDeletionStage.RemovingOriginal }, progress.Select(p => p.Stage).ToArray());
             Assert.AreEqual(File.Size, progress.Last().BytesCopied);
         }
-        Assert.AreEqual(scenario != "permanent", copied);
-        Assert.AreEqual(scenario == "older-versions", hidden);
-        Assert.AreEqual(scenario is "ordinary" or "delayed-trash" or "restricted" or "missing-checksum" or "permanent" or "interrupted", deleted);
+        Assert.AreEqual(scenario is not ("permanent" or "no-permission"), copied);
+        Assert.IsFalse(hidden);
+        Assert.AreEqual(scenario is "older-versions" or "older-lost-ack", olderRemoved);
+        Assert.AreEqual(scenario is "ordinary" or "delayed-trash" or "restricted" or "missing-checksum" or "permanent" or "interrupted" or "older-versions" or "older-lost-ack" or "existing-hide", deleted);
         Assert.IsTrue(ConnectorPaths.IsExcluded(trash, Array.Empty<string>()));
         if (copied)
         {

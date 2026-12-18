@@ -174,14 +174,14 @@ public sealed class B2TransferEndpoint : ITransferEndpoint, ITransferFolderClean
         return receipt with { Sha1 = hash };
     }
     public Task DeleteSourceAsync(TransferEntry entry, CancellationToken cancellationToken = default) =>
-        _store.PurgeCurrentAsync(Location.ContainerId, ToObject(entry), cancellationToken);
+        _store.PurgeCurrentAsync(Location.ContainerId, ToObject(entry), cancellationToken, moving: true);
     public async Task<bool> RemoveMovedFolderAsync(TransferEntry folder, CancellationToken token)
     {
         var marker = ToObject(folder);
         var current = await _store.FindTransferCurrentAsync(Location.ContainerId, marker.Key, token);
         if (current is null) return true;
         if (current.FileId != marker.FileId) return false;
-        await _store.PurgeCurrentAsync(Location.ContainerId, marker, token);
+        await _store.PurgeCurrentAsync(Location.ContainerId, marker, token, moving: true);
         return true;
     }
     public Task DiscardUploadAsync(TransferUploadRequest request, TransferEntry entry, TransferCheckpoint checkpoint, CancellationToken token)

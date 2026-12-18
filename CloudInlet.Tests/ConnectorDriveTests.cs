@@ -314,7 +314,8 @@ public sealed class ConnectorDriveTests
             var restarted = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
                 { WorkDirectory = work.FullName };
             await restarted.ResumePendingAsync(default);
-            Assert.AreEqual(quit, server.HiddenVersions.ContainsKey("docs/report.bin"));
+            Assert.IsFalse(server.HiddenVersions.ContainsKey("docs/report.bin"));
+            Assert.AreEqual(!quit, server.Files.ContainsKey("original"));
             Assert.IsFalse(File.Exists(Path.Combine(work.FullName, "pending.dat")));
             Assert.AreEqual(1, server.CopyCalls);
             Assert.AreEqual(0, server.DownloadCalls);
@@ -344,7 +345,8 @@ public sealed class ConnectorDriveTests
         };
         var folder = new TransferEntry("", "parent/tree", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
         await drive.TransferAsync(folder, "renamed", null, move, default);
-        Assert.AreEqual(move ? 3 : 0, server.HiddenVersions.Count);
+        Assert.AreEqual(0, server.HiddenVersions.Count);
+        Assert.AreEqual(move ? 3 : 0, server.DeleteCalls);
         var keys = new List<string>();
         await foreach (var file in store.ListCurrentAsync("bucket", "docs/renamed/", default)) keys.Add(file.Key);
         CollectionAssert.AreEquivalent(new[] { "docs/renamed/report.bin", "docs/renamed/sub/a", "docs/renamed/sub/empty/" }, keys);
@@ -396,7 +398,8 @@ public sealed class ConnectorDriveTests
             var restarted = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
                 { WorkDirectory = work.FullName };
             await restarted.ResumePendingAsync(default);
-            Assert.AreEqual(shutdown ? 12 : 0, server.HiddenVersions.Count);
+            Assert.AreEqual(0, server.HiddenVersions.Count);
+            Assert.AreEqual(shutdown ? 12 : 0, server.DeleteCalls);
             Assert.IsFalse(File.Exists(Path.Combine(work.FullName, "folder.dat")));
             Assert.AreEqual(12, server.CopyCalls);
             Assert.AreEqual(0, server.DownloadCalls);
@@ -426,7 +429,8 @@ public sealed class ConnectorDriveTests
         var original = await drive.FindAsync("report.bin", default);
         await drive.TransferAsync(original!, "renamed.bin", null, true, default);
         Assert.AreEqual(1, server.CopyCalls);
-        Assert.IsTrue(server.HiddenVersions.ContainsKey("docs/report.bin"));
+        Assert.IsFalse(server.HiddenVersions.ContainsKey("docs/report.bin"));
+        Assert.IsFalse(server.Files.ContainsKey("original"));
         Assert.IsTrue(updates.OfType<SyncSnapshot>().SelectMany(s => s.Transfers).Any(item =>
             item.RelativePath == "renamed.bin" && item.Kind == ActivityKind.Move && item.Control is not null));
         Assert.IsNull(updates.Last());

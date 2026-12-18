@@ -461,7 +461,8 @@ public sealed partial class B2CloudStore : ICloudStore
     }
 
     public Task HideReviewedAsync(string bucketId, CloudObject expected, CancellationToken token) =>
-        DeleteReviewedAsync(bucketId, expected, false, null, token);
+        _syncTrash is null ? HideCurrentAsync(bucketId, expected, token) :
+            DeleteReviewedAsync(bucketId, expected, false, null, token);
 
     public async Task DeleteReviewedAsync(string bucketId, CloudObject expected, bool permanently,
         IProgress<CloudDeletionProgress>? progress, CancellationToken token)
@@ -469,16 +470,10 @@ public sealed partial class B2CloudStore : ICloudStore
         progress?.Report(new(CloudDeletionStage.Checking));
         await progress.CheckpointAsync(token).ConfigureAwait(false);
         if (permanently) await DeleteHistoryCoreAsync(bucketId, expected, progress, token).ConfigureAwait(false);
-        else if (_syncTrash is { } sync) await MoveToTrashAsync(sync, bucketId, expected, progress, token).ConfigureAwait(false);
-        else
-        {
-            progress?.Report(new(CloudDeletionStage.RemovingOriginal));
-            await progress.CheckpointAsync(token).ConfigureAwait(false);
-            await HideCurrentAsync(bucketId, expected, token).ConfigureAwait(false);
-        }
+        else await MoveToTrashAsync(RecoveryScope(bucketId, expected.Key), bucketId, expected, progress, token).ConfigureAwait(false);
     }
 
-    private async Task HideCurrentAsync(string bucketId, CloudObject expected, CancellationToken token, bool verifyPrevious = false)
+    private async Task HideCurrentAsync(string bucketId, CloudObject expected, CancellationToken token)
     {
         var current = await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false);
         if (current is null) return;
@@ -504,24 +499,6 @@ public sealed partial class B2CloudStore : ICloudStore
                 RequiredString(reply.RootElement, "action") != "hide" || RequiredString(reply.RootElement, "bucketId") != bucketId ||
                 string.IsNullOrEmpty(RequiredString(reply.RootElement, "fileId")))
                 throw new InvalidDataException("Backblaze did not confirm hiding the reviewed name.");
-            if (verifyPrevious)
-            {
-                var marker = RequiredString(reply.RootElement, "fileId");
-                using var versions = await ApiAsync("b2_list_file_versions", new
-                {
-                    bucketId, prefix = expected.Key, startFileName = expected.Key, startFileId = marker, maxFileCount = 2
-                }, token).ConfigureAwait(false);
-                var files = versions.RootElement.GetProperty("files");
-                if (files.GetArrayLength() != 2 || RequiredString(files[0], "fileId") != marker ||
-                    RequiredString(files[1], "fileId") != expected.FileId || RequiredString(files[1], "fileName") != expected.Key)
-                {
-                    // A concurrent writer can win between the last check and b2_hide_file.
-                    // Undo only this request's marker. Never delete the intervening upload.
-                    if (Current.Account.Capabilities.Contains("deleteFiles"))
-                        await DeleteExactVersionAsync(expected with { FileId = marker }, token).ConfigureAwait(false);
-                    throw new IOException("The cloud version changed while moving this file. Review its history before retrying.");
-                }
-            }
         }
         if (await FindTransferCurrentAsync(bucketId, expected.Key, token).ConfigureAwait(false) is not null)
             throw new IOException("The file is still visible in B2. Deletion could not be confirmed.");
