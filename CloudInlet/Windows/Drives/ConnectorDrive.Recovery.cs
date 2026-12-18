@@ -8,8 +8,9 @@ namespace CloudInlet.Windows.Drives;
 
 internal sealed partial class ConnectorDrive
 {
-    // DriveRuntime serializes writes. Only non-overwriting, immutable, provider-side
-    // file copies/moves can be replayed. Never save a stream, an overwrite or a delete.
+    // DriveRuntime serializes writes. File work is limited to immutable, non-overwriting
+    // provider copies/moves. Folder work separately records reviewed version metadata.
+    // Never save streams, overwrites or permanent purges for automatic replay.
     internal string? WorkDirectory { get; init; }
     internal CancellationToken Shutdown { get; set; }
     private string? WorkPath => WorkDirectory is null ? null : Path.Combine(WorkDirectory, "pending.dat");
@@ -61,6 +62,7 @@ internal sealed partial class ConnectorDrive
 
     internal async Task ResumePendingAsync(CancellationToken token)
     {
+        if (objects is not null && Writable) await ResumeTreeAsync(token).ConfigureAwait(false);
         if (WorkPath is not { } file || !File.Exists(file) || objects?.Store is not ICloudMoveStore || !Writable) return;
         try
         {

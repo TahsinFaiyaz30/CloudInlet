@@ -120,6 +120,11 @@ internal sealed partial class ConnectorDrive
     internal async Task DeleteAsync(TransferEntry entry, CancellationToken ct)
     {
         RequireRemoval(entry);
+        if (objects is not null && entry.IsFolder)
+        {
+            await StartTreeAsync(entry, null, ActivityKind.Delete, ct).ConfigureAwait(false);
+            return;
+        }
         var reviewed = await ReviewAsync(entry, ct).ConfigureAwait(false);
         await RemoveReviewedAsync(reviewed, false, ct).ConfigureAwait(false);
     }
@@ -188,6 +193,11 @@ internal sealed partial class ConnectorDrive
             target.StartsWith(entry.RelativePath + "/", StringComparison.OrdinalIgnoreCase) ||
             entry.RelativePath.StartsWith(target + "/", StringComparison.OrdinalIgnoreCase))
             throw new TransferConflictException("The destination overlaps the source.");
+        if (entry.IsFolder && prior is null && objects?.Store is ICloudMoveStore)
+        {
+            await StartTreeAsync(entry, target, move ? ActivityKind.Move : ActivityKind.Copy, ct).ConfigureAwait(false);
+            return;
+        }
         using var operation = new DriveOperation(this, target, move ? ActivityKind.Move : ActivityKind.Copy, entry.Size, ct);
         await TransferCoreAsync(entry, target, prior, move, operation, operation.Control.Token, resumeId).ConfigureAwait(false);
         operation.Finish();

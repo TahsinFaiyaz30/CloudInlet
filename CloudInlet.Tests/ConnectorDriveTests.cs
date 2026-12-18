@@ -324,6 +324,88 @@ public sealed class ConnectorDriveTests
     }
 
     [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ObjectFolderTransferAndTrashPreserveSelectionAndEmptyFolders(bool move)
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        foreach (var (name, size) in new[] { ("tree/report.bin", 127), ("tree/sub/a", 125),
+                     ("tree/sub/empty/", 0), ("tree-other/file.bin", 42) })
+            server.Seed(name.Replace("/", "-"), "bucket", "docs/parent/" + name, size, B2TransferEndpointTests.Server.Digest(size));
+        ListFixtureFiles(server);
+        using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
+        await store.ConnectAsync(new("fixture", "fixture"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
+        var binding = await store.OpenWindowsSyncAsync(location, default);
+        var events = new List<ActivityEvent>();
+        var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding, () => store.OpenEndpoint(location))
+        {
+            DeletionFinished = events.Add
+        };
+        var folder = new TransferEntry("", "parent/tree", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
+        await drive.TransferAsync(folder, "renamed", null, move, default);
+        Assert.AreEqual(move ? 3 : 0, server.HiddenVersions.Count);
+        var keys = new List<string>();
+        await foreach (var file in store.ListCurrentAsync("bucket", "docs/renamed/", default)) keys.Add(file.Key);
+        CollectionAssert.AreEquivalent(new[] { "docs/renamed/report.bin", "docs/renamed/sub/a", "docs/renamed/sub/empty/" }, keys);
+        await drive.DeleteAsync(folder with { RelativePath = "renamed" }, default);
+        var receipts = new List<TrashOrigin>();
+        await foreach (var item in store.ListTrashAsync("bucket", "docs/", default)!) receipts.Add(item.File.TrashOrigin!);
+        Assert.AreEqual(3, receipts.Count);
+        Assert.IsTrue(receipts.All(origin => origin.Folder == "renamed" && origin.Group is not null));
+        Assert.AreEqual(1, receipts.Select(origin => origin.Group).Distinct().Count());
+        Assert.IsTrue(server.Files.ContainsKey("tree-other-file.bin"));
+        Assert.AreEqual(2, events.Count);
+        Assert.AreEqual(6, server.CopyCalls);
+        Assert.AreEqual(0, server.DownloadCalls);
+        Assert.AreEqual(0, server.UploadCalls);
+    }
+
+    [DataTestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task MountedFolderMoveReusesVerifiedCopiesAfterShutdownButRespectsStop(bool shutdown)
+    {
+        using var server = new B2TransferEndpointTests.Server();
+        for (int i = 0; i < 12; i++)
+            server.Seed("file" + i, "bucket", $"docs/tree/file{i}", 10, B2TransferEndpointTests.Server.Digest(10));
+        ListFixtureFiles(server);
+        using var store = new B2CloudStore(new B2TransferEndpointTests.Handler(server));
+        await store.ConnectAsync(new("fixture", "fixture"));
+        var location = new TransferLocation("b2", "account", "bucket", "", "docs", "Docs");
+        var binding = await store.OpenWindowsSyncAsync(location, default);
+        using var stop = new CancellationTokenSource();
+        var work = Directory.CreateTempSubdirectory();
+        try
+        {
+            var drive = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
+            {
+                WorkDirectory = work.FullName, Shutdown = stop.Token,
+                DeletionChanged = (_, snapshot) =>
+                {
+                    if (snapshot?.DeletionItem is not { OperationLabel: "Finishing the move" } row) return;
+                    if (shutdown) stop.Cancel(); else row.Control!.Cancel();
+                }
+            };
+            var folder = new TransferEntry("", "tree", "", 0, DateTimeOffset.UtcNow, IsFolder: true);
+            try { await drive.TransferAsync(folder, "next", null, true, stop.Token); Assert.Fail(); }
+            catch (OperationCanceledException) { }
+            Assert.AreEqual(12, server.CopyCalls);
+            Assert.AreEqual(0, server.HiddenVersions.Count);
+            Assert.AreEqual(shutdown, File.Exists(Path.Combine(work.FullName, "folder.dat")));
+            var restarted = new ConnectorDrive(store.OpenEndpoint(location), Full, () => false, binding)
+                { WorkDirectory = work.FullName };
+            await restarted.ResumePendingAsync(default);
+            Assert.AreEqual(shutdown ? 12 : 0, server.HiddenVersions.Count);
+            Assert.IsFalse(File.Exists(Path.Combine(work.FullName, "folder.dat")));
+            Assert.AreEqual(12, server.CopyCalls);
+            Assert.AreEqual(0, server.DownloadCalls);
+            Assert.AreEqual(0, server.UploadCalls);
+        }
+        finally { work.Delete(true); }
+    }
+
+    [DataTestMethod]
     [DataRow(4_230_000_007L)]
     [DataRow(5_000_000_007L)]
     public async Task ObjectStorageUsesServerCopyAndHonorsTheCurrentTrashPreference(long length)
