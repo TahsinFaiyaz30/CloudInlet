@@ -4,7 +4,7 @@
   "name": "Backblaze B2",
   "publisher": "CloudInlet",
   "publicKey": "",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "sdk": {
     "min": "1.9.0",
     "max": "2.0.0"
@@ -21,7 +21,7 @@
   "dependencies": [],
   "license": "MIT",
   "documentation": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/main/docs/CONNECTORS.md",
-  "releaseNotes": "Keep files from the same deleted folder together in Trash. CloudInlet can keep the whole folder on this PC without uploading it again. Requires Connector SDK 1.9.",
+  "releaseNotes": "Move and copy empty folders alongside their files with CloudInlet 1.5.8. Folder markers are checked before the original is removed. Requires Connector SDK 1.9.",
   "files": {
     "CloudInlet.Connectors.BackblazeB2.dll": "",
     "LICENSE.txt": "",

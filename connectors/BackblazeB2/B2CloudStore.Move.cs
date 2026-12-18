@@ -7,6 +7,9 @@ public sealed partial class B2CloudStore
         if (source.Key == destination || source.Action != "upload" ||
             string.IsNullOrEmpty(source.FileId) || operationId.Length != 64 || !operationId.All(Uri.IsHexDigit))
             throw new InvalidDataException("A move requires an immutable file and a distinct destination.");
+        var marker = source.Key.EndsWith('/');
+        if (marker != destination.EndsWith('/') || marker && (source.Size != 0 || source.IsTrashPlaceholder))
+            throw new InvalidDataException("A folder marker must remain a folder.");
         if (source.IsTrashPlaceholder && _syncTrash is null)
             throw new IOException("Restore the file through its connected backup.");
         if (_syncTrash is { } scope)
@@ -18,6 +21,7 @@ public sealed partial class B2CloudStore
                 IsTrashKey(scope, destination))
                 throw new IOException("The move is outside the connected folder.");
             var relative = destination[scope.Prefix.Length..];
+            if (marker && relative.Length > 0) relative = relative[..^1];
             Sync.ConnectorPaths.ValidateRelative(relative);
             if (Sync.ConnectorPaths.IsExcluded(relative, Array.Empty<string>()))
                 throw new IOException("Choose a destination outside the provider's private storage.");
