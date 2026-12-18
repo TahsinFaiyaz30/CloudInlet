@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.8",
+  "previousTag": "v1.5.7",
+  "summary": "Large Windows deletions now run in parallel, keep each folder together in Trash and show progress for the selection.",
+  "categories": [
+    {
+      "title": "Folder backup and Trash",
+      "items": [
+        {
+          "text": "CloudInlet recognizes a deleted parent even when Explorer reports its children first. Separate folders keep their own names and contents. Individually deleted files stay separate in Trash.",
+          "commits": [
+            "6bbe7e9a0ad0f844a78f85ef1f7139b53361194e"
+          ]
+        },
+        {
+          "text": "CloudInlet shares a limited number of workers across folders and saves confirmed changes in batches. On restart it rechecks unfinished versions and protects newer files.",
+          "commits": [
+            "6bbe7e9a0ad0f844a78f85ef1f7139b53361194e"
+          ]
+        },
+        {
+          "text": "An interrupted deletion from 1.5.7 can rejoin an existing Trash group when its recovery records match. Ambiguous earlier deletions stay separate.",
+          "commits": [
+            "6bbe7e9a0ad0f844a78f85ef1f7139b53361194e"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Moves and copies in Explorer",
+      "items": [
+        {
+          "text": "Moving an online-only folder within a supported backup uses cloud copies and preserves empty subfolders. Backblaze B2 1.0.17 adds support for moving folder markers.",
+          "commits": [
+            "6bbe7e9a0ad0f844a78f85ef1f7139b53361194e",
+            "69df44951bd88b5ec03bf06429eef60b1df98a80"
+          ]
+        },
+        {
+          "text": "On supported mounted drives, CloudInlet verifies the destination tree before removing originals. Interrupted transfers can reuse verified copies after the drive reconnects.",
+          "commits": [
+            "5f73acbf2ae15658d85d374a20ad2cefbbcb1e1a",
+            "69df44951bd88b5ec03bf06429eef60b1df98a80"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Activity and controls",
+      "items": [
+        {
+          "text": "Windows and connected Web sessions show verified item counts. Pause or stop a folder from its activity row while other selections continue.",
+          "commits": [
+            "6bbe7e9a0ad0f844a78f85ef1f7139b53361194e",
+            "b87a02d2fd3b2a2fae4e6da061723dea02bb2d03"
+          ]
+        },
+        {
+          "text": "A selection of loose files has one progress row. It no longer shows actions for an arbitrary file in the group.",
+          "commits": [
+            "b87a02d2fd3b2a2fae4e6da061723dea02bb2d03"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet through your existing installation channel. Microsoft Store availability depends on approval.",
+    "For Backblaze B2, open Cloud services and update the connector to 1.0.17. Restart CloudInlet when prompted.",
+    "If you update during a deletion, allow CloudInlet to check the remaining items. Older batches may need another review. Stopped items wait for Retry."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build completed with no warnings or errors. All 1,494 non-live tests passed, including 1,024 loose files, two concurrent folders, interruption recovery and native Explorer moves.",
+      "Release automation passed 153 assertions. The connector checks exercised package verification and publication recovery with isolated fixtures.",
+      "The tests used simulated storage. Live accounts, a physical power failure, installed Store upgrades and Microsoft certification were outside these checks."
+    ],
+    "links": [
+      {
+        "label": "Folder deletion and recovery tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/6bbe7e9a0ad0f844a78f85ef1f7139b53361194e/CloudInlet.Tests/FolderSyncTests.cs"
+      },
+      {
+        "label": "Native Explorer tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/6bbe7e9a0ad0f844a78f85ef1f7139b53361194e/CloudInlet.Tests/NativeSyncIntegrationTests.cs"
+      },
+      {
+        "label": "Mounted drive tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/5f73acbf2ae15658d85d374a20ad2cefbbcb1e1a/CloudInlet.Tests/ConnectorDriveTests.cs"
+      },
+      {
+        "label": "Web Activity tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b87a02d2fd3b2a2fae4e6da061723dea02bb2d03/CloudInlet.Tests/WebWorkspaceTests.cs"
+      }
+    ]
+  }
+}
