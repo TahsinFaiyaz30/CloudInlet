@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.9",
+  "previousTag": "v1.5.8",
+  "summary": "CloudInlet resumes recorded folder deletions after a Windows update and asks what to do with local copies when files disappear from cloud storage.",
+  "categories": [
+    {
+      "title": "Folder recovery",
+      "items": [
+        {
+          "text": "When Windows registers the same backup again, CloudInlet checks each unfinished deletion against the saved version and keeps its original Trash group. Other missing placeholders stay protected.",
+          "commits": [
+            "b70728aab52b5abca07d2f2be54da0331f16d514"
+          ]
+        },
+        {
+          "text": "Changing the permanent deletion setting during an interrupted move requires a new review before CloudInlet can erase cloud versions.",
+          "commits": [
+            "b70728aab52b5abca07d2f2be54da0331f16d514"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Local copies and Activity",
+      "items": [
+        {
+          "text": "With remote review enabled, a Windows prompt lets you keep downloaded files on this PC, move unchanged copies to Recovery or decide later in Activity. Kept folders stay local until you resume backup.",
+          "commits": [
+            "b70728aab52b5abca07d2f2be54da0331f16d514"
+          ]
+        },
+        {
+          "text": "Activity distinguishes a move to cloud Trash from a permanent deletion and describes folder backups in plain language.",
+          "commits": [
+            "b70728aab52b5abca07d2f2be54da0331f16d514"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Backblaze B2 connector 1.0.18",
+      "items": [
+        {
+          "text": "The separately installed connector verifies the destination before removing an original. It saves older uploads that would reappear as separate recoverable entries and removes the current version last. These moves create no new hide markers.",
+          "commits": [
+            "b247f31b777d81d09950c5539f939d7832f25df8"
+          ]
+        },
+        {
+          "text": "A missing deleteFiles permission stops the move. A standalone purge of one version stops if it would expose an earlier upload that you have not reviewed.",
+          "commits": [
+            "b247f31b777d81d09950c5539f939d7832f25df8"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update CloudInlet through your existing channel. Microsoft Store availability depends on approval.",
+    "In Cloud services, update Backblaze B2 to 1.0.18 and restart CloudInlet when prompted. The application key must allow deleteFiles for moves.",
+    "Leave Permanently delete cloud versions off to keep a recovery copy in Trash. CloudInlet cannot reconstruct an unfinished deletion if an older release left no record of the remaining versions."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build completed with no warnings or errors. All 1,501 non-live tests passed, including interrupted folder recovery, changed deletion settings, pauses, retries and exact cloud version removal.",
+      "Release automation passed 153 assertions. Connector publication checks passed with isolated fixtures. Activity and the local-copy prompt passed desktop checks in light and dark themes.",
+      "Tests used isolated storage. They did not exercise a live provider account, a physical power loss or an installed Microsoft Store upgrade."
+    ],
+    "links": [
+      {
+        "label": "Folder recovery tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b70728aab52b5abca07d2f2be54da0331f16d514/CloudInlet.Tests/FolderSyncTests.cs"
+      },
+      {
+        "label": "Backblaze B2 version tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b247f31b777d81d09950c5539f939d7832f25df8/CloudInlet.Tests/B2TransportTests.cs"
+      },
+      {
+        "label": "Explorer drive tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/b247f31b777d81d09950c5539f939d7832f25df8/CloudInlet.Tests/ConnectorDriveTests.cs"
+      }
+    ]
+  }
+}
