@@ -16,7 +16,11 @@ internal sealed partial class WebWorkspace
     }
     private sealed record Presence(bool Watching, Command[]? Commands = null);
     private sealed record Step(string Phase, string? Message, long? Bytes, long? TotalBytes, int? Versions, int? TotalVersions);
-    private sealed record Report(string Id, string Path, string State, string Operation, Step Step, bool Controllable);
+    private sealed record Report(string Id, string Path, string State, string Operation, Step Step, bool Controllable)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? SelectionName { get; init; }
+    }
 
     // The desktop credential never leaves the workspace API. Independent gateways
     // expose their own owner-ticket feed instead of receiving the desktop proof.
@@ -42,6 +46,7 @@ internal sealed partial class WebWorkspace
         internal void Observe(SyncSnapshot snapshot)
         {
             if (snapshot.DeletionItem is { } deletion) Publish(deletion);
+            foreach (var other in snapshot.AdditionalDeletions) Publish(other);
             if (snapshot.State is ClientState.UpToDate or ClientState.NotConnected)
             {
                 // Forget cancelled or superseded work without inventing completion.
@@ -61,7 +66,7 @@ internal sealed partial class WebWorkspace
                 ActivityKind.Error or ActivityKind.Waiting => "failed",
                 _ => "completed"
             };
-            Queue(item.Path.TrimEnd('/'), state, item.Kind.ToString().ToLowerInvariant(), new("finished", null, null, null, null, null));
+            Queue(item.Path.TrimEnd('/'), state, item.Kind.ToString().ToLowerInvariant(), new("finished", null, null, null, null, null), selectionName: item.SelectionName);
         }
 
         internal void Cancelled(string relative) =>
@@ -92,11 +97,11 @@ internal sealed partial class WebWorkspace
                 new(phase, phase == "pausing" ? "Pausing…" : item.OperationLabel,
                     copying || del?.BytesCopied > 0 ? del!.BytesCopied : transfer ? item.Bytes : null,
                     copying || del?.BytesCopied > 0 ? del!.TotalBytes : transfer ? item.TotalBytes : null,
-                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control);
+                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control, item.SelectionName);
         }
 
         private readonly Dictionary<string, (string Name, string Phase, string Id)> _operations = new(StringComparer.Ordinal);
-        private void Queue(string relative, string state, string operation, Step step, CloudOperationControl? control = null)
+        private void Queue(string relative, string state, string operation, Step step, CloudOperationControl? control = null, string? selectionName = null)
         {
             if (relative.Length is 0 or > 1024 || relative.Contains('\\') || relative.StartsWith('/') ||
                 relative.Split('/').Any(p => p is "." or "..") || relative.Any(char.IsControl)) return;
@@ -129,9 +134,10 @@ internal sealed partial class WebWorkspace
                 // it before updating _active could replay 0 bytes for 15 seconds.
                 var coalesce = controlled && active.Last is { } last && last.Id == id &&
                     last.State == state && last.Step.Phase == step.Phase && !_watching &&
-                    last.Step.Bytes is > 0 && step.Bytes < step.TotalBytes;
+                    (last.Step.Bytes is > 0 && step.Bytes < step.TotalBytes ||
+                     last.Step.Versions is > 0 && step.Versions < step.TotalVersions);
                 if (_batch.Count >= 128 && !_batch.ContainsKey(relative)) _batch.Remove(_batch.Keys.First());
-                var report = new Report(id, relative, state, operation, step, controlled);
+                var report = new Report(id, relative, state, operation, step, controlled) { SelectionName = selectionName };
                 if (!coalesce || _batch.ContainsKey(relative)) _batch[relative] = report;
                 if (controlled)
                 {
@@ -217,6 +223,9 @@ internal sealed partial class WebWorkspace
                             {
                                 var name = row.Path.StartsWith(".cloudinlet/", StringComparison.Ordinal)
                                     ? row.Path[".cloudinlet/".Length..] : row.Path;
+                                // A loose selection can span the whole backup. Access to just
+                                // its first file must never grant control of the entire group.
+                                if (row.SelectionName is not null) name = row.SelectionName;
                                 var key = string.Join('/', new[] { prefix.Trim('/'), name }.Where(s => s.Length > 0));
                                 if (!key.StartsWith(scope, StringComparison.Ordinal) || key.Length <= scope.Length ||
                                     key.Length - scope.Length > 1024) continue;

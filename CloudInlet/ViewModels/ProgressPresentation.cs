@@ -12,6 +12,11 @@ public static class ProgressPresentation
     {
         if (snapshot.State == ClientState.Syncing && snapshot.Deletion is { } deletion)
         {
+            if (deletion.Stage == CloudDeletionStage.Checking && deletion.TotalVersions is > 0)
+            {
+                var count = Math.Clamp(deletion.VersionsDeleted, 0, deletion.TotalVersions.Value);
+                return new(100d * count / deletion.TotalVersions.Value, false, $"{count:N0} of {deletion.TotalVersions:N0} items");
+            }
             if (deletion.Stage == CloudDeletionStage.DeletingVersions && deletion.TotalVersions is > 0)
             {
                 var count = Math.Clamp(deletion.VersionsDeleted, 0, deletion.TotalVersions.Value);

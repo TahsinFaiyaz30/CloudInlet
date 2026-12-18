@@ -161,10 +161,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         foreach (var row in Activity)
         {
             row.Actions.SetIssue(row.Event.SyncActionId is { } id && issues.ContainsKey(id) ? id : null, row.Event.Kind == ActivityKind.Review);
-            row.Actions.SetTarget(profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
+            row.Actions.SetTarget(row.Event.SelectionName is not null ? null :
+                profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
         }
         foreach (var row in _transferItems.Values)
-            row.Actions.SetTarget(row.Transfer.LocalRoot is null
+            row.Actions.SetTarget(row.Transfer.SelectionName is not null ? null : row.Transfer.LocalRoot is null
                 ? ActivityLocationResolver.ForTransfer(row.Transfer, settings)
                 : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
         if (HasTransferSummary && snapshot.State == ClientState.Syncing && HasTransfers)
@@ -364,7 +365,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
     public string ProgressLabel => "";
     public double Progress => 0;
     public bool IsIndeterminate => false;
-    public string Location => Path;
+    public string Location => Event.SelectionName is null ? Path : Event.Location?.BackupName ?? "";
     public string ProgressAccessibleName => "";
     public string Title => Event.Kind switch
     {
@@ -388,7 +389,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
         ActivityKind.Error => "Needs attention",
         _ => "CloudInlet"
     };
-    public string FileName => string.IsNullOrEmpty(Event.Path) ? Event.Message : Event.Path.Replace('\\', '/').Split('/').Last();
+    public string FileName => Event.SelectionName ?? (string.IsNullOrEmpty(Event.Path) ? Event.Message : Event.Path.Replace('\\', '/').Split('/').Last());
     public event PropertyChangedEventHandler? PropertyChanged;
     private bool _expanded;
     public bool HasDetail => !string.IsNullOrWhiteSpace(Detail) && Detail != FileName;
@@ -440,9 +441,10 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public event PropertyChangedEventHandler? PropertyChanged;
     public TransferItem(TransferSnapshot transfer) => _transfer = transfer;
     public string Id => _transfer.Id;
-    public string FileName => _transfer.RelativePath.Replace('\\', '/').Split('/').Last();
+    public string FileName => _transfer.SelectionName ?? _transfer.RelativePath.Replace('\\', '/').Split('/').Last();
     public string Path => _transfer.RelativePath;
-    public string Location => string.IsNullOrEmpty(_transfer.RootName) ? Path : $"{_transfer.RootName} · {Path}";
+    public string Location => _transfer.SelectionName is not null ? _transfer.RootName :
+        string.IsNullOrEmpty(_transfer.RootName) ? Path : $"{_transfer.RootName} · {Path}";
     public string Glyph => _transfer.Kind switch
     {
         ActivityKind.Copy => "\uE8C8",

@@ -885,7 +885,8 @@ public sealed partial class ClientController : IAsyncDisposable
         static int Rank(ClientState state) => state switch { ClientState.Attention => 6, ClientState.Offline => 5,
             ClientState.Connecting => 4, ClientState.Syncing => 3, ClientState.Paused => 2, ClientState.NotConnected => 0, _ => 1 };
         var selected = all.MaxBy(item => Rank(item.Snapshot.State));
-        var deletions = all.Select(item => item.Snapshot.DeletionItem).OfType<TransferSnapshot>().ToArray();
+        var deletions = all.Select(item => item.Snapshot.DeletionItem).OfType<TransferSnapshot>()
+            .Concat(all.SelectMany(item => item.Snapshot.AdditionalDeletions)).ToArray();
         var message = selected.Snapshot.Message;
         var reviewed = all.Where(item => item.Snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal)).ToArray();
         var pending = all.Sum(item => item.Snapshot.Pending);

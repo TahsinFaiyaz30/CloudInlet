@@ -57,6 +57,39 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task BulkActivityReportsVerifiedCountsWithoutExposingAnArbitraryFirstFile()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        var location = new TransferLocation("community", "account", "container", "", "public", "Library");
+        await fixture.Store.ConnectLiveAsync(location, new("fixture-v1", null, null), "1.0.0", true, null, default);
+        var row = CloudDeletion.Item("local", "Desktop", null, "public/private.txt", "Moving to cloud Trash",
+            new(CloudDeletionStage.Checking, VersionsDeleted: 30, TotalVersions: 100)) with { SelectionName = "100 files" };
+        var original = fixture.Calls.Count;
+        var limited = fixture.Store.ActivityFor(location, "");
+        limited.Publish(row);
+        await limited.DrainAsync();
+        Assert.AreEqual(original, fixture.Calls.Count);
+        var reporter = fixture.Store.ActivityFor(location, "public/");
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        using var payload = JsonDocument.Parse(fixture.Calls.Last().Body);
+        var entry = payload.RootElement.GetProperty("items")[0];
+        Assert.AreEqual("100 files", entry.GetProperty("path").GetString());
+        Assert.AreEqual(30, entry.GetProperty("step").GetProperty("versions").GetInt32());
+        Assert.AreEqual(100, entry.GetProperty("step").GetProperty("totalVersions").GetInt32());
+        Assert.IsFalse(fixture.Calls.Last().Body.Contains("private.txt"));
+        reporter.Finish(new(DateTimeOffset.UtcNow, ActivityKind.Delete, row.RelativePath, "done") { SelectionName = row.SelectionName });
+        await reporter.DrainAsync();
+        using var final = JsonDocument.Parse(fixture.Calls.Last().Body);
+        var result = final.RootElement.GetProperty("items")[0];
+        Assert.AreEqual("completed", result.GetProperty("state").GetString());
+        Assert.AreEqual("100 files", result.GetProperty("path").GetString());
+        Assert.AreEqual(entry.GetProperty("id").GetString(), result.GetProperty("id").GetString());
+    }
+
+    [TestMethod]
     public async Task DesktopActivityPublishesActualBytesAndVerificationForFastRestores()
     {
         using var fixture = new WorkspaceFixture();
