@@ -101,7 +101,9 @@ public sealed partial class SyncEngine
         foreach (var (item, prior) in saved)
         {
             var head = (prior.Directory ? remoteDirectories : remote).GetValueOrDefault(prior.Path);
-            if (head is null || !prior.Matches(head, permanent) || !items.ContainsKey(item) && !deferred.Contains(item))
+            // A policy change must stay under review on subsequent scans too.
+            // Discarding the saved mode here could silently turn a move into a purge.
+            if (!deferred.Contains(item) && (head is null || !prior.Matches(head, permanent) || !items.ContainsKey(item)))
                 obsolete.Add(item);
         }
         foreach (var (item, (file, folder)) in items)
@@ -215,9 +217,7 @@ public sealed partial class SyncEngine
                 }
                 else
                 {
-                    var detail = batch.Count == 1 ? DeletionDetail(settings) :
-                        permanent ? $"Permanently deleted {batch.Count:N0} reviewed items." :
-                        $"Moved {batch.Count:N0} items to cloud Trash.";
+                    var detail = DeletionDetail(settings, batch.Count);
                     Record(ActivityKind.Delete, batch.Path, detail, selectionName: batch.SelectionName);
                 }
             }

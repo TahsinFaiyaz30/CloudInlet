@@ -175,7 +175,9 @@ internal sealed partial class ConnectorDrive
                     }
                     finally { DeletionChanged?.Invoke(id, null); }
                     DeletionFinished?.Invoke(new(DateTimeOffset.UtcNow, ActivityKind.Delete, entry.RelativePath,
-                        permanent ? "Permanently deleted the reviewed cloud versions." : "Removed from cloud files."));
+                        permanent ? "Permanently deleted the reviewed cloud versions." :
+                        objects.Store.ListTrashAsync(objects.Container, objects.Prefix, CancellationToken.None) is not null
+                            ? "Moved to cloud Trash." : "Removed from cloud files."));
                 }
             }
             else if (!entry.IsFolder) await source.DeleteSourceAsync(entry, ct).ConfigureAwait(false);

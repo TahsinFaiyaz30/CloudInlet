@@ -721,6 +721,22 @@ public sealed partial class SyncEngine : IAsyncDisposable
             conflicts.RemoveProtected(remote, remoteDirectories);
         }
         localSnapshot.Conflicts = conflicts;
+        // Exempt only the exact version already queued on this root. Never
+        // infer permission for a sibling or a new upload from a missing folder.
+        // Keep the persistent recovery guard until reconciliation commits.
+        if (registrationRecovery.Count != 0 &&
+            (_watcher is null || _placeholders is not ILocalChangeJournal || _journalIdentity is not null))
+        {
+            foreach (var intent in saved.Values)
+            {
+                if (!registrationRecovery.Contains(intent.Item) || local.ContainsKey(intent.Path) ||
+                    localSnapshot.Directories.Contains(intent.Path) || localSnapshot.IsUnavailable(intent.Path) ||
+                    PathRules.IsExcluded(intent.Path, settings, intent.Directory)) continue;
+                var head = (intent.Directory ? remoteDirectories : remote).GetValueOrDefault(intent.Path);
+                if (head is not null && intent.Matches(head, settings.PermanentlyDeleteCloudHistory))
+                    registrationRecovery.Remove(intent.Item);
+            }
+        }
         foreach (var (path, description) in conflicts.Issues) Record(ActivityKind.Error, path, description);
         // Missing paths are deletion candidates only inside successfully inspected portions
         // of both snapshots. Unavailable subtrees retain their last verified cloud baseline.
@@ -818,7 +834,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
         var folderMoves = moveCandidates.Where(m => m.Marker).Select(m => m.Old.RelativePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         deletions.RemoveAll(item => item[0] == 'F' ? moveSources.Contains(item[2..]) : folderMoves.Contains(item[2..]));
         var outbound = deletions.Count(p => p[0] == 'F' ? remote.ContainsKey(p[2..]) : remoteDirectories.ContainsKey(p[2..]));
-        var massDelete = outbound >= 10 && outbound > (baseline.Count + directoryBaseline.Count) / 4;
+        var policyChanged = deletions.Any(item => saved.TryGetValue(item, out var plan) &&
+            plan.Permanent != settings.PermanentlyDeleteCloudHistory);
+        var massDelete = policyChanged || outbound >= 10 && outbound > (baseline.Count + directoryBaseline.Count) / 4;
         var residuals = remote.Where(it => Relevant(it.Key) && !moveSources.Contains(it.Key) && !local.ContainsKey(it.Key) && !registrationRecovery.Contains("F:" + it.Key) &&
             (baseline.TryGetValue(it.Key, out var prior) ? prior.Remote.FileId != it.Value.FileId :
                 Ancestors(it.Key).Any(missingFolders.Contains)))
@@ -932,7 +950,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
             _pendingDeletionReview = needsReview && !approved ? review : null;
             if (needsReview)
             {
-                var label = inbound.Count > 0 ? $"{inbound.Count:N0} remote {(inbound.Count == 1 ? "file change is" : "file changes are")} waiting for permission to update this PC." : residuals.Length > 0 ? $"{residuals.Length:N0} current cloud items are new or changed at paths removed from this PC. {(settings.PermanentlyDeleteCloudHistory ? "Approval permanently deletes their cloud history." : "Approval removes these versions from the current listing.")}" : "Changes apply to the other side of sync.";
+                var label = inbound.Count > 0 ? $"{inbound.Count:N0} remote {(inbound.Count == 1 ? "file change is" : "file changes are")} waiting for permission to update this PC." : residuals.Length > 0 ? $"{residuals.Length:N0} current cloud items are new or changed at paths removed from this PC. {(settings.PermanentlyDeleteCloudHistory ? "Approval permanently deletes their cloud history." : "Approval removes these versions from cloud files using your current recovery settings.")}" : policyChanged ?
+                    (settings.PermanentlyDeleteCloudHistory ? "Your deletion setting changed. Approval permanently deletes these cloud versions and skips Trash." :
+                        "Your deletion setting changed. Review these items before moving them to cloud Trash.") :
+                    "Changes apply to the other side of sync.";
                 _reviewDescription = settings.RootPath + " — " + label + Environment.NewLine +
                     string.Join(Environment.NewLine, residuals.Select(r => r.Key).Concat(deletions.Select(d => d[2..])).Concat(inbound.Select(d => d[2..])).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
             }
@@ -1606,8 +1627,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
     }
 
-    private static string DeletionDetail(AppSettings settings) => settings.PermanentlyDeleteCloudHistory ?
-        "Permanently deleted the reviewed cloud versions." : "Removed from cloud files. Check cloud Trash or version history to recover this item.";
+    private string DeletionDetail(AppSettings settings, int count)
+    {
+        if (settings.PermanentlyDeleteCloudHistory)
+            return count == 1 ? "Permanently deleted the reviewed cloud versions." : $"Permanently deleted {count:N0} reviewed items.";
+        if (_cloud.ListTrashAsync(settings.BucketId, settings.Prefix, CancellationToken.None) is not null)
+            return count == 1 ? "Moved to cloud Trash." : $"Moved {count:N0} items to cloud Trash.";
+        return count == 1 ? "Removed from cloud files." : $"Removed {count:N0} items from cloud files.";
+    }
 
     private Task<CloudObject?> FindCurrentAsync(string bucketId, string key, CancellationToken ct) =>
         _cloud.GetCurrentObjectAsync(bucketId, key, ct);
@@ -1711,7 +1738,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         if (createdMarkers > 0)
             Record(ActivityKind.FolderSync, createdMarkers == 1 ? lastMarker : "",
-                createdMarkers == 1 ? "Saved the folder in B2." : $"Saved {createdMarkers:N0} folder markers in B2.");
+                createdMarkers == 1 ? "Backed up one folder." : $"Backed up {createdMarkers:N0} folders.");
         ReportProgress(force: true);
         return errors;
     }

@@ -8,6 +8,17 @@ public sealed partial class SyncEngine
     private readonly ConcurrentDictionary<string, RetryAction> _retryActions = new(StringComparer.OrdinalIgnoreCase);
 
     public Guid? PendingReviewId { get { lock (_stateGate) return _reviewId; } }
+    // A detached local-copy prompt must never approve an outbound deletion
+    // or an incoming replacement. Mixed decisions use the full review flow.
+    public Guid? PendingLocalCopyDecision
+    {
+        get
+        {
+            lock (_stateGate)
+                return _approvedDeletionReview is null && _localDeletions.Count > 0 &&
+                    _pendingDeletionReview?.Count == _localDeletions.Count ? _reviewId : null;
+        }
+    }
     public IEnumerable<Guid> PendingRetryIds => _retryActions.Values.Select(item => item.Id);
 
     public bool Retry(Guid id)

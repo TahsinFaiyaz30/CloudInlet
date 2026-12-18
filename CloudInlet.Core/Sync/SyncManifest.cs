@@ -157,7 +157,9 @@ public sealed partial class SyncManifest
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "DELETE FROM pending_removals; DELETE FROM folder_moves; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories;";
+        // Re-registration can remove placeholders, but a previously recorded deletion
+        // is still valid on the same physical root. BindLocalRoot clears it on replacement.
+        command.CommandText = "DELETE FROM inventory_stamp; DELETE FROM folder_moves; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'F:' || path FROM files; INSERT OR IGNORE INTO registration_recovery(path) SELECT 'D:' || path FROM directories;";
         command.ExecuteNonQuery();
         transaction.Commit();
     }

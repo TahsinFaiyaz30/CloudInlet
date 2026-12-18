@@ -344,6 +344,7 @@ public partial class App : Microsoft.UI.Xaml.Application
             _startupStage = "Start client controller";
             await clientStartup;
             _startupCompleted = true;
+            QueueLocalCopyDecision();
             if (ExplorerShareSelection.TryDecode(shareCommand, out var sharedPaths))
             {
                 _ = MainWindow.ShowExplorerShareAsync(sharedPaths);
@@ -626,9 +627,53 @@ public partial class App : Microsoft.UI.Xaml.Application
         if (window is null || !window.DispatcherQueue.TryEnqueue(() =>
         {
             Interlocked.Exchange(ref _trayUpdatePending, 0);
-            if (!_exiting && _controller is not null) _trayIcon?.Update(_controller.Snapshot);
+            if (!_exiting && _controller is not null)
+            {
+                _trayIcon?.Update(_controller.Snapshot);
+                QueueLocalCopyDecision();
+            }
         })) Interlocked.Exchange(ref _trayUpdatePending, 0);
     }
+    private readonly HashSet<Guid> _offeredLocalDecisions = new();
+    private bool _offeringLocalDecision;
+
+    private void QueueLocalCopyDecision()
+    {
+        if (!_startupCompleted || _exiting || _isUiSmoke || _isUiLive || _confirmingQuit ||
+            _controller is null || _offeringLocalDecision) return;
+        var pending = _controller.PendingLocalCopyDecisions().ToArray();
+        _offeredLocalDecisions.IntersectWith(pending);
+        var next = pending.FirstOrDefault(id => !_offeredLocalDecisions.Contains(id));
+        if (next != Guid.Empty) _ = OfferLocalCopyDecisionAsync(_controller, next);
+    }
+
+    private async Task OfferLocalCopyDecisionAsync(ClientController controller, Guid id)
+    {
+        _offeringLocalDecision = true;
+        try
+        {
+            // Let a burst of folder changes settle. Only show the current
+            // decision once. Decide later leaves it in Activity and the tray.
+            await Task.Delay(1500, _lifetime.Token);
+            if (_exiting || _confirmingQuit || !controller.PendingLocalCopyDecisions().Contains(id)) return;
+            _offeredLocalDecisions.Add(id);
+            await ApprovalWindow.ReviewAsync(controller, id);
+        }
+        catch (OperationCanceledException) when (_exiting) { }
+        catch (Exception error)
+        {
+            // A changing folder invalidates the old decision. Never approve
+            // a newer selection in response to the earlier dialog.
+            _offeredLocalDecisions.Add(id);
+            System.Diagnostics.Trace.TraceWarning("Local copy review remains pending (0x{0:X8}).", error.HResult);
+        }
+        finally
+        {
+            _offeringLocalDecision = false;
+            QueueLocalCopyDecision();
+        }
+    }
+
     private TrayContextMenuWindow GetTrayContextMenu()
     {
         if (_trayContextMenu is not null) return _trayContextMenu;

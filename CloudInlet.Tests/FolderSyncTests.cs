@@ -301,6 +301,10 @@ public sealed class FolderSyncTests
         await h.Engine.SyncNowAsync();
         var review = h.Engine.CaptureDeletionReview()!;
         Assert.AreEqual(1, review.LocalDeletions.Count);
+        Assert.IsNotNull(review.ActionId);
+        Assert.AreEqual(review.ActionId, h.Engine.PendingLocalCopyDecision);
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(review.ActionId, h.Engine.PendingLocalCopyDecision);
         h.Engine.ApproveDeletions(review, keepLocal: true);
         await h.Engine.SyncNowAsync();
         await h.RestartAsync();
@@ -546,8 +550,10 @@ public sealed class FolderSyncTests
         Assert.IsTrue(live.Count < count && live.SequenceEqual(live.Order()));
     }
 
-    [TestMethod]
-    public async Task InterruptedApprovedFolderResumesOnlyUnfinishedVersionsWithItsOriginalGroup()
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InterruptedApprovedFolderResumesOnlyUnfinishedVersionsWithItsOriginalGroup(bool registerAgain)
     {
         await using var h = new Harness();
         for (var i = 0; i < 85; i++)
@@ -569,6 +575,7 @@ public sealed class FolderSyncTests
         await h.Engine.SyncNowAsync(stop.Token);
         Assert.IsTrue(h.Cloud.Hidden.Count is > 0 and < 85);
         var group = h.Cloud.Groups[0].Id;
+        if (registerAgain) h.Manifest.PrepareForNewRegistration();
         h.Cloud.OnDelete = null;
         await h.RestartAsync();
         await h.Engine.SyncNowAsync();
@@ -577,6 +584,51 @@ public sealed class FolderSyncTests
         Assert.AreEqual(85, h.Cloud.Hidden.Distinct().Count());
         Assert.IsTrue(h.Cloud.Groups.All(g => g.Id == group && g.Depth == 2));
         Assert.AreEqual(0, h.Manifest.ReadAll().Count);
+    }
+
+    [TestMethod]
+    public async Task RegistrationRecoveryResumesOnlyThePendingFolderAndProtectsOtherFiles()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Docs/Sub"));
+        File.WriteAllText(h.Path("Docs/Sub/a"), "one");
+        Directory.CreateDirectory(h.Path("Other"));
+        await h.Engine.SyncNowAsync();
+        Directory.Delete(h.Path("Docs"), true);
+        h.Cloud.OnDelete = (_, _) => Task.FromException(new HttpRequestException("Offline"));
+        await h.Engine.SyncNowAsync();
+        h.Manifest.PrepareForNewRegistration();
+        Directory.Delete(h.Path("Other"));
+        h.Cloud.OnDelete = null;
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
+        Assert.IsFalse(h.Cloud.Keys.Any(k => k.StartsWith("CloudInlet/Docs/")));
+        Assert.IsFalse(Directory.Exists(h.Path("Docs")));
+        Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/Other/"));
+        Assert.IsTrue(Directory.Exists(h.Path("Other")));
+    }
+
+    [TestMethod]
+    public async Task SwitchingToPermanentDeleteCannotEscalateAnInterruptedTrashMove()
+    {
+        await using var h = new Harness();
+        File.WriteAllText(h.Path("report"), "private");
+        await h.Engine.SyncNowAsync();
+        File.Delete(h.Path("report"));
+        h.Cloud.OnDelete = (_, _) => Task.FromException(new HttpRequestException("Offline"));
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(ClientState.Attention, h.Snapshot.State);
+        h.Cloud.OnDelete = null;
+        h.Engine.Configure(new AppSettings { RootPath = h.Root, KeyId = "key", BucketId = "bucket",
+            PermanentlyDeleteCloudHistory = true });
+        for (var i = 0; i < 2; i++)
+        {
+            await h.Engine.SyncNowAsync();
+            Assert.IsNotNull(h.Engine.CaptureDeletionReview());
+            Assert.IsNull(h.Engine.PendingLocalCopyDecision);
+            Assert.IsTrue(h.Cloud.Keys.Contains("CloudInlet/report"));
+        }
     }
 
     [TestMethod]

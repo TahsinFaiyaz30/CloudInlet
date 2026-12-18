@@ -375,6 +375,7 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
         ActivityKind.Cancelled => "Cancelled",
         ActivityKind.Copy => "Copied",
         ActivityKind.Move => "Moved",
+        ActivityKind.Delete when Event.Message.EndsWith("to cloud Trash.", StringComparison.Ordinal) => "Moved to Trash",
         ActivityKind.Delete => "Removed",
         ActivityKind.Restore => "Restored",
         ActivityKind.Backup when Event.Message.Contains("enabled", StringComparison.OrdinalIgnoreCase) => "Backup enabled",

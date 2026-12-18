@@ -784,6 +784,9 @@ public sealed partial class ClientController : IAsyncDisposable
     internal IEnumerable<(SyncEngine Engine, string Relative)> LocalOnlyItems() =>
         SyncEngines.SelectMany(engine => engine.LocalOnly.Select(relative => (engine, relative)));
 
+    internal IEnumerable<Guid> PendingLocalCopyDecisions() =>
+        SyncEngines.Where(engine => !engine.IsPaused).Select(engine => engine.PendingLocalCopyDecision).OfType<Guid>();
+
     internal IReadOnlyList<(SyncEngine Engine, SyncEngine.DeletionReview Review)> PendingDeletionReviews() =>
         SyncEngines
             .Select(engine => (Engine: engine, Review: engine.CaptureDeletionReview()))
