@@ -9,7 +9,11 @@ namespace CloudInlet.ViewModels;
 public sealed class ClientViewModel : INotifyPropertyChanged
 {
     private readonly ClientController _controller;
+    private readonly bool _tray;
     private ActivityEvent[] _lastActivity = [];
+    private AppSettings[] _targetProfiles = [];
+    private bool _targetPreview, _targetWeb;
+    private int _targetVersion;
     private readonly Dictionary<string, TransferItem> _transferItems = new(StringComparer.Ordinal);
     private IReadOnlyList<CloudJobItem> _cloudJobs = [];
     public ActivityFilter SelectedActivityFilter { get; private set; } = ActivityFilter.All;
@@ -61,8 +65,9 @@ public sealed class ClientViewModel : INotifyPropertyChanged
     public string TransferSpeedSummary { get; private set; } = "";
     public bool HasTransferSpeed { get; private set; }
 
-    public ClientViewModel(ClientController controller)
+    public ClientViewModel(ClientController controller, bool tray = false)
     {
+        _tray = tray;
         _controller = controller;
         Refresh();
     }
@@ -131,7 +136,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
                 .ToDictionary(g => g.Key, g => g.MaxBy(e => e.Time)!);
         HasReview = issues.Values.Any(e => e.Kind == ActivityKind.Review) ||
             snapshot.Message.StartsWith("Review required:", StringComparison.Ordinal);
-        var events = ActivityTimeline.Rows(Preview?.Activity ?? _controller.Activity, issues, snapshot.Transfers);
+        var events = ActivityTimeline.Rows(Preview?.Activity ?? _controller.Activity, issues, snapshot.Transfers, _tray ? 3 : int.MaxValue);
         if (!_lastActivity.SequenceEqual(events))
         {
             _lastActivity = events;
@@ -158,16 +163,32 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         }
         HasActivity = events.Length > 0;
         RefreshTransfers(snapshot);
+        var preview = Preview is not null;
+        var web = _controller.Web.IsConfigured;
+        if (_targetVersion == 0 || _targetPreview != preview || _targetWeb != web ||
+            !_targetProfiles.SequenceEqual(profiles, ReferenceEqualityComparer.Instance))
+        {
+            _targetProfiles = profiles;
+            _targetPreview = preview;
+            _targetWeb = web;
+            _targetVersion++;
+        }
         foreach (var row in Activity)
         {
             row.Actions.SetIssue(row.Event.SyncActionId is { } id && issues.ContainsKey(id) ? id : null, row.Event.Kind == ActivityKind.Review);
+            if (row.TargetVersion == _targetVersion) continue;
+            row.TargetVersion = _targetVersion;
             row.Actions.SetTarget(row.Event.SelectionName is not null ? null :
-                profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
+                profiles.Select(p => ActivityLocationResolver.ForActivity(row.Event, p)).FirstOrDefault(t => t is not null), preview, web);
         }
         foreach (var row in _transferItems.Values)
+        {
+            if (row.TargetVersion == _targetVersion) continue;
+            row.TargetVersion = _targetVersion;
             row.Actions.SetTarget(row.Transfer.SelectionName is not null ? null : row.Transfer.LocalRoot is null
                 ? ActivityLocationResolver.ForTransfer(row.Transfer, settings)
-                : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), Preview is not null, _controller.Web.IsConfigured);
+                : profiles.Select(p => ActivityLocationResolver.ForTransfer(row.Transfer, p)).FirstOrDefault(t => t is not null), preview, web);
+        }
         if (HasTransferSummary && snapshot.State == ClientState.Syncing && HasTransfers)
         {
             StatusDescription = TransferSummary;
@@ -206,6 +227,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         var active = new List<TransferItem>();
         var queued = new List<TransferItem>();
         var explainedRetries = 0;
+        int activeRows = 0, queueRows = 0, retryCount = 0, pausedCount = 0;
         foreach (var transfer in snapshot.Transfers)
         {
             // A retry already has a row with its explanation and action.
@@ -213,6 +235,17 @@ public sealed class ClientViewModel : INotifyPropertyChanged
                 attempts.Contains(root + "|" + transfer.RelativePath.Replace('\\', '/')))
             {
                 explainedRetries++;
+                continue;
+            }
+            var waiting = snapshot.State == ClientState.Paused ||
+                transfer.Phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying;
+            if (_tray && (waiting || active.Count >= 3))
+            {
+                // Only the first three live transfers have containers in the tray.
+                // Count the other states without creating rows or probing locations.
+                if (waiting) queueRows++; else activeRows++;
+                if (transfer.Phase == TransferPhase.Retrying) retryCount++;
+                if (transfer.Phase == TransferPhase.Paused) pausedCount++;
                 continue;
             }
             if (!liveIds.Add(transfer.Id)) continue;
@@ -233,15 +266,15 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         ReplaceIfChanged(QueuedTransfers, queued);
         ReplaceIfChanged(RecentTransfers, active.Take(3).ToArray());
         var paused = snapshot.State == ClientState.Paused;
-        var activeCount = paused ? 0 : Math.Max(snapshot.ActiveTransfers, active.Count);
-        var queueCount = Math.Max(snapshot.QueuedTransfers - explainedRetries + (paused ? snapshot.ActiveTransfers : 0), queued.Count);
+        var activeCount = paused ? 0 : Math.Max(snapshot.ActiveTransfers, active.Count + activeRows);
+        var queueCount = Math.Max(snapshot.QueuedTransfers - explainedRetries + (paused ? snapshot.ActiveTransfers : 0), queued.Count + queueRows);
         HasTransfers = activeCount > 0;
         HasQueue = queueCount > 0;
         HasTransferSummary = HasTransfers || HasQueue;
         AdditionalTransfersSummary = activeCount > RecentTransfers.Count ? $"{activeCount - RecentTransfers.Count:N0} more in progress" : "";
         HasAdditionalTransfers = AdditionalTransfersSummary.Length > 0;
-        var retryCount = queued.Count(item => item.Transfer.Phase == TransferPhase.Retrying);
-        var pausedCount = paused ? queueCount : queued.Count(item => item.Transfer.Phase == TransferPhase.Paused);
+        retryCount = paused ? 0 : retryCount + queued.Count(item => item.Transfer.Phase == TransferPhase.Retrying);
+        pausedCount = paused ? queueCount : pausedCount + queued.Count(item => item.Transfer.Phase == TransferPhase.Paused);
         var waitingCount = queueCount - retryCount - pausedCount;
         TransferSummary = string.Join(" · ", new[]
         {
@@ -290,7 +323,11 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         {
             // Preserve scroll position for live updates. A disjoint view gets a fresh virtualized source.
             var retained = ActivityRows.ToHashSet();
-            if (ActivityRows.Count > 0 && !visible.Any(retained.Contains)) ActivityRows = new ObservableCollection<object>(visible);
+            var overlap = visible.Count(retained.Contains);
+            // Hundreds of single WinUI collection events can starve scrolling for
+            // seconds. Keep incremental edits for normal churn, bind once for a burst.
+            if (overlap == 0 || ActivityRows.Count + visible.Length - 2 * overlap > 48)
+                ActivityRows = new ObservableCollection<object>(visible);
             else ReplaceIfChanged(ActivityRows, visible);
         }
         HasActivityRows = visible.Length > 0;
@@ -302,12 +339,13 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         // resetting scroll position and rebuilding a virtualized list each tick.
         if (collection.SequenceEqual(rows)) return;
         var retained = new HashSet<T>(rows);
+        var current = new HashSet<T>(collection);
         for (var index = collection.Count - 1; index >= 0; index--)
             if (!retained.Contains(collection[index])) collection.RemoveAt(index);
         for (var index = 0; index < rows.Count; index++)
         {
             if (index < collection.Count && EqualityComparer<T>.Default.Equals(collection[index], rows[index])) continue;
-            var previous = collection.IndexOf(rows[index]);
+            var previous = current.Contains(rows[index]) ? collection.IndexOf(rows[index]) : -1;
             if (previous >= 0) collection.Move(previous, index); else collection.Insert(index, rows[index]);
         }
     }
@@ -347,13 +385,16 @@ public sealed class ActivityItem(ActivityEvent activity) : IActivityActionRow, I
     internal void Update(ActivityEvent item)
     {
         if (item == Event) return;
+        TargetVersion = 0;
         Event = item;
         if (!ActivityTimeline.Unfinished(item)) _expanded = false;
         PropertyChanged?.Invoke(this, new(null));
     }
+    internal int TargetVersion { get; set; }
     public ActivityRowActions Actions { get; } = new();
     // History and live transfers share the same WinUI template. Missing
     // bindings otherwise leave the default (visible) buttons on completed rows.
+    public Microsoft.UI.Xaml.Visibility DetailsVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility PauseVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility CancelVisibility => Microsoft.UI.Xaml.Visibility.Collapsed;
     public string PauseLabel => "";
@@ -438,6 +479,7 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
 {
     private TransferSnapshot _transfer;
     public TransferSnapshot Transfer => _transfer;
+    internal int TargetVersion { get; set; }
     public ActivityRowActions Actions { get; } = new();
     public event PropertyChangedEventHandler? PropertyChanged;
     public TransferItem(TransferSnapshot transfer) => _transfer = transfer;
@@ -454,6 +496,8 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
         ActivityKind.Download => "\uE896",
         _ => "\uE898"
     };
+    public Microsoft.UI.Xaml.Visibility DetailsVisibility => _transfer.Details is null
+        ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
     public Microsoft.UI.Xaml.Visibility PauseVisibility => _transfer.Control is { CanPause: true, IsStopping: false, IsClosed: false }
         ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     public Microsoft.UI.Xaml.Visibility CancelVisibility => _transfer.Control is { IsStopping: false, IsClosed: false }
@@ -505,6 +549,9 @@ public sealed class TransferItem : INotifyPropertyChanged, IActivityActionRow
     public void Update(TransferSnapshot transfer)
     {
         if (_transfer == transfer && transfer.Control is null) return;
+        if (_transfer.RelativePath != transfer.RelativePath || _transfer.RootName != transfer.RootName ||
+            _transfer.LocalRoot != transfer.LocalRoot || _transfer.SelectionName != transfer.SelectionName || _transfer.Kind != transfer.Kind)
+            TargetVersion = 0;
         _transfer = transfer;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
     }

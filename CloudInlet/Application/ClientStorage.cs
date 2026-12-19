@@ -157,7 +157,7 @@ public sealed partial class ClientStorage
         }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
-    public IReadOnlyList<ActivityEvent> Activity { get { lock (_logGate) return _activity.AsEnumerable().Reverse().ToArray(); } }
+    public IReadOnlyList<ActivityEvent> Activity { get { lock (_activity) return _activity.AsEnumerable().Reverse().ToArray(); } }
     internal void ForgetTransferActivity(string jobId)
     {
         lock (_logGate)
@@ -178,7 +178,7 @@ public sealed partial class ClientStorage
                 try { File.WriteAllLines(temporary, retained, Encoding.UTF8); File.Replace(temporary, path, null); }
                 finally { File.Delete(temporary); }
             }
-            _activity.RemoveAll(e => e.TransferJobId == jobId);
+            lock (_activity) _activity.RemoveAll(e => e.TransferJobId == jobId);
             foreach (var key in _lastErrors.Where(e => e.Value.TransferJobId == jobId).Select(e => e.Key).ToArray())
                 _lastErrors.Remove(key);
         }
@@ -195,8 +195,12 @@ public sealed partial class ClientStorage
                 value.Message == previous.Message && value.Time >= previous.Time && value.Time - previous.Time < TimeSpan.FromMinutes(5))
                 return false;
             TrackError(value);
-            _activity.Add(value);
-            if (_activity.Count > 300) _activity.RemoveAt(0);
+            // Never make a UI snapshot wait for a file append or log rotation.
+            lock (_activity)
+            {
+                _activity.Add(value);
+                if (_activity.Count > 300) _activity.RemoveAt(0);
+            }
             try
             {
                 if (File.Exists(DiagnosticsPath) && new FileInfo(DiagnosticsPath).Length > 5 * 1024 * 1024)

@@ -594,6 +594,28 @@ public sealed class TransferPipelineTests
     }
 
     [TestMethod]
+    public void TrayCountsRemainExactWhenDeepQueueDrainsRetriesAndStops()
+    {
+        var tracker = new TransferTracker("C:/Backup", "PC");
+        tracker.Queue(Enumerable.Range(0, 12500).Select(i => ($"Files/{i}", ActivityKind.Upload, 1L)));
+        for (int i = 0; i < 12480; i++) tracker.Complete($"Files/{i}", ActivityKind.Upload);
+        tracker.Phase("Files/12480", ActivityKind.Upload, TransferPhase.Uploading);
+        tracker.Phase("Files/12481", ActivityKind.Upload, TransferPhase.Uploading);
+        tracker.Phase("Files/12481", ActivityKind.Upload, TransferPhase.Retrying);
+        tracker.Discard("Files/12482", ActivityKind.Upload);
+        var snapshot = tracker.Apply(new(ClientState.Syncing, ""));
+        Assert.AreEqual(1, snapshot.ActiveTransfers);
+        Assert.AreEqual(18, snapshot.QueuedTransfers);
+        Assert.AreEqual(19, snapshot.Transfers.DistinctBy(t => t.Id).Count());
+        Assert.AreEqual("Files/12480", snapshot.Transfers[0].RelativePath);
+        tracker.Pause();
+        snapshot = tracker.Apply(snapshot);
+        Assert.AreEqual(19, snapshot.QueuedTransfers);
+        Assert.IsTrue(snapshot.Transfers.All(t => t.Phase == TransferPhase.Paused));
+        Assert.AreEqual(19, snapshot.Transfers.Count);
+    }
+
+    [TestMethod]
     public void LargeQueueKeepsExactCountsAndActiveRowsWithinBoundedPresentation()
     {
         var tracker = new TransferTracker("C:/Backup", "Personal");

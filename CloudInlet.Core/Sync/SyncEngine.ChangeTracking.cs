@@ -303,7 +303,7 @@ public sealed partial class SyncEngine
                 var identity = await journal.OpenJournalAsync(_settings.RootPath, ct);
                 _manifest.BindLocalRoot(identity);
                 var settings = _settings;
-                var scope = Digest(new { identity, tree = FeedScope(settings) });
+                var scope = Digest(new { identity, tree = FeedScope(settings), exactNames = 1 });
                 var inventory = new LocalSnapshot();
                 void Restore(string path, string? value)
                 {
@@ -313,10 +313,10 @@ public sealed partial class SyncEngine
                         ?? throw new InvalidDataException("The local inventory is incomplete."));
                 }
 
-                // Also accept the previous version's stamp for this exact device and settings.
+                // Rebuild older derived inventories once. Their journal paths can have caller casing.
                 // Only restore on startup. A live watcher may have newer, unsaved metadata.
                 if (_localInventory is null && epoch == 0 &&
-                    (_manifest.RestoreInventory(scope, Restore) || _manifest.RestoreInventory(Digest(new { identity, settings }), Restore)))
+                    _manifest.RestoreInventory(scope, Restore))
                 {
                     _localInventory = inventory;
                     lock (_changesGate) if (_invalidations == epoch) _needsInventory = false;

@@ -6,6 +6,8 @@ public sealed record TransferSnapshot(string Id, string RootName, string Relativ
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public CloudOperationControl? Control { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Sync.CloudBatchDetails? Details { get; init; }
     public double BytesPerSecond { get; init; }
     public string? LocalRoot { get; init; }
     public CloudDeletionProgress? Deletion { get; init; }

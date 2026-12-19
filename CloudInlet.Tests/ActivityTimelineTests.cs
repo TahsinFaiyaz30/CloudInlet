@@ -14,6 +14,19 @@ public sealed class ActivityTimelineTests
     };
 
     [TestMethod]
+    public void TrayProjectionMatchesTheFirstThreeResolvedRowsEvenInLargeBatches()
+    {
+        var log = Enumerable.Range(0, 300).Select(i => Failure with
+        {
+            Time = Failure.Time.AddSeconds(i), Path = $"File {i}", Location = null,
+            Kind = i % 7 == 0 ? ActivityKind.Upload : ActivityKind.Information, Completed = i % 7 != 0
+        }).ToArray();
+        var issues = new Dictionary<Guid, ActivityEvent>();
+        CollectionAssert.AreEqual(ActivityTimeline.Rows(log, issues, []).Take(3).ToArray(),
+            ActivityTimeline.Rows(log, issues, [], 3));
+    }
+
+    [TestMethod]
     public void ChangedFailureMovesToTopAndSuccessOnlyReplacesThatAttemptAcrossReload()
     {
         var earlier = Failure with { Kind = ActivityKind.Upload, SyncActionId = null, Time = Failure.Time.AddMinutes(-1) };

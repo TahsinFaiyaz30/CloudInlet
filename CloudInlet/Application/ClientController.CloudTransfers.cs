@@ -29,7 +29,11 @@ public sealed partial class ClientController
     private readonly ConcurrentDictionary<string, DateTimeOffset> _nextBackupCheck = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _createBackupGate = new(1, 1);
     public IReadOnlyList<TransferJobSnapshot> CloudTransferJobs => _cloudTransferEngine?.Snapshots() ?? [];
-    public bool CanPauseTransfers => BackupProfiles.Any(p => p.Settings.IsConfigured) || CloudTransferJobs.Any(job =>
+    // CloudTransferJobs reads the durable journal. Presentation must never wait
+    // for a SQLite writer or re-read every old transfer for a sync progress tick.
+    private readonly ConcurrentDictionary<string, TransferJobSnapshot> _displayJobs = new(StringComparer.Ordinal);
+    internal IReadOnlyList<TransferJobSnapshot> DisplayJobs => _displayJobs.Values.ToArray();
+    public bool CanPauseTransfers => BackupProfiles.Any(p => p.Settings.IsConfigured) || _displayJobs.Values.Any(job =>
         job.State is not (TransferJobState.Completed or TransferJobState.Cancelled));
 
     private void InitializeCloudTransfers()
@@ -63,6 +67,7 @@ public sealed partial class ClientController
                 _cloudTransferEngine.Activity -= AddActivity;
                 _cloudTransferEngine.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 _cloudTransferEngine = null;
+                _displayJobs.Clear();
             }
             if (File.Exists(Path.Combine(_storage.DirectoryPath, "cloud-backup-stop.json")) || File.Exists(Path.Combine(_storage.DirectoryPath, "cloud-backup-stopped.json")))
             {
@@ -560,11 +565,13 @@ public sealed partial class ClientController
         if (job.State == TransferJobState.Cancelled)
         {
             if (_policyPausedCloudTransfers.TryRemove(job.Plan.Id, out _)) SaveCloudPolicyPauses();
+            _displayJobs.TryRemove(job.Plan.Id, out _);
             _cloudTransferSnapshots.TryRemove(job.Plan.Id, out _);
             PublishAggregate();
             NotifyChanged(force: true);
             return;
         }
+        _displayJobs[job.Plan.Id] = job;
         var live = job.State != TransferJobState.Completed;
         var state = job.State switch
         {

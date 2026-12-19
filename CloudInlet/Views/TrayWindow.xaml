@@ -100,6 +100,9 @@
                                    TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTipService.ToolTip="{Binding Location}" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button Height="32" Padding="8,3" Visibility="{Binding DetailsVisibility}"
+                                Content="Files" ToolTipService.ToolTip="View individual files" AutomationProperties.Name="View individual files"
+                                Click="OperationDetails_Click"/>
                         <Button Width="32" Height="32" Padding="6" Style="{StaticResource SubtleButtonStyle}" Visibility="{Binding PauseVisibility}"
                                 ToolTipService.ToolTip="{Binding PauseLabel}" AutomationProperties.Name="{Binding PauseLabel}" Click="OperationPause_Click">
                             <FontIcon Glyph="{Binding PauseGlyph}" FontSize="15" />

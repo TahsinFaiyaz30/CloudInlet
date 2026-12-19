@@ -28,7 +28,7 @@ public partial class App : Microsoft.UI.Xaml.Application
     private CancellationTokenSource _lifetime = new();
     private string _pipeName = "";
     private bool _exiting;
-    private int _trayUpdatePending;
+    private readonly WindowRefresh _trayRefresh = new();
     private int _isolatedFailurePending;
     private bool _isUiSmoke;
     private bool _isUiLive;
@@ -621,18 +621,16 @@ public partial class App : Microsoft.UI.Xaml.Application
 
     private void Controller_Changed(object? sender, EventArgs args)
     {
-        PumpNotifications();
-        if (Interlocked.Exchange(ref _trayUpdatePending, 1) != 0) return;
-        var window = MainWindow;
-        if (window is null || !window.DispatcherQueue.TryEnqueue(() =>
+        if (MainWindow is not { } window) return;
+        _trayRefresh.Request(window.DispatcherQueue, () =>
         {
-            Interlocked.Exchange(ref _trayUpdatePending, 0);
             if (!_exiting && _controller is not null)
             {
                 _trayIcon?.Update(_controller.Snapshot);
+                PumpNotifications();
                 QueueLocalCopyDecision();
             }
-        })) Interlocked.Exchange(ref _trayUpdatePending, 0);
+        });
     }
     private readonly HashSet<Guid> _offeredLocalDecisions = new();
     private bool _offeringLocalDecision;

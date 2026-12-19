@@ -90,6 +90,36 @@ public sealed class WebWorkspaceTests
     }
 
     [TestMethod]
+    public async Task BulkNamesOnlyReachAWatchingNegotiatedOwnerInsideTheConnectedScope()
+    {
+        using var fixture = new WorkspaceFixture();
+        await fixture.Enroll();
+        await fixture.Store.SetAccessModeAsync(null, null, default);
+        var location = new TransferLocation("community", "account", "container", "", "public", "Library");
+        await fixture.Store.ConnectLiveAsync(location, new("fixture-v1", null, null), "1.0.0", true, null, default);
+        var reporter = fixture.Store.ActivityFor(location, "");
+        var paths = new[] { "public/Docs/A.txt", "private/B.txt", "public/Docs/.cloudinlet/C.txt" };
+        TransferSnapshot? latest = null;
+        using var batch = new CloudBatch("local", "Root", null, "public/Docs", ActivityKind.Copy, "Copying",
+            paths.Length, false, item => latest = item, default, paths: paths);
+        foreach (var path in paths)
+            batch.ReportItem(path, "Copying", new(CloudDeletionStage.CopyingInStorage, 30, 50));
+        var row = latest!;
+        fixture.ActivityResponse = _ => new { watching = true, activeFiles = true };
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        Assert.IsFalse(fixture.Calls.Last().Body.Contains("A.txt"));
+        reporter.Publish(row);
+        await reporter.DrainAsync();
+        using var response = JsonDocument.Parse(fixture.Calls.Last().Body);
+        var files = response.RootElement.GetProperty("items")[0].GetProperty("files");
+        Assert.AreEqual(1, files.GetArrayLength());
+        Assert.AreEqual("Docs/A.txt", files[0].GetProperty("path").GetString());
+        Assert.AreEqual(30, files[0].GetProperty("bytes").GetInt32());
+        Assert.IsFalse(fixture.Calls.Last().Body.Contains("private"));
+    }
+
+    [TestMethod]
     public async Task DesktopActivityPublishesActualBytesAndVerificationForFastRestores()
     {
         using var fixture = new WorkspaceFixture();

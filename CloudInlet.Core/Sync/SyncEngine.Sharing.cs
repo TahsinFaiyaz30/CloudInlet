@@ -50,9 +50,10 @@ public sealed partial class SyncEngine
             await ReadLocalJournalAsync(ct);
             var kept = _manifest.KeptLocal();
             var reviewed = new List<TransferEntry>(paths.Length);
+            var spelling = new LocalPathSpelling(settings.RootPath);
             foreach (var item in paths)
             {
-                var relative = PathRules.ValidateRelative(Path.GetRelativePath(settings.RootPath, item).Replace(Path.DirectorySeparatorChar, '/'));
+                var relative = spelling.ResolveSelection(item);
                 if (Held(kept, relative) || kept.Any(p => p.StartsWith(relative + "/", StringComparison.OrdinalIgnoreCase)))
                     throw new IOException($"Resume local-only items in Folder backup before sharing {relative}.");
                 var safe = PathRules.FullPath(settings.RootPath, relative);
@@ -75,7 +76,8 @@ public sealed partial class SyncEngine
     private IEnumerable<(string Safe, string Relative, bool Folder)> SharePaths(AppSettings settings, IReadOnlyList<string> paths, CancellationToken ct)
     {
         var kept = _manifest.KeptLocal();
-        var pending = new Stack<string>(paths);
+        var spelling = new LocalPathSpelling(settings.RootPath);
+        var pending = new Stack<string>(paths.Select(path => PathRules.FullPath(settings.RootPath, spelling.ResolveSelection(path))));
         while (pending.TryPop(out var path))
         {
             ct.ThrowIfCancellationRequested();
@@ -121,9 +123,10 @@ public sealed partial class SyncEngine
             var selected = SharePaths(settings, paths, ct).ToArray();
             var current = new Dictionary<string, CloudObject>(StringComparer.Ordinal);
             var keys = selected.Select(s => settings.Prefix + s.Relative + (s.Folder ? "/" : "")).ToHashSet(StringComparer.Ordinal);
+            var spelling = new LocalPathSpelling(settings.RootPath);
             foreach (var path in paths)
             {
-                var key = settings.Prefix + Path.GetRelativePath(settings.RootPath, path).Replace('\\', '/');
+                var key = settings.Prefix + spelling.ResolveSelection(path);
                 if (Directory.Exists(path))
                 {
                     await foreach (var row in _cloud.ListCurrentAsync(settings.BucketId, key + "/", ct))

@@ -14,12 +14,17 @@ internal sealed partial class WebWorkspace
         [System.Text.Json.Serialization.JsonPropertyName("command")]
         public string? Action { get; init; }
     }
-    private sealed record Presence(bool Watching, Command[]? Commands = null);
+    private sealed record Presence(bool Watching, Command[]? Commands = null, bool ActiveFiles = false);
+    private sealed record ActiveFile(string Path, string Phase, long? Bytes, long? TotalBytes);
     private sealed record Step(string Phase, string? Message, long? Bytes, long? TotalBytes, int? Versions, int? TotalVersions);
     private sealed record Report(string Id, string Path, string State, string Operation, Step Step, bool Controllable)
     {
         [System.Text.Json.Serialization.JsonIgnore]
         public string? SelectionName { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public Core.Sync.CloudBatchDetails? Details { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ActiveFile[]? Files { get; init; }
     }
 
     // The desktop credential never leaves the workspace API. Independent gateways
@@ -32,6 +37,8 @@ internal sealed partial class WebWorkspace
         private readonly Dictionary<string, (Report Last, CloudOperationControl Control)> _active = new(StringComparer.Ordinal);
         private bool _pulsing;
         private volatile bool _watching;
+        // Only send additional fields to an owner feed that negotiated them.
+        private readonly HashSet<string> _detailViewers = new(StringComparer.Ordinal);
 
         internal Action<SyncSnapshot> Status(Action<SyncSnapshot> forward) => value =>
         {
@@ -97,11 +104,12 @@ internal sealed partial class WebWorkspace
                 new(phase, phase == "pausing" ? "Pausing…" : item.OperationLabel,
                     copying || del?.BytesCopied > 0 ? del!.BytesCopied : transfer ? item.Bytes : null,
                     copying || del?.BytesCopied > 0 ? del!.TotalBytes : transfer ? item.TotalBytes : null,
-                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control, item.SelectionName);
+                    del?.TotalVersions > 0 ? del.VersionsDeleted : null, del?.TotalVersions), item.Control, item.SelectionName, item.Details);
         }
 
         private readonly Dictionary<string, (string Name, string Phase, string Id)> _operations = new(StringComparer.Ordinal);
-        private void Queue(string relative, string state, string operation, Step step, CloudOperationControl? control = null, string? selectionName = null)
+        private void Queue(string relative, string state, string operation, Step step, CloudOperationControl? control = null, string? selectionName = null,
+            Core.Sync.CloudBatchDetails? details = null)
         {
             if (relative.Length is 0 or > 1024 || relative.Contains('\\') || relative.StartsWith('/') ||
                 relative.Split('/').Any(p => p is "." or "..") || relative.Any(char.IsControl)) return;
@@ -125,7 +133,7 @@ internal sealed partial class WebWorkspace
                     if (!known && step.Phase == "verifying" && operation is "upload" or "download") return;
                     if (!known || controlled && !ReferenceEquals(active.Control, control))
                         id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                    else if (controlled && active.Last?.Step == step && previous.Name == operation && active.Last.State == state)
+                    else if (controlled && (details is null || !_watching) && active.Last?.Step == step && previous.Name == operation && active.Last.State == state)
                         return;
                     if (!known && _operations.Count >= 128) return;
                     _operations[relative] = (operation, step.Phase, id);
@@ -137,7 +145,7 @@ internal sealed partial class WebWorkspace
                     (last.Step.Bytes is > 0 && step.Bytes < step.TotalBytes ||
                      last.Step.Versions is > 0 && step.Versions < step.TotalVersions);
                 if (_batch.Count >= 128 && !_batch.ContainsKey(relative)) _batch.Remove(_batch.Keys.First());
-                var report = new Report(id, relative, state, operation, step, controlled) { SelectionName = selectionName };
+                var report = new Report(id, relative, state, operation, step, controlled) { SelectionName = selectionName, Details = details };
                 if (!coalesce || _batch.ContainsKey(relative)) _batch[relative] = report;
                 if (controlled)
                 {
@@ -229,10 +237,31 @@ internal sealed partial class WebWorkspace
                                 var key = string.Join('/', new[] { prefix.Trim('/'), name }.Where(s => s.Length > 0));
                                 if (!key.StartsWith(scope, StringComparison.Ordinal) || key.Length <= scope.Length ||
                                     key.Length - scope.Length > 1024) continue;
-                                items.Add(row with { Path = key[scope.Length..] });
+                                ActiveFile[]? files = null;
+                                if (row.Details is { } details && _detailViewers.Contains(id))
+                                {
+                                    var visible = new List<ActiveFile>();
+                                    foreach (var item in details.ActiveItems())
+                                    {
+                                        var path = item.Path.TrimEnd('/');
+                                        if (path.Length == 0 || path.Contains('\\') || path.Any(char.IsControl) ||
+                                            path.Split('/').Any(p => p is "" or "." or ".." ||
+                                                p.Equals(".cloudinlet", StringComparison.OrdinalIgnoreCase) ||
+                                                p.Equals(".cloudbay", StringComparison.OrdinalIgnoreCase))) continue;
+                                        var fileKey = string.Join('/', new[] { prefix.Trim('/'), path }.Where(p => p.Length > 0));
+                                        if (!fileKey.StartsWith(scope, StringComparison.Ordinal) || fileKey.Length <= scope.Length ||
+                                            fileKey.Length - scope.Length > 1024) continue;
+                                        visible.Add(new(fileKey[scope.Length..], item.Stage,
+                                            item.Progress?.BytesCopied, item.Progress?.TotalBytes));
+                                    }
+                                    if (visible.Count > 0) files = visible.ToArray();
+                                }
+                                items.Add(row with { Path = key[scope.Length..], Files = files });
                             }
                             if (items.Count == 0) continue;
                             var presence = await workspace.SendActivityAsync(profile, id, items).ConfigureAwait(false);
+                            if (presence is { Watching: true, ActiveFiles: true }) _detailViewers.Add(id);
+                            else _detailViewers.Remove(id);
                             watching |= presence?.Watching == true;
                             if (presence?.Commands is { Length: <= 64 } commands)
                                 foreach (var command in commands) Apply(command, items);

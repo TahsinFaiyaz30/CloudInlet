@@ -64,7 +64,8 @@ public sealed partial class MainWindow : Window
     private bool _refreshingBackups;
     private bool _loadingPreferences;
     private bool _closed;
-    private int _refreshPending;
+    private readonly WindowRefresh _windowRefresh = new();
+    private bool _deferredPageRefresh;
     private int _activityViewRevision;
     private AppSettings? _loadedSettings;
     private string _versionPath = "";
@@ -454,20 +455,25 @@ public sealed partial class MainWindow : Window
 
     private void Controller_Changed(object? sender, EventArgs e)
     {
-        if (Interlocked.Exchange(ref _refreshPending, 1) != 0) return;
-        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+        _windowRefresh.Request(DispatcherQueue, () =>
         {
-            Interlocked.Exchange(ref _refreshPending, 0);
-            if (!_closed && AppWindow.IsVisible) Refresh();
-        })) Interlocked.Exchange(ref _refreshPending, 0);
+            if (!_closed && AppWindow.IsVisible)
+                Refresh(activityOnly: _currentPage == "activity" && ReferenceEquals(_loadedSettings, DisplaySettings));
+        });
     }
 
-    private void Refresh()
+    private void Refresh() => Refresh(activityOnly: false);
+
+    private void Refresh(bool activityOnly)
     {
         if (_closed) return;
-        if (_viewModel.Preview is null && MountedDrivesPanel.IsLoaded) RenderMountedDrives();
-        RefreshAccountChoices();
-        var cloudJobs = _viewModel.Preview is null ? _controller.CloudTransferJobs : _cloudTransferJobsPreview ?? [];
+        _deferredPageRefresh = activityOnly;
+        if (!activityOnly)
+        {
+            if (_viewModel.Preview is null && MountedDrivesPanel.IsLoaded) RenderMountedDrives();
+            RefreshAccountChoices();
+        }
+        var cloudJobs = _viewModel.Preview is null ? _controller.DisplayJobs : _cloudTransferJobsPreview ?? [];
         _viewModel.Refresh(cloudJobs);
         var settings = DisplaySettings;
         var snapshot = DisplaySnapshot;
@@ -483,6 +489,17 @@ public sealed partial class MainWindow : Window
         {
             _statusStyleKey = badgeStyle;
             ActivityStatusIcon.Style = OverviewStatusIcon.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources[badgeStyle];
+        }
+        if (activityOnly)
+        {
+            // Keep the live list and its controls current without walking backup
+            // folders, refreshing other pages or reapplying the window theme.
+            UpdateStatusMotion();
+            PresentActivityFilters();
+            ActivityReview.Visibility = _viewModel.HasReview ? Visibility.Visible : Visibility.Collapsed;
+            CloudTransferAction.IsEnabled = !_busy && _viewModel.Preview is null;
+            ActivityPending.Visibility = _viewModel.ActivityStatusSummary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            return;
         }
         var hasService = canPauseTransfers || HasConnectedService;
         WelcomePanel.Visibility = hasService ? Visibility.Collapsed : Visibility.Visible;
@@ -619,6 +636,7 @@ public sealed partial class MainWindow : Window
             _ => OverviewPage
         };
         selected.Visibility = Visibility.Visible;
+        if (_deferredPageRefresh && page != "activity") Refresh();
         UpdateStatusMotion();
         UpdatePageHeader();
         if (page == "web") EnterWebPage();
@@ -1793,6 +1811,12 @@ public sealed partial class MainWindow : Window
         if (_viewModel.Preview is not null) return;
         try { BackupController.LaunchFolder(); }
         catch (Exception error) { ShowError(error); }
+    }
+
+    private async void OperationDetails_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item } source)
+            await BatchProgressView.ShowAsync(source, item);
     }
 
     private void OperationPause_Click(object sender, RoutedEventArgs args)

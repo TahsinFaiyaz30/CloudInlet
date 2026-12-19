@@ -23,7 +23,7 @@ internal static class ActivityTimeline
         item.Kind is ActivityKind.Error or ActivityKind.Waiting or ActivityKind.Retrying or ActivityKind.Review;
 
     internal static ActivityEvent[] Rows(IReadOnlyList<ActivityEvent> history,
-        IReadOnlyDictionary<Guid, ActivityEvent> live, IReadOnlyList<TransferSnapshot> transfers)
+        IReadOnlyDictionary<Guid, ActivityEvent> live, IReadOnlyList<TransferSnapshot> transfers, int limit = int.MaxValue)
     {
         var moving = transfers.Where(t => t.Phase != TransferPhase.Retrying && t.LocalRoot is not null)
             .Select(t => (Windows(t.LocalRoot), Windows(t.RelativePath))).ToHashSet();
@@ -41,6 +41,7 @@ internal static class ActivityTimeline
                 if (Unfinished(item) && (!first || moving.Contains((target.Root, target.Relative)))) continue;
             }
             result.Add(item);
+            if (result.Count >= limit) break;
         }
         return result.ToArray();
     }

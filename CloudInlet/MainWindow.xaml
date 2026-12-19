@@ -102,6 +102,8 @@
                                            TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Location}" />
                             </StackPanel>
                             <views:ActionWrapPanel Spacing="6">
+                                <Button Visibility="{Binding DetailsVisibility}" Content="View files"
+                                        Click="OperationDetails_Click" MinHeight="32" />
                                 <Button x:Name="ActivityPause" MinHeight="32" Visibility="{Binding PauseVisibility}"
                                         ToolTipService.ToolTip="{Binding PauseLabel}" AutomationProperties.Name="{Binding PauseLabel}" Click="OperationPause_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="{Binding PauseGlyph}" FontSize="15" /><TextBlock Text="{Binding PauseLabel}" /></StackPanel>

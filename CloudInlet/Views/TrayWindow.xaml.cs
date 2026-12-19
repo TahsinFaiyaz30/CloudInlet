@@ -24,7 +24,7 @@ public sealed partial class TrayWindow : Window
     private bool _opening;
     private bool _busy;
     private bool _closed;
-    private int _refreshPending;
+    private readonly WindowRefresh _windowRefresh = new();
     private const int TrayWidth = 448;
     private const int TrayHeight = 544;
     private RectInt32? _trayIconBounds;
@@ -49,7 +49,7 @@ public sealed partial class TrayWindow : Window
             AppWindow.Hide();
             args.Handled = true;
         };
-        _viewModel = new ClientViewModel(controller);
+        _viewModel = new ClientViewModel(controller, tray: true);
         AppWindow.Changed += (_, change) => { if (!_closed && change.DidVisibilityChange) UpdateStatusMotion(); };
         TrayRoot.DataContext = _viewModel;
         TrayRoot.SizeChanged += (_, _) => UpdateFooterLayout();
@@ -152,12 +152,10 @@ public sealed partial class TrayWindow : Window
 
     private void Controller_Changed(object? sender, EventArgs args)
     {
-        if (Interlocked.Exchange(ref _refreshPending, 1) != 0) return;
-        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+        _windowRefresh.Request(DispatcherQueue, () =>
         {
-            Interlocked.Exchange(ref _refreshPending, 0);
             if (!_closed && AppWindow.IsVisible) Refresh();
-        })) Interlocked.Exchange(ref _refreshPending, 0);
+        });
     }
 
     private void Refresh()
@@ -183,11 +181,9 @@ public sealed partial class TrayWindow : Window
         TrayPrimaryLabel.Text = _viewModel.HasReview ? "Review changes"
             : snapshot.State == ClientState.Attention ? "Open CloudInlet"
             : settings.IsConfigured ? "Open folder" : "Connect account";
-        TrayPrimaryGlyph.IconSource = new FontIconSource
-        {
-            Glyph = snapshot.State == ClientState.Attention ? "\uE7BA" : settings.IsConfigured ? "\uE8B7" : "\uE753",
-            FontSize = 16, IsTextScaleFactorEnabled = false
-        };
+        var glyph = snapshot.State == ClientState.Attention ? "\uE7BA" : settings.IsConfigured ? "\uE8B7" : "\uE753";
+        if (TrayPrimaryGlyph.IconSource is not FontIconSource source || source.Glyph != glyph)
+            TrayPrimaryGlyph.IconSource = new FontIconSource { Glyph = glyph, FontSize = 16, IsTextScaleFactorEnabled = false };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TrayOpenFolder, TrayPrimaryLabel.Text);
         QuickSyncNow.IsEnabled = settings.IsConfigured && !_busy;
         QuickOpenFolder.IsEnabled = settings.IsConfigured;
@@ -200,13 +196,17 @@ public sealed partial class TrayWindow : Window
         MeteredQuickSetting.IsChecked = settings.PauseOnMetered;
         BatteryQuickSetting.IsChecked = settings.PauseOnBatterySaver;
         MeteredQuickSetting.IsEnabled = BatteryQuickSetting.IsEnabled = !_busy;
-        TrayRoot.RequestedTheme = settings.Theme switch
+        var theme = settings.Theme switch
         {
             "Light" => ElementTheme.Light,
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
-        _frame.Apply();
+        if (TrayRoot.RequestedTheme != theme)
+        {
+            TrayRoot.RequestedTheme = theme;
+            _frame.Apply();
+        }
         var statusStyle = snapshot.State switch
         {
             ClientState.UpToDate => "TraySuccessIconStyle",
@@ -355,6 +355,12 @@ public sealed partial class TrayWindow : Window
         if (!_controller.Settings.IsConfigured) { AllSettings_Click(sender, args); return; }
         try { _controller.LaunchFolder(); AppWindow.Hide(); }
         catch (Exception error) { ShowError(error); }
+    }
+
+    private async void OperationDetails_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: TransferItem item } source)
+            await BatchProgressView.ShowAsync(source, item);
     }
 
     private void OperationPause_Click(object sender, RoutedEventArgs args)

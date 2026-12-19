@@ -95,9 +95,10 @@ internal sealed partial class ConnectorDrive
         var move = work.Kind == ActivityKind.Move;
         var label = copying ? move ? "Moving in cloud storage" : "Copying in cloud storage" :
             work.Permanent ? "Deleting permanently" : "Moving to cloud Trash";
+        string DisplayPath(CloudObject item) => root + item.Key[source.Length..];
         using var batch = new CloudBatch("drive:" + work.Id, Label, null, root, work.Kind, label, work.Versions.Length,
             false, row => DeletionChanged?.Invoke(work.Id, new(ClientState.Syncing, row.OperationLabel + " · " + root)
-            { Deletion = row.Deletion, DeletionItem = row }), token);
+            { Deletion = row.Deletion, DeletionItem = row }), token, paths: work.Versions.Select(DisplayPath));
         var copies = new ConcurrentDictionary<string, (CloudObject File, string Id)>(StringComparer.Ordinal);
         async Task Execute(CloudObject file, CloudBatch group, CancellationToken ct)
         {
@@ -106,13 +107,13 @@ internal sealed partial class ConnectorDrive
             {
                 var depth = suffix.TrimEnd('/').Count(c => c == '/');
                 await CloudDeletion.RunAsync(binding.Store, binding.Container, file, work.Permanent, root,
-                    group.Report, ct, group.Control, work.Permanent ? null : (work.Id, depth)).ConfigureAwait(false);
+                    (message, value) => group.ReportItem(DisplayPath(file), message, value), ct, group.Control, work.Permanent ? null : (work.Id, depth)).ConfigureAwait(false);
                 return;
             }
             var destination = binding.Prefix + work.Target + suffix;
             var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0',
                 "CloudInlet-drive-tree-v1", work.Id.ToString("N"), file.Key, file.FileId, destination)))).ToLowerInvariant();
-            var progress = new ControlledProgress<CloudDeletionProgress>(group.Control, p => group.Report(label, p));
+            var progress = new ControlledProgress<CloudDeletionProgress>(group.Control, p => group.ReportItem(DisplayPath(file), label, p));
             var copied = await ((ICloudMoveStore)binding.Store).CopyForMoveAsync(binding.Container,
                 file, destination, id, progress, ct).ConfigureAwait(false);
             if (copied.Key != destination || copied.Action != "upload" || copied.IsTrashPlaceholder ||
@@ -128,7 +129,7 @@ internal sealed partial class ConnectorDrive
                 .OrderByDescending(g => g.Key).ToArray();
             foreach (var level in levels)
             {
-                await CloudBatch.RunAsync(level, 6, _ => batch, Execute, (_, _) => { }, token);
+                await CloudBatch.RunAsync(level, 6, _ => batch, Execute, (_, _) => { }, token, DisplayPath);
                 if (batch.Failure is { } error) throw error;
             }
             // No source removal until every destination verified. Replay uses
@@ -142,11 +143,11 @@ internal sealed partial class ConnectorDrive
                     using var lease = await group.Control.EnterRequestAsync(ct);
                     await ((ICloudMoveStore)binding.Store).FinishMoveAsync(binding.Container,
                         file, receipt.File, receipt.Id, ct).ConfigureAwait(false);
-                    group.Report("Finishing the move", new(CloudDeletionStage.RemovingOriginal));
+                    group.ReportItem(DisplayPath(file), "Finishing the move", new(CloudDeletionStage.RemovingOriginal));
                 }
                 foreach (var level in levels)
                 {
-                    await CloudBatch.RunAsync(level, 6, _ => batch, FinishAsync, (_, _) => { }, token);
+                    await CloudBatch.RunAsync(level, 6, _ => batch, FinishAsync, (_, _) => { }, token, DisplayPath);
                     if (batch.Failure is { } error) throw error;
                 }
             }

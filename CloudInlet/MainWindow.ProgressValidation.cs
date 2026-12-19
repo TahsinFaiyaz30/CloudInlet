@@ -48,6 +48,7 @@ public sealed partial class MainWindow
         if (_viewModel.Activity.Count != 3 || _viewModel.ActivityRows[0] != existing || _viewModel.RecentActivity[0] != existing ||
             existing.Title != "Downloaded" || existing.Actions.IssueId.HasValue || existing.Expanded)
             throw new InvalidOperationException("A successful retry must replace the warning and clear its action.");
+        await ValidateBusyActivityAsync(tray, output, theme);
         _viewModel.SetPreview(preview);
         ShowOverview();
         await Task.Delay(400);
@@ -57,6 +58,84 @@ public sealed partial class MainWindow
         tray.ShowAtTray(keepOpenForInspection: true);
         await Task.Delay(450);
         await UiSmokeCapture.SaveAsync((FrameworkElement)tray.Content, Path.Combine(output, $"mini-{theme}.png"));
+        tray.AppWindow.Hide();
+    }
+
+    private async Task ValidateBusyActivityAsync(TrayWindow tray, string output, ElementTheme theme)
+    {
+        var sample = ClientPreview.TransferQueue(12480);
+        var history = Enumerable.Range(0, 300).Select(i => sample.Activity[0] with
+        {
+            Time = DateTimeOffset.UtcNow.AddSeconds(-i), Path = $"Photos/Archive/image-{i}.jpg"
+        }).ToArray();
+        var queue = sample with { Settings = sample.Settings with { Theme = theme.ToString() }, Activity = history };
+        _viewModel.SetPreview(queue);
+        Refresh(activityOnly: true);
+        SelectActivityFilter(ActivityFilter.Queued);
+        await Task.Delay(250);
+        var retained = _viewModel.ActivityRows;
+        ActivityList.ScrollIntoView(retained[^1]);
+        var times = new List<double>();
+        for (int i = 0; i < 8; i++)
+        {
+            var transfers = queue.Snapshot.Transfers.ToArray();
+            transfers[0] = transfers[0] with { Bytes = transfers[0].Bytes + 1024 * i };
+            var tick = System.Diagnostics.Stopwatch.StartNew();
+            _viewModel.SetPreview(queue with { Snapshot = queue.Snapshot with { Transfers = transfers } });
+            PresentActivityFilters();
+            times.Add(tick.Elapsed.TotalMilliseconds);
+            await Task.Delay(60);
+        }
+        if (_viewModel.ActivityRows != retained || retained.Count != 253 || ActivityList.ContainerFromItem(retained[^1]) is null)
+            throw new InvalidOperationException("Progress must retain the queue filter, list and scroll position.");
+        await File.AppendAllTextAsync(Path.Combine(output, "bulk-refresh.txt"),
+            $"{theme}: 12,480 pending, 300 events. UI update work (ms) {string.Join(", ", times.Select(t => t.ToString("F1")))}. Scroll retained.{Environment.NewLine}");
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"busy-activity-{theme}.png"));
+        SelectActivityFilter(ActivityFilter.All);
+        var churn = new List<double>();
+        for (int i = 1; i <= 8; i++)
+        {
+            var transfers = queue.Snapshot.Transfers.Skip(3).Skip(i * 6).Take(180).ToArray();
+            var tick = System.Diagnostics.Stopwatch.StartNew();
+            _viewModel.SetPreview(queue with
+            {
+                Snapshot = queue.Snapshot with { Transfers = [.. queue.Snapshot.Transfers.Take(3), .. transfers],
+                    QueuedTransfers = 12480 - i * 6 },
+                Activity = history.Skip(i * 6).ToArray()
+            });
+            PresentActivityFilters();
+            churn.Add(tick.Elapsed.TotalMilliseconds);
+            await Task.Delay(70);
+        }
+        if (_viewModel.QueuedTransfers.Count != 180 || _viewModel.Activity.Count != 252)
+            throw new InvalidOperationException("Activity lost a live update during rapid queue turnover.");
+        await File.AppendAllTextAsync(Path.Combine(output, "bulk-refresh.txt"),
+            $"{theme}: Queue and history turnover update work (ms) {string.Join(", ", churn.Select(t => t.ToString("F1")))}.{Environment.NewLine}");
+        tray.SetPreview(queue);
+        tray.ShowAtTray(keepOpenForInspection: true);
+        await Task.Delay(250);
+        await UiSmokeCapture.SaveAsync((FrameworkElement)tray.Content, Path.Combine(output, $"busy-tray-{theme}.png"));
+        tray.AppWindow.Hide();
+
+        var paths = Enumerable.Range(0, 2211).Select(i => $"Documents/Research/Measurements/sample-{i:D4}.dat").ToArray();
+        TransferSnapshot? transfer = null;
+        using var batch = new Core.Sync.CloudBatch("sample", "CloudInlet", null, paths[0], ActivityKind.Delete,
+            "Moving to cloud Trash", paths.Length, true, row => transfer = row, CancellationToken.None, paths: paths);
+        for (int i = 0; i < 3; i++)
+            batch.ReportItem(paths[i], "Copying", new(CloudDeletionStage.CopyingToTrash, 1024 * (i + 1), 8192));
+        var grouped = queue with { Snapshot = queue.Snapshot with { Transfers = [transfer!], ActiveTransfers = 1,
+            Pending = 1, QueuedTransfers = 0, UploadBytesPerSecond = 0, DownloadBytesPerSecond = 0 }, Activity = [] };
+        _viewModel.SetPreview(grouped);
+        Refresh(activityOnly: true);
+        await Task.Delay(220);
+        var row = _viewModel.RecentTransfers.Single();
+        await UiSmokeCapture.SaveAsync(RootGrid, Path.Combine(output, $"bulk-activity-{theme}.png"));
+        await BatchProgressView.ShowAsync(RootGrid, row, Path.Combine(output, $"bulk-files-{theme}.png"));
+        tray.SetPreview(grouped);
+        tray.ShowAtTray(keepOpenForInspection: true);
+        await Task.Delay(220);
+        await UiSmokeCapture.SaveAsync((FrameworkElement)tray.Content, Path.Combine(output, $"bulk-tray-{theme}.png"));
+        await BatchProgressView.ShowAsync((FrameworkElement)tray.Content, row, Path.Combine(output, $"bulk-tray-files-{theme}.png"));
         tray.AppWindow.Hide();
     }
 

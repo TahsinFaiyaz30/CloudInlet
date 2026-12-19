@@ -317,7 +317,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     private async Task RunCycleAsync(bool background, CancellationToken cancellationToken, string[]? refresh = null)
     {
-        await _cycleGate.WaitAsync(cancellationToken);
+        // A manual sync can start on the WinUI dispatcher. Even an immediately
+        // available gate must hand off directory and database work to a worker.
+        await _cycleGate.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
             lock (_stateGate)
@@ -365,6 +367,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             try
             {
                 if (requested) Interlocked.Exchange(ref _nextFolderStatusTicks, DateTime.UtcNow.Ticks);
+                var spelling = new LocalPathSpelling(_settings.RootPath);
+                if (changes is { Length: > 0 }) changes = spelling.ResolveChanges(changes, cycle.Token);
                 if (changes is null) _removedLeaves.Clear();
                 else if (changes.Length > 0 && !retry && !approving && !_retryCycle && _removedLeaves.Count > 0)
                 {
@@ -479,8 +483,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
                         if (saved.Count != 0)
                             changes = changes.Union(saved.Values.Select(i => i.Folder ?? i.Path), StringComparer.OrdinalIgnoreCase).ToArray();
                         changes = IncludeRemovedParents(settings, changes);
+                        if (saved.Count > 0 || _outstanding.Count > 0)
+                            changes = spelling.ResolveChanges(changes, cycle.Token);
                     }
-                    if (incremental && changes!.Length > 0)
+                    if (incremental && changes is { Length: > 0 })
                         await RefreshCloudPathsAsync(settings, changes, cycle.Token);
                     HashSet<string>? affected = null;
                     if (changes is not null && !cachedRestart && !_retryCycle && !_unrepresentableCloudKeys &&
@@ -619,6 +625,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         var baseline = replacements ?? _manifest.ReadAll();
         IReadOnlyDictionary<string, SyncDirectoryEntry> directoryBaseline = replacements is null
             ? _manifest.ReadDirectories() : new Dictionary<string, SyncDirectoryEntry>();
+        if (replacements is null && changes is null && localSnapshot.LocalAliases.Count == 0)
+            _manifest.RefreshLocalSpelling(localSnapshot.Files.Keys, localSnapshot.Directories, baseline, directoryBaseline);
         IEnumerable<CloudObject> cloudInventory = replacements is null
             ? _cloudIndex!.Values : replacements.Values.Select(item => _cloudIndex![item.Remote.Key]);
         if (replacements is null)
@@ -1281,7 +1289,10 @@ public sealed partial class SyncEngine : IAsyncDisposable
             if (attributes.HasFlag(FileAttributes.Directory)) return;
             if (attributes.HasFlag(FileAttributes.ReparsePoint) && !_placeholders.IsPlaceholder(path))
                 throw new IOException("The path is a linked file.");
-            snapshot.Files[relative] = ReadLocal(path);
+            var metadata = ReadLocal(path);
+            // Indexer assignment keeps the first spelling of an OrdinalIgnoreCase key.
+            snapshot.Files.Remove(relative);
+            snapshot.Files.Add(relative, metadata);
         }
         catch (Exception error) when (IsUnavailableScanError(error)) { snapshot.Block(relative, error); }
     }

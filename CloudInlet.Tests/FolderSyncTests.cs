@@ -11,6 +11,44 @@ namespace CloudInlet.Tests;
 public sealed class FolderSyncTests
 {
     [TestMethod]
+    public async Task LowercaseNotificationsKeepActualWindowsFolderAndFileNames()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Documents/GitHub/Lumyphra/src"));
+        await h.Engine.SyncNowAsync();
+        const string file = "Documents/GitHub/Lumyphra/src/Detail.RS";
+        File.WriteAllText(h.Path(file), "new");
+        await h.Engine.RefreshPathsAsync([file.ToLowerInvariant()]);
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/" + file);
+        Assert.AreEqual(file, h.Manifest.ReadAll()[file].RelativePath);
+
+        Directory.CreateDirectory(h.Path("Documents/GitHub/NewName/Child"));
+        File.WriteAllText(h.Path("Documents/GitHub/NewName/Child/ReadMe.md"), "child");
+        await h.Engine.RefreshPathsAsync(["documents/github/newname"]);
+        CollectionAssert.Contains(h.Cloud.Keys, "CloudInlet/Documents/GitHub/NewName/Child/ReadMe.md");
+        Assert.IsFalse(h.Cloud.Keys.Any(key => key.StartsWith("CloudInlet/documents/", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task StaleManifestSpellingRepairsLocallyWithoutReplacingRemoteVersions()
+    {
+        await using var h = new Harness();
+        Directory.CreateDirectory(h.Path("Portfolio"));
+        File.WriteAllText(h.Path("Portfolio/Notes.txt"), "content");
+        await h.Engine.SyncNowAsync();
+        var entry = h.Manifest.ReadAll().Values.Single();
+        var directory = h.Manifest.ReadDirectories().Values.Single();
+        h.Manifest.Put(entry with { RelativePath = "portfolio/notes.txt" });
+        h.Manifest.PutDirectory(directory with { RelativePath = "portfolio" });
+        Assert.AreEqual("portfolio/notes.txt", h.Manifest.ReadAll().Keys.Single());
+        Assert.AreEqual("portfolio", h.Manifest.ReadDirectories().Keys.Single());
+        await h.RestartAsync();
+        await h.Engine.SyncNowAsync();
+        Assert.AreEqual(entry, h.Manifest.ReadAll().Values.Single());
+        Assert.AreEqual(directory, h.Manifest.ReadDirectories().Values.Single());
+    }
+
+    [TestMethod]
     public async Task NestedEmptyFoldersUploadZeroByteMarkersAndRemainStableAcrossRestart()
     {
         await using var h = new Harness();
@@ -479,7 +517,23 @@ public sealed class FolderSyncTests
             else second.TrySetResult();
             await Task.WhenAll(first.Task, second.Task).WaitAsync(TimeSpan.FromSeconds(6), token);
         };
+        var details = new System.Collections.Concurrent.ConcurrentDictionary<string, CloudBatchDetails>();
+        h.Observe = snapshot =>
+        {
+            if (snapshot.DeletionItem?.Details is { } selection)
+                details[snapshot.DeletionItem.RelativePath] = selection;
+            foreach (var other in snapshot.AdditionalDeletions)
+                if (other.Details is { } batch) details[other.RelativePath] = batch;
+        };
         await h.Engine.RefreshPathsAsync(["Left/Photos/sub/one.bin", "Right/Photos/two.bin"]);
+        Assert.AreEqual(2, details.Count);
+        foreach (var (name, group) in details)
+        {
+            var page = group.Read();
+            Assert.AreEqual(4, page.Completed);
+            CollectionAssert.AreEquivalent(new[] { name + "/", name + "/sub/", name + "/sub/one.bin", name + "/two.bin" },
+                page.Rows.Select(r => r.Path).ToArray());
+        }
         Assert.AreEqual(ClientState.UpToDate, h.Snapshot.State, h.Snapshot.Message);
         Assert.AreEqual(2, h.Cloud.Groups.Select(g => g.Id).Distinct().Count());
         Assert.AreEqual(8, h.Cloud.Groups.Count);
@@ -488,6 +542,49 @@ public sealed class FolderSyncTests
         CollectionAssert.AreEquivalent(new[] { "CloudInlet/Left/", "CloudInlet/Right/" }, h.Cloud.Keys);
         Assert.AreEqual(0, h.Cloud.Downloads);
         Assert.IsTrue(h.Cloud.Peak >= 2);
+    }
+
+    [TestMethod]
+    public async Task IndividualProgressIsBoundedAndDistinguishesSuccessFailureAndQueue()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var paths = Enumerable.Range(0, 2211).Select(i => $"Documents/part-{i}.dat").ToArray();
+        TransferSnapshot? snapshot = null;
+        using var batch = new CloudBatch("id", "PC", null, paths[0], ActivityKind.Delete, "Trash", paths.Length, true,
+            s => snapshot = s, timeout.Token, paths: paths);
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = CloudBatch.RunAsync(paths, 4, _ => batch, async (p, group, ct) =>
+        {
+            group.ReportItem(p, "Copying", new(CloudDeletionStage.CopyingToTrash, 50, 100));
+            first.TrySetResult();
+            await resume.Task.WaitAsync(ct);
+            if (p == paths[9]) throw new IOException("one item failed");
+        }, (_, _) => { }, timeout.Token, path => path);
+        await first.Task.WaitAsync(timeout.Token);
+        try
+        {
+            var view = snapshot!.Details!;
+            Assert.IsTrue(view.ActiveItems().Length is >= 1 and <= 4);
+            Assert.AreEqual(50L, view.Read("PART-0.DAT", BatchItemState.Active).Rows.Single().Progress!.BytesCopied);
+            Assert.IsTrue(view.Read(state: BatchItemState.Queued).Matches >= 2207);
+            Assert.AreEqual(30, view.Read(offset: 30).Rows.Length);
+            Assert.AreEqual(100, view.Read(size: int.MaxValue).Rows.Length);
+            Assert.IsFalse(System.Text.Json.JsonSerializer.Serialize(snapshot).Contains(paths[9], StringComparison.Ordinal));
+        }
+        finally { resume.TrySetResult(); await run; }
+        var details = snapshot!.Details!;
+        Assert.AreEqual(paths[9], details.Read(state: BatchItemState.Failed).Rows.Single().Path);
+        Assert.AreEqual(2210, details.Read().Completed);
+        Assert.AreEqual(0, details.ActiveItems().Length);
+        batch.ReportItem(paths[9], "late", new(CloudDeletionStage.Checking));
+        Assert.AreEqual(1, details.Read().Failed);
+        batch.BeginPhase("Finishing");
+        Assert.AreEqual(paths.Length, details.Read(state: BatchItemState.Queued).Matches);
+        batch.Dispose();
+        batch.ReportItem(paths[0], "late", new(CloudDeletionStage.CopyingInStorage, 1, 5));
+        Assert.AreEqual(paths.Length, details.Read(state: BatchItemState.Stopped).Matches);
+        Assert.AreEqual(0, details.ActiveItems().Length);
     }
 
     [TestMethod]

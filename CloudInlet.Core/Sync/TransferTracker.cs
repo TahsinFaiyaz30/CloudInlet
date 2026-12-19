@@ -8,6 +8,10 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
     private readonly object _gate = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Dictionary<string, TransferSnapshot> _items = new(StringComparer.OrdinalIgnoreCase);
+    // A Dictionary enumerator scans its removed slots. Keep the pending window
+    // independent of how many entries have already completed in a large queue.
+    private readonly LinkedList<string> _waiting = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _positions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _active = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TransferSpeedMeter> _speeds = new(StringComparer.OrdinalIgnoreCase);
     private readonly TransferSpeedMeter _uploadSpeed = new(clock);
@@ -22,7 +26,7 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
     {
         lock (_gate)
         {
-            _items.Clear(); _active.Clear(); _speeds.Clear();
+            _items.Clear(); _waiting.Clear(); _positions.Clear(); _active.Clear(); _speeds.Clear();
             _completedBytes = _totalBytes = _progressBytes = _lastProgress = _uploadPayload = _downloadPayload = 0;
             _uploadSpeed.Reset(0); _downloadSpeed.Reset(0); _paused = false;
         }
@@ -36,8 +40,13 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
                 var id = Id(path, kind);
                 if (_items.ContainsKey(id)) continue;
                 _items.Add(id, new(id, rootName, path, kind, _paused ? TransferPhase.Paused : TransferPhase.Queued, 0, size) { LocalRoot = rootPath });
+                _positions.Add(id, _waiting.AddLast(id));
                 _totalBytes += size;
             }
+    }
+    private void StopWaiting(string id)
+    {
+        if (_positions.Remove(id, out var node)) _waiting.Remove(node);
     }
     public void Phase(string path, ActivityKind kind, TransferPhase phase)
     {
@@ -52,8 +61,11 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
                 speed.Reset(item.Bytes);
             }
             _items[id] = item with { Phase = phase };
-            if (phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying) _active.Remove(id);
-            else _active.Add(id);
+            if (phase is TransferPhase.Queued or TransferPhase.Paused or TransferPhase.Retrying)
+            {
+                if (_active.Remove(id)) _positions.Add(id, _waiting.AddLast(id));
+            }
+            else if (_active.Add(id)) StopWaiting(id);
         }
     }
     public bool Progress(string path, ActivityKind kind, TransferProgress value)
@@ -92,6 +104,7 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
             var id = Id(path, kind);
             if (_items.Remove(id, out var item)) { _completedBytes += item.TotalBytes; _progressBytes -= item.Bytes; }
             _active.Remove(id);
+            StopWaiting(id);
             _speeds.Remove(id);
         }
     }
@@ -102,6 +115,7 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
             var id = Id(path, kind);
             if (_items.Remove(id, out var item)) { _totalBytes -= item.TotalBytes; _progressBytes -= item.Bytes; }
             _active.Remove(id);
+            StopWaiting(id);
             _speeds.Remove(id);
         }
     }
@@ -130,6 +144,7 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
             if (_paused) return;
             _paused = true;
             foreach (var id in _items.Keys.ToArray()) _items[id] = _items[id] with { Phase = TransferPhase.Paused };
+            foreach (var id in _active) _positions.Add(id, _waiting.AddFirst(id));
             _active.Clear();
             _uploadSpeed.Reset(_uploadPayload); _downloadSpeed.Reset(_downloadPayload);
         }
@@ -143,11 +158,11 @@ public sealed class TransferTracker(string rootPath, string rootName, TimeProvid
                 BytesPerSecond = _items[id].Phase is TransferPhase.Uploading or TransferPhase.Downloading &&
                     _speeds.TryGetValue(id, out var speed) ? speed.BytesPerSecond : 0
             }).ToArray();
-            var window = active.Take(256).Concat(_items.Values.Where(item => !_active.Contains(item.Id)).Take(Math.Max(0, 256 - active.Length))).ToArray();
+            var window = active.Take(256).Concat(_waiting.Take(Math.Max(0, 256 - active.Length)).Select(id => _items[id])).ToArray();
             return snapshot with { Transfers = window, ActiveTransfers = active.Length,
                 QueuedTransfers = _items.Count - active.Length,
-                UploadBytesPerSecond = !_paused && _items.Values.Any(item => item.Kind == ActivityKind.Upload && item.Phase == TransferPhase.Uploading) ? _uploadSpeed.BytesPerSecond : 0,
-                DownloadBytesPerSecond = !_paused && _items.Values.Any(item => item.Kind == ActivityKind.Download && item.Phase == TransferPhase.Downloading) ? _downloadSpeed.BytesPerSecond : 0,
+                UploadBytesPerSecond = !_paused && active.Any(item => item.Kind == ActivityKind.Upload && item.Phase == TransferPhase.Uploading) ? _uploadSpeed.BytesPerSecond : 0,
+                DownloadBytesPerSecond = !_paused && active.Any(item => item.Kind == ActivityKind.Download && item.Phase == TransferPhase.Downloading) ? _downloadSpeed.BytesPerSecond : 0,
                 TransferredBytes = _completedBytes + _progressBytes, TransferTotalBytes = _totalBytes };
         }
     }

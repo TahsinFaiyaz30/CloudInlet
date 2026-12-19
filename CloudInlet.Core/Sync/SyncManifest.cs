@@ -203,13 +203,46 @@ public sealed partial class SyncManifest
         return entries;
     }
 
+    // Repair stale display paths only. Preserve the verified, case-sensitive remote
+    // key and every checkpoint, including pending placeholder registrations.
+    internal void RefreshLocalSpelling(IEnumerable<string> files, IEnumerable<string> folders,
+        IReadOnlyDictionary<string, SyncEntry> baseline, IReadOnlyDictionary<string, SyncDirectoryEntry> directories)
+    {
+        var changes = files.Where(p => baseline.TryGetValue(p, out var row) && row.RelativePath != p)
+            .Select(p => (Path: p, Previous: baseline[p].RelativePath, Folder: false))
+            .Concat(folders.Where(p => directories.TryGetValue(p, out var row) && row.RelativePath != p)
+                .Select(p => (Path: p, Previous: directories[p].RelativePath, Folder: true))).ToArray();
+        if (changes.Length == 0) return;
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        var key = command.Parameters.Add("$path", SqliteType.Text);
+        var previous = command.Parameters.Add("$previous", SqliteType.Text);
+        foreach (var change in changes)
+        {
+            key.Value = change.Path;
+            previous.Value = change.Previous;
+            // SQLite NOCASE only folds ASCII. Match the saved spelling and keep the
+            // related Windows registration records together for Unicode names.
+            command.CommandText = change.Folder
+                ? "UPDATE directories SET path=$path WHERE path=$previous; " +
+                  "UPDATE registration_recovery SET path='D:' || $path WHERE path='D:' || $previous"
+                : "UPDATE files SET path=$path WHERE path=$previous; " +
+                  "UPDATE pending_native_marks SET path=$path WHERE path=$previous; " +
+                  "UPDATE registration_recovery SET path='F:' || $path WHERE path='F:' || $previous";
+            command.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     public void Put(SyncEntry entry)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "INSERT INTO files(path,remote,local_size,local_write) VALUES($path,$remote,$size,$write) ON CONFLICT(path) DO UPDATE SET remote=$remote,local_size=$size,local_write=$write; DELETE FROM pending_native_marks WHERE path=$path; DELETE FROM registration_recovery WHERE path='F:' || $path;" +
+        command.CommandText = "INSERT INTO files(path,remote,local_size,local_write) VALUES($path,$remote,$size,$write) ON CONFLICT(path) DO UPDATE SET path=excluded.path,remote=$remote,local_size=$size,local_write=$write; DELETE FROM pending_native_marks WHERE path=$path; DELETE FROM registration_recovery WHERE path='F:' || $path;" +
             (entry.NativeMarkPending ? " INSERT INTO pending_native_marks(path) VALUES($path);" : "");
         command.Parameters.AddWithValue("$path", entry.RelativePath);
         command.Parameters.AddWithValue("$remote", JsonSerializer.Serialize(entry.Remote));
@@ -313,7 +346,7 @@ public sealed partial class SyncManifest
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO directories(path,remote) VALUES($path,$remote) ON CONFLICT(path) DO UPDATE SET remote=$remote; DELETE FROM registration_recovery WHERE path='D:' || $path";
+        command.CommandText = "INSERT INTO directories(path,remote) VALUES($path,$remote) ON CONFLICT(path) DO UPDATE SET path=excluded.path,remote=$remote; DELETE FROM registration_recovery WHERE path='D:' || $path";
         command.Parameters.AddWithValue("$path", entry.RelativePath);
         command.Parameters.AddWithValue("$remote", JsonSerializer.Serialize(entry.Remote));
         command.ExecuteNonQuery();

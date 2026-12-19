@@ -151,6 +151,7 @@ public sealed partial class SyncEngine
 
         try
         {
+            static string DisplayPath(RemovalIntent entry) => entry.Path + (entry.Directory ? "/" : "");
             foreach (var set in plan.GroupBy(p => p.Batch))
             {
                 var root = set.First();
@@ -166,7 +167,7 @@ public sealed partial class SyncEngine
                 }
                 var batch = new CloudBatch("delete:" + set.Key.ToString("N"), _rootName, settings.RootPath, root.Anchor,
                     ActivityKind.Delete, permanent ? "Deleting permanently" : "Moving to cloud Trash",
-                    set.Count(), root.Folder is null, display.Publish, token, display.Retire);
+                    set.Count(), root.Folder is null, display.Publish, token, display.Retire, set.Select(DisplayPath));
                 batches.Add(set.Key, batch);
                 batch.Control.Changed += () =>
                 {
@@ -186,7 +187,7 @@ public sealed partial class SyncEngine
                 (Guid Id, int Depth)? group = !permanent && entry.Folder is { } folder
                     ? (entry.Batch, entry.Path[folder.Length..].Count(c => c == '/')) : null;
                 await CloudDeletion.RunAsync(_cloud, settings.BucketId, items[entry.Item].File, permanent, entry.Path,
-                    batch.Report, ct, batch.Control, group).ConfigureAwait(false);
+                    (label, value) => batch.ReportItem(DisplayPath(entry), label, value), ct, batch.Control, group).ConfigureAwait(false);
             }
             void Settle(RemovalIntent entry, Exception? error)
             {
@@ -202,7 +203,7 @@ public sealed partial class SyncEngine
                 .OrderByDescending(g => g.Key);
             foreach (var level in levels)
             {
-                await CloudBatch.RunAsync(level, workers, p => batches[p.Batch], RemoveAsync, Settle, token);
+                await CloudBatch.RunAsync(level, workers, p => batches[p.Batch], RemoveAsync, Settle, token, DisplayPath);
                 Flush();
             }
             foreach (var batch in batches.Values)

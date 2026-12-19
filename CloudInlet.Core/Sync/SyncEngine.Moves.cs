@@ -49,11 +49,12 @@ public sealed partial class SyncEngine
         var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Add(string source, string target)
         {
-            if (source.Equals(target, StringComparison.OrdinalIgnoreCase) || !local.Directories.Contains(target) ||
+            if (source.Equals(target, StringComparison.OrdinalIgnoreCase) || !local.Directories.TryGetValue(target, out var actualTarget) ||
                 local.Directories.Contains(source) || local.Files.ContainsKey(source) || local.IsUnavailable(source) ||
                 local.IsUnavailable(target) || Held(kept, source) || Held(kept, target) ||
                 PathRules.IsExcluded(source, settings, true) || PathRules.IsExcluded(target, settings, true) ||
                 recovering.Contains("D:" + source) || !IsAbsent(PathRules.FullPath(settings.RootPath, source))) return;
+            target = actualTarget;
             if (!roots.TryAdd(source, target) && roots[source] != target) ambiguous.Add(source);
         }
         foreach (var pair in _renamedFolders)
@@ -111,8 +112,9 @@ public sealed partial class SyncEngine
                 if (parent is null || recovering.Contains("D:" + source) || local.IsUnavailable(source) ||
                     Held(kept, source) || PathRules.IsExcluded(source, settings, true)) continue;
                 var target = roots[parent] + source[parent.Length..];
-                if (!local.Directories.Contains(target) || local.IsUnavailable(target) || Held(kept, target) ||
+                if (!local.Directories.TryGetValue(target, out var actualTarget) || local.IsUnavailable(target) || Held(kept, target) ||
                     PathRules.IsExcluded(target, settings, true)) continue;
+                target = actualTarget;
                 updates.Add((source, marker.Remote.FileId, target));
                 candidates.Add(new(target, new(source, marker.Remote, 0, marker.Remote.ModifiedUtc), null,
                     ActivityKind.Move) { Anchor = roots[parent] });
@@ -163,7 +165,7 @@ public sealed partial class SyncEngine
                 var label = kind == ActivityKind.Restore ? "Restoring from cloud Trash" :
                     kind == ActivityKind.Copy ? "Copying in cloud storage" : "Moving in cloud storage";
                 var batch = new CloudBatch("move:" + settings.RootPath + "|" + anchor, _rootName, settings.RootPath,
-                    anchor, kind, label, group.Count(), false, display.Publish, token, display.Retire);
+                    anchor, kind, label, group.Count(), false, display.Publish, token, display.Retire, group.Select(DisplayPath));
                 batches.Add(group.Key, batch);
                 batch.Control.Changed += () =>
                 {
@@ -212,7 +214,7 @@ public sealed partial class SyncEngine
             foreach (var level in active.GroupBy(m => m.Marker ? m.Target.Count(c => c == '/') : int.MaxValue)
                 .OrderByDescending(g => g.Key))
                 await CloudBatch.RunAsync(level, TransferLimits.For(settings).Uploads, m => batches[(m.Anchor, m.Kind)],
-                    Execute, Settle, token);
+                    Execute, Settle, token, DisplayPath);
             if (finished.Count > 0) _manifest.SaveFolderMoves(TrashScope(settings), finished);
             foreach (var group in active.GroupBy(m => (m.Anchor, m.Kind)))
             {
@@ -241,6 +243,8 @@ public sealed partial class SyncEngine
         finally { foreach (var batch in batches.Values) batch.Dispose(); }
     }
 
+    private static string DisplayPath(MoveCandidate item) => item.Target + (item.Marker ? "/" : "");
+
     private async Task<CloudObject> MovePlaceholderAsync(ICloudMoveStore mover, IMovePlaceholderService native,
         AppSettings settings, MoveCandidate item, CloudBatch batch, CancellationToken ct)
     {
@@ -262,7 +266,7 @@ public sealed partial class SyncEngine
                 CloudDeletionStage.AwaitingConfirmation => "Waiting for copy confirmation",
                 _ => restore ? "Restoring from cloud Trash" : copy ? "Copying in cloud storage" : "Moving in cloud storage"
             };
-            batch.Report(label, value);
+            batch.ReportItem(DisplayPath(item), label, value);
         });
         void VerifyLocal()
         {
