@@ -33,7 +33,8 @@
         {
           "text": "Activity and the tray combine rapid progress updates and skip work while hidden. Large queues do less work on the Windows interface thread, leaving it free for scrolling and controls.",
           "commits": [
-            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4",
+            "8eaaa9fde1eeb7f1d562543abdea1dec65d0e3b3"
           ]
         },
         {
