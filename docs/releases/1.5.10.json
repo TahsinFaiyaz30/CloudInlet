@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.10",
+  "previousTag": "v1.5.9",
+  "summary": "CloudInlet preserves the capitalization of Windows paths and makes it easier to follow individual files during large transfers.",
+  "categories": [
+    {
+      "title": "File and folder names",
+      "items": [
+        {
+          "text": "CloudInlet checks the spelling of each file and parent folder on disk before it creates a new cloud path. This prevents a Windows change notification or a share request from introducing a second folder with different capitalization.",
+          "commits": [
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+          ]
+        },
+        {
+          "text": "A local scan corrects stale names in the backup index while preserving existing cloud paths and unfinished transfers.",
+          "commits": [
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Activity and the system tray",
+      "items": [
+        {
+          "text": "Choose View files in Activity or Files in the tray during a grouped move, copy, restore or move to Trash. Search by path, filter by status and see byte progress when the connector reports it.",
+          "commits": [
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+          ]
+        },
+        {
+          "text": "Activity and the tray combine rapid progress updates and skip work while hidden. Large queues do less work on the Windows interface thread, leaving it free for scrolling and controls.",
+          "commits": [
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+          ]
+        },
+        {
+          "text": "When you watch Activity in a compatible CloudInlet Web session, Windows can show which files are moving in parallel for that connected location.",
+          "commits": [
+            "ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4"
+          ]
+        }
+      ]
+    }
+  ],
+  "installationNotes": [
+    "Update through your existing channel. Microsoft Store availability depends on approval.",
+    "The first sync can take longer while CloudInlet refreshes its local index. Existing files in cloud storage keep their names.",
+    "Pause and Cancel apply to the entire group. Open the file list to check individual results."
+  ],
+  "validation": {
+    "items": [
+      "The Windows Release build completed without warnings or errors. All 1,507 non-live tests passed. Release automation passed 153 assertions.",
+      "Light and dark theme checks exercised Activity and the tray with 12,480 queued files and a separate operation containing 2,211 items.",
+      "Tests used isolated data. They did not exercise a live provider account or an installed Microsoft Store upgrade."
+    ],
+    "links": [
+      {
+        "label": "File and folder sync tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4/CloudInlet.Tests/FolderSyncTests.cs"
+      },
+      {
+        "label": "Activity tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4/CloudInlet.Tests/ActivityTimelineTests.cs"
+      },
+      {
+        "label": "Transfer progress tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4/CloudInlet.Tests/TransferPipelineTests.cs"
+      },
+      {
+        "label": "Web activity tests",
+        "url": "https://github.com/TahsinFaiyaz30/CloudInlet/blob/ae9fc3c4dbc4981f60ef382e322f45ba3b40f3c4/CloudInlet.Tests/WebWorkspaceTests.cs"
+      }
+    ]
+  }
+}
