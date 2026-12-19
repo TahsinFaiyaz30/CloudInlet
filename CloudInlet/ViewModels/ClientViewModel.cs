@@ -166,7 +166,7 @@ public sealed class ClientViewModel : INotifyPropertyChanged
         var preview = Preview is not null;
         var web = _controller.Web.IsConfigured;
         if (_targetVersion == 0 || _targetPreview != preview || _targetWeb != web ||
-            !_targetProfiles.SequenceEqual(profiles, ReferenceEqualityComparer.Instance))
+            !Enumerable.SequenceEqual<AppSettings>(_targetProfiles, profiles, ReferenceEqualityComparer.Instance))
         {
             _targetProfiles = profiles;
             _targetPreview = preview;
