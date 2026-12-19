@@ -72,9 +72,10 @@ public sealed partial class MainWindow
         _viewModel.SetPreview(queue);
         Refresh(activityOnly: true);
         SelectActivityFilter(ActivityFilter.Queued);
-        await Task.Delay(250);
         var retained = _viewModel.ActivityRows;
-        ActivityList.ScrollIntoView(retained[^1]);
+        // WinUI estimates row heights on the first long jump. Establish a visible
+        // baseline before the updates, then leave the scroll position alone.
+        await RevealActivityRowAsync(retained[^1]);
         var times = new List<double>();
         for (int i = 0; i < 8; i++)
         {
@@ -86,7 +87,8 @@ public sealed partial class MainWindow
             times.Add(tick.Elapsed.TotalMilliseconds);
             await Task.Delay(60);
         }
-        if (_viewModel.ActivityRows != retained || retained.Count != 253 || ActivityList.ContainerFromItem(retained[^1]) is null)
+        if (_viewModel.SelectedActivityFilter != ActivityFilter.Queued || _viewModel.ActivityRows != retained ||
+            retained.Count != 253 || !IsActivityRowVisible(retained[^1]))
             throw new InvalidOperationException("Progress must retain the queue filter, list and scroll position.");
         await File.AppendAllTextAsync(Path.Combine(output, "bulk-refresh.txt"),
             $"{theme}: 12,480 pending, 300 events. UI update work (ms) {string.Join(", ", times.Select(t => t.ToString("F1")))}. Scroll retained.{Environment.NewLine}");
